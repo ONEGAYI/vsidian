@@ -1,5 +1,4 @@
-// 「输入行为管理」独立分页（#465 IA 分页 + #466 更名）：附加组件页收敛为
-// 组件级管理后，跨组件行为仲裁面（注册行为调序 + 逐项关闭）迁至本分页——
+// 「输入管理 → 输入行为」视图：跨组件行为仲裁（注册行为调序 + 逐项关闭）。
 // 管理语义的名称与说明（原「行为冲突管理」措辞退役）、输入/键盘语义图标
 // （原 git 合并形线条退役）。行级交互契约不变：管理单位是注册的具体行为
 // （名称 + 所属组件；说明/例子存在时按需展开），行序按展示全序（关闭项保位
@@ -143,16 +142,20 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     return [
       {
         id: ADDONS_BEHAVIORS_SECTION_ENTRY,
-        title: t('settings.addonsBehaviorsSection'),
-        description: t('settings.addonsBehaviorsSectionDescription'),
+        title: this.title,
+        description: this.description,
+        searchAlias: t('settings.addonsBehaviorsSearchAlias'),
       },
     ]
   }
 
   /** #474 会话内输入态捕获（settings.uiState 载荷；宿主不解释）：页码 +
    *  查询树（空查询省字段——同态幂等） */
-  captureState(): unknown {
+  captureState(): { page: number; query?: BehaviorQueryFilter } | undefined {
     const query = this.queryBuilder.getQuery()
+    // 先进入联想也会上报会话状态。宿主尚未返回时，不把临时空列表的
+    // 默认页码记成用户选择，否则重开设置会跳过真正的持久页码与筛选。
+    if (!this.viewStateResolved && !this.sessionRestored && this.page === 1 && !query.blocks.length) return undefined
     return query.blocks.length > 0 ? { page: this.page, query } : { page: this.page }
   }
 

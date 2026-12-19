@@ -20,7 +20,7 @@ import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettin
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
 import { AddonSection, ADDONS_SECTION_LIST_ENTRY, ADDONS_SECTION_MANAGE_ENTRY } from '../../src/webview/addonSettingsSection'
-import { AddonBehaviorManageSection } from '../../src/webview/addonBehaviorManageSection'
+import { InputManagementSection } from '../../src/webview/inputManagementSection'
 import { AddonSettingsAreaSection, ADDON_SETTINGS_SECTION_ID } from '../../src/webview/addonSettingsAreaSection'
 
 installLocale('zh-cn', zhCn)
@@ -28,7 +28,7 @@ installLocale('zh-cn', zhCn)
 function makeView(addonSettingsHost?: HTMLElement): {
   view: SettingsPageView
   addons: AddonSection
-  behaviors: AddonBehaviorManageSection
+  input: InputManagementSection
   settingsArea: AddonSettingsAreaSection
   dispatch(message: unknown): void
   sent: unknown[]
@@ -44,7 +44,7 @@ function makeView(addonSettingsHost?: HTMLElement): {
   let refreshSidebar: () => void = () => {}
   let navigateToAddonSettings: () => void = () => {}
   const addons = new AddonSection(bridge, () => refreshSidebar(), () => navigateToAddonSettings())
-  const behaviors = new AddonBehaviorManageSection(bridge)
+  const input = new InputManagementSection(bridge)
   const settingsArea = new AddonSettingsAreaSection(bridge, addonSettingsHost)
   const view = new SettingsPageView(bridge, PRODUCTION_SETTING_DEFINITIONS,
     [
@@ -57,7 +57,7 @@ function makeView(addonSettingsHost?: HTMLElement): {
       ),
       new IndexMaintenanceSection(bridge),
       addons,
-      behaviors,
+      input,
       settingsArea,
     ],
     [], [])
@@ -66,11 +66,11 @@ function makeView(addonSettingsHost?: HTMLElement): {
   const parent = document.createElement('div')
   view.mount(parent)
   return {
-    view, addons, behaviors, settingsArea, sent, parent,
+    view, addons, input, settingsArea, sent, parent,
     dispatch: (message: unknown) => {
       view.handleHostMessage(message)
       addons.handleHostMessage(message)
-      behaviors.handleHostMessage(message)
+      input.handleHostMessage(message)
       settingsArea.handleHostMessage(message)
     },
     settle: () => Promise.resolve(),
@@ -457,7 +457,7 @@ describe('设置页侧栏三组结构（T05）', () => {
     expect(optionsLabel?.textContent).toBe(zhCn['settings.sidebarOptions'])
     const optionsSection = optionsLabel?.closest('.vsidian-settings-nav-section')
     // 现有内置分页（常规/编辑器/快捷键/外观/文件与链接/实验性功能）与
-    // 附加组件管理与输入行为管理在「选项」内，组件设置从各组件条目进入
+    // 附加组件管理与输入管理在「选项」内，组件设置从各组件条目进入
     const itemTexts = [...(optionsSection?.querySelectorAll('.vsidian-settings-nav-item') ?? [])].map((b) => b.textContent)
     for (const expected of [
       zhCn['settings.generalSection'],
@@ -467,14 +467,14 @@ describe('设置页侧栏三组结构（T05）', () => {
       zhCn['settings.filesLinksSection'],
       zhCn['settings.experimentalSection'],
       zhCn['settings.addonsSection'],
-      zhCn['settings.addonsBehaviorsSection'],
+      zhCn['settings.inputManagement'],
     ]) {
       expect(itemTexts.some((text) => text?.includes(expected))).toBe(true)
     }
     expect(itemTexts).not.toContain(zhCn['settings.addonSettingsSection'])
     // 两个管理入口相邻且按约定顺序
     const ids = itemTexts.map((text) => text)
-    expect(ids.indexOf(zhCn['settings.addonsSection'])).toBeLessThan(ids.indexOf(zhCn['settings.addonsBehaviorsSection']))
+    expect(ids.indexOf(zhCn['settings.addonsSection'])).toBeLessThan(ids.indexOf(zhCn['settings.inputManagement']))
   })
 
   it('核心/第三方两大组恒在场（空清单也不消失），官方与第三方组件归位准确', () => {

@@ -21,7 +21,7 @@ import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettin
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
 import { AddonSection } from '../../src/webview/addonSettingsSection'
-import { AddonBehaviorManageSection } from '../../src/webview/addonBehaviorManageSection'
+import { InputManagementSection } from '../../src/webview/inputManagementSection'
 import { AddonSettingsAreaSection, ADDON_SETTINGS_SECTION_ID } from '../../src/webview/addonSettingsAreaSection'
 import { AddonSettingsContextRuntime } from '../../src/webview/addonSettingsContext'
 import type { ToastChannel } from '../../src/webview/toast'
@@ -49,7 +49,7 @@ function makeView(addonSettingsHost?: HTMLElement, settingsContext?: AddonSettin
   let refreshSidebar: () => void = () => {}
   let navigateToAddonSettings: () => void = () => {}
   const addons = new AddonSection(bridge, () => refreshSidebar(), () => navigateToAddonSettings())
-  const behaviors = new AddonBehaviorManageSection(bridge)
+  const input = new InputManagementSection(bridge)
   // #554 生产接线同形：settingsState 推送（当前组件切换/关闭）→ 侧栏重建
   // #553 设置页上下文 runtime（作用域/定位目标的页面桥——生产 settingsMain 构造注入）
   const settingsArea = new AddonSettingsAreaSection(bridge, addonSettingsHost, () => refreshSidebar(), settingsContext, toast)
@@ -64,7 +64,7 @@ function makeView(addonSettingsHost?: HTMLElement, settingsContext?: AddonSettin
       ),
       new IndexMaintenanceSection(bridge),
       addons,
-      behaviors,
+      input,
       settingsArea,
     ],
     [], [],
@@ -79,7 +79,7 @@ function makeView(addonSettingsHost?: HTMLElement, settingsContext?: AddonSettin
     dispatch: (message) => {
       view.handleHostMessage(message)
       addons.handleHostMessage(message)
-      behaviors.handleHostMessage(message)
+      input.handleHostMessage(message)
       settingsArea.handleHostMessage(message)
     },
     settle: () => Promise.resolve(),

@@ -9,7 +9,7 @@
 // openAddonSettingsPage，守护契约见 test「通道堵死」用例）：组件基础
 // 设置独立成「组件设置」分页（addonSettingsAreaSection.ts），本页各入口
 // 经 settingsOpen / openAddonPage 上送并导航过去；跨组件行为仲裁在
-// 「输入行为管理」分页（addonBehaviorManageSection.ts，#466 更名）。
+// 「输入管理 → 输入行为」视图（addonBehaviorManageSection.ts）。
 //
 // 边界（票面）：安装、卸载与整个扩展的禁用继续由 VSCode 管理——本分页
 // 只呈现状态并提供 VSCode 入口；市场关键词（vsidian-addon）仅帮助寻找，

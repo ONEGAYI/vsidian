@@ -1,4 +1,4 @@
-// T08（#357→#465/#466）输入行为管理独立分页——生产设置页入口的真实浏览
+// T08（#357→#465/#466）输入管理 → 输入行为——生产设置页入口的真实浏览
 // 器回归：真实拖放、键盘调序与逐项开关、说明/例子按需展开；绘制层断言
 // （徽章计算色、勾选态、行序文本——非 DOM 存在性）。宿主应答由页面内 mock
 // 桥回灌（addons.state / addons.behaviors），消息断言以 webview → 宿主的上送
@@ -105,14 +105,19 @@ try {
   }, hostState)
   await page.addScriptTag({ path: output })
 
-  // ---- 1. 打开「输入行为管理」独立分页（#465：自附加组件页迁出） ----
-  await page.getByRole('button', { name: zhCn['settings.addonsBehaviorsSection'], exact: true }).click()
+  // ---- 1. 侧栏合并为「输入管理」，第一项为「输入行为」 ----
+  const inputNav = page.getByRole('button', { name: '输入管理', exact: true })
+  assert.equal(await inputNav.count(), 1, '侧栏只有一个输入管理入口')
+  await inputNav.click()
+  assert.deepEqual(await page.getByRole('tab').allTextContents(), ['输入行为', '输入联想'])
+  assert.equal(await page.getByRole('tab', { selected: true }).innerText(), '输入行为')
   const area = page.locator('.vsidian-addons-behaviors')
   await area.waitFor()
   // 页标题与副题（#466 管理语义）；附加组件页的管理内容不混装在本页
-  assert.equal(await page.locator('.vsidian-settings-heading').innerText(), zhCn['settings.addonsBehaviorsSection'])
+  assert.equal(await page.locator('.vsidian-settings-heading').innerText(), zhCn['settings.inputManagement'])
   const subtitleText = await page.locator('.vsidian-settings-subtitle').innerText()
-  assert.match(subtitleText, new RegExp(zhCn['settings.addonsBehaviorsSectionDescription']))
+  assert.equal(subtitleText, zhCn['settings.inputManagement.description'])
+  assert.match(subtitleText, /输入行为.*顺序.*联想.*优先/)
   assert.equal(await page.locator('.vsidian-addons-list').count(), 0, '行为页不得混装附加组件状态列表')
   assert.equal(await page.locator('.vsidian-addons-actions').count(), 0, '行为页不得混装附加组件工具组')
   const groupText = await area.innerText()
@@ -316,7 +321,7 @@ try {
 
   assert.deepEqual(errors, [], '页面不得有未捕获异常')
   console.log('[#357] 输入行为管理分页浏览器回归通过（调序/逐项开关/徽章绘制/详情展开/失败回弹/搜索定位）')
-  console.log('[#465/#466] 行为管理独立分页与更名浏览器契约通过（IA 分页/页标题副题/输入语义图标）')
+  console.log('[#465/#466] 输入管理分页通过（唯一入口/主选项卡/页标题副题/输入语义图标）')
   console.log('[#467] 行为区推送链路滚动与焦点保持通过（单项开关 × 中部滚动）')
 } finally {
   await browser.close()

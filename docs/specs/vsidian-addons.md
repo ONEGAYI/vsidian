@@ -44,7 +44,7 @@ API 编号独立于 Vsidian 本体；实验能力另行声明兼容要求。稳�
 
 ### 3.1 侧栏导航与分页职责
 
-设置页侧栏按三个大分组视觉分隔：**选项**、**核心组件**、**第三方组件**（后两者内分「已启用」「已停用」）。
+设置页侧栏有三个侧栏分组：**选项**、**官方组件**、**第三方组件**（后两者内分「已启用」「已停用」）。
 
 - 侧栏分组仅依据用户功能开关；故障暂停组件留在「已启用」并标注「故障暂停」。
 - 侧栏仅展示**有设置能力**（有设置定义或自绘设置页）的组件；纯运行组件只在「附加组件」管理页呈现。故障暂停组件即便自绘页暂被撤下，仍保留在侧栏以便排障。
@@ -57,7 +57,9 @@ API 编号独立于 Vsidian 本体；实验能力另行声明兼容要求。稳�
   - **页面上下文与跨页定位**：设置页 SDK 提供 `settingsContext`（`scopeState` / `onScopeChange` / `locateTarget` / `onLocateTarget` / `revealTarget`），定位目标按 `addonId` 定向投递且订阅即回放、不做等值去重；编辑器页可通过 `sdk.settingsNavigation?.open(target, toast?)` 跳转至已登记分组或定义，自绘页切页签后调用 `revealTarget(target, element)` 由平台展开 `details`、滚动、1.5s 高亮并显示可选轻提示。
   - **可选公共控件**：设置页 SDK 可选提供 `settingsControls`（展开行、状态指示、运行资源、工具路径选择器、权限行），详见 [addon-rendering-services.md](addon-rendering-services.md)。
 
-### 3.2 输入行为管理分页与禁用态可见性
+### 3.2 输入行为与禁用态可见性
+
+「输入管理」设置分页的「输入行为」主选项卡管理跨组件行为。「输入联想」按用途选择联想来源及优先级，规则见[输入联想规格](input-suggestions.md)。
 
 - **两层禁用语义**（[ADR-0016](../adr/0016-two-layer-behavior-disable-semantics.md)）：宿主层（组件停用或单项禁用，存于 `globalState` `vsidian.addonBehaviors.state.v1`）与组件内部规则开关各自独立存储、生效取逻辑与（AND）。
 - **只读状态面**：`sdk.behaviorState` 在编辑器页与设置页均可用，提供 `enabledState()` 快照（`addonRunState: 'enabled' | 'user-disabled'` + 本组件被禁用的局部 `behaviorId` 集合）与 `onEnabledChange` 即时订阅（故障时不装载设置页，故不报 `faulted`）。
@@ -96,7 +98,7 @@ API 编号独立于 Vsidian 本体；实验能力另行声明兼容要求。稳�
 ## 7. 统一组件主题
 
 - 架构事实源见 [ADR-0017](../adr/0017-unified-addon-theme-selection.md)。组件在宿主运行阶段通过 `AddonEnableContext.themes` 登记主题元数据（稳定 ID、多语言名称、关联的本组件渲染提供者与支持语言），整组替换并在停用/故障/代次结束时回收。
-- **全局唯一首选**：持久化于 `appearance.theme`（默认内置 `default`），在「外观 → 主题」单选页签统一呈现；不新增第二个主题下拉框，不设工作区级主题覆盖。
+- **全局唯一首选**：持久化于 `appearance.theme`（默认内置 `default`），在「外观 → 主题 → 图表」中统一单选；不新增第二个主题下拉框，不设工作区级主题覆盖。
 - **不自动抢占与回落**：安装主题组件只增加候选，**不自动覆盖**用户当前主题；主题关联提供者仅在对应主题被选中时生效。选中组件主题不可用时，保留首选并回回显不可用状态，其声明语言（含冷启动派生快照）回落内置显示而非交给同语言普通提供者，恢复或重试成功后自动回到原首选；主题未声明的语言仍走一般渲染选择。
 - **明暗联动与快照语义**：组件通过 `sdk.themeEnvironment` 订阅 VSCode 实际明暗变化重绘文档内图形；已打开的独立图表弹窗保持快照语义不自动改写，刷新/重开与新导出读取当前主题。
 - **历史内核 Codex 已退役**：旧内置 Codex 主题、ELK 依赖与 `appearance.mermaidTheme` 键已移除（旧键写入按未知键拒绝，存量未知主题 ID 自然回落 `default` 显示）；Codex 主题改由独立附加组件提供。

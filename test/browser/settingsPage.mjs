@@ -647,17 +647,27 @@ try {
     const focus = await search.evaluate(el => ({ style: getComputedStyle(el).outlineStyle, width: getComputedStyle(el).outlineWidth }))
     assert.equal(focus.style, 'solid')
     assert.equal(focus.width, '2px')
-    // 外观分页按作用类型分五页签：
-    // 编辑器主题（默认）/ 图表主题 / CSS 片段 / 样式参考 / 详细查询
+    // 外观：主选项卡在分组容器外，容器内只显示当前分类的次级选项卡。
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
+    const primaryTabs = page.locator('.vsidian-settings-primary-tab')
     const refTabs = page.locator('.vsidian-style-ref-tab')
-    await refTabs.first().waitFor()
-    assert.equal(await refTabs.count(), 5)
-    assert.equal(await refTabs.nth(0).textContent(), zhCn['appearance.editorTheme'])
-    assert.equal(await refTabs.nth(1).textContent(), zhCn['appearance.themes'])
-    assert.equal(await refTabs.nth(2).textContent(), zhCn['cssSnippets.title'])
-    assert.equal(await refTabs.nth(3).textContent(), zhCn['styleRef.tabOverview'])
-    assert.equal(await refTabs.nth(4).textContent(), zhCn['styleRef.tabDetail'])
+    const visibleSecondary = page.locator('.vsidian-style-ref-tab:visible')
+    assert.deepEqual(await primaryTabs.allTextContents(), [zhCn['appearance.tabThemes'], zhCn['cssSnippets.title']])
+    assert.deepEqual(await visibleSecondary.allTextContents(), [zhCn['appearance.tabEditor'], zhCn['appearance.tabDiagrams']])
+    const primaryPaint = () => primaryTabs.evaluateAll(buttons => buttons.map(button => {
+      const card = document.querySelector('.vsidian-settings-section-content:not([hidden])')
+      const style = getComputedStyle(button)
+      return {
+        aboveCard: button.getBoundingClientRect().bottom < card.getBoundingClientRect().top,
+        insideCard: card.contains(button),
+        underline: style.borderBottomWidth, color: style.borderBottomColor,
+        background: style.backgroundColor,
+      }
+    }))
+    const activePrimary = { aboveCard: true, insideCard: false, underline: '2px', color: 'rgb(38, 135, 212)', background: 'rgba(0, 0, 0, 0)' }
+    const inactivePrimary = { ...activePrimary, color: 'rgba(0, 0, 0, 0)' }
+    assert.deepEqual(await primaryPaint(), [activePrimary, inactivePrimary])
+    assert.equal(await page.locator('.vsidian-settings-section-content:visible .vsidian-style-ref-tab').count(), 2)
     assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'true')
     // 默认首签「编辑器主题」绘制层与交互：default + refraction，组头 palette 图标，切换持久化回显
     const editorDefaultRadio = page.locator('.vsidian-appearance-editor-theme input[value=default]')
@@ -772,14 +782,21 @@ try {
     await presetResult.click()
     assert.equal(await refTabs.nth(1).getAttribute('aria-selected'), 'true')
     assert.equal(await defaultRadio.isVisible(), true, '搜索定位应进入图表主题页签')
-    await refTabs.nth(2).click()
-    // 落 CSS 片段页签：总表与详细查询面板均隐藏；进「样式参考」总表后
-    // 总表可见、详细查询仍隐藏；页签 pill 形态（绘制层）
+    await primaryTabs.first().press('ArrowRight')
+    assert.deepEqual(await primaryPaint(), [inactivePrimary, activePrimary])
+    assert.deepEqual(await visibleSecondary.allTextContents(), [
+      zhCn['appearance.tabManage'], zhCn['styleRef.tabOverview'], zhCn['styleRef.tabDetail'],
+    ])
+    assert.equal(await refTabs.nth(2).getAttribute('aria-selected'), 'true')
+    assert.equal(await page.locator('.vsidian-appearance-snippets').isVisible(), true)
+    // 进入 CSS 片段 → 片段管理；Tab 只停在选中的胶囊，方向键在同层切换。
+    await page.keyboard.press('Tab')
+    assert.equal(await refTabs.nth(2).evaluate(el => el === document.activeElement), true)
     assert.equal(await page.locator('.vsidian-style-ref-overview').isVisible(), false)
     assert.equal(await page.locator('.vsidian-style-ref-detail').isVisible(), false)
     const tabPaint = await refTabs.nth(3).evaluate(el => ({ radius: getComputedStyle(el).borderRadius }))
     assert.equal(tabPaint.radius, '999px')
-    await refTabs.nth(3).click()
+    await page.keyboard.press('ArrowRight')
     await page.waitForFunction(() => window.styleRefRequests >= 1, null, { timeout: 8000 })
     await page.locator('.vsidian-style-ref-vars').waitFor()
     assert.equal(await refTabs.nth(3).getAttribute('aria-selected'), 'true')
@@ -801,15 +818,22 @@ try {
       const bar = document.querySelector('.vsidian-style-ref-bar')
       return {
         mainOverflow: getComputedStyle(mainEl).overflowY,
+        listInViewport: list.clientHeight > 0 && list.getBoundingClientRect().bottom <= mainEl.getBoundingClientRect().bottom,
         catsOverflow: getComputedStyle(cats).overflowY,
         listOverflow: getComputedStyle(list).overflowY,
         barAboveList: bar.getBoundingClientRect().bottom <= list.getBoundingClientRect().top + 1,
       }
     })
     assert.equal(refScrollProbe.mainOverflow, 'hidden', '详细查询页签下主区应收起滚动')
+    assert.ok(refScrollProbe.listInViewport, '新增主选项卡后查询列表仍应收敛在主区内')
     assert.equal(refScrollProbe.catsOverflow, 'auto')
     assert.equal(refScrollProbe.listOverflow, 'auto')
     assert.equal(refScrollProbe.barAboveList, true, '工具行应固定在列表滚动区之外')
+    await primaryTabs.first().click()
+    assert.equal(await defaultRadio.isVisible(), true, '回到主题时记住图表视图')
+    assert.equal(await page.locator('.vsidian-settings-main').evaluate(el => getComputedStyle(el).overflowY), 'auto')
+    await primaryTabs.last().click()
+    assert.equal(await page.locator('.vsidian-style-ref-detail').isVisible(), true)
     // 页签往返：切回总表主区恢复整块滚动，再进详细查询恢复内部滚动
     await refTabs.nth(3).click()
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY), 'auto')
@@ -855,12 +879,10 @@ try {
     await page.getByRole('button', { name: zhCn['styleRef.exportJson'], exact: true }).click()
     assert.equal(await page.evaluate(() => window.sentMessages.some(m => m.kind === 'styleRef.export')), true)
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-style-ref.png`) })
-    // CSS 片段为外观分页第三页签；远程缓存说明为 callout 形态
-    // （左强调条 + 圆角色底，绘制层）。页签选择会话内记忆（PR #346）：
-    // 用例此前停在「详细查询」，侧栏重入外观后保持该页签——显式点到
-    // 「CSS 片段」页签再断言 callout
+    // 侧栏重入后保持「CSS 片段 → 样式查询」，再进入片段管理检查远程缓存说明。
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
-    await page.locator('.vsidian-style-ref-tab').nth(2).click()
+    assert.equal(await page.locator('.vsidian-style-ref-detail').isVisible(), true)
+    await refTabs.nth(2).click()
     const remoteNote = page.locator('.vsidian-css-snippets-remote-note')
     await remoteNote.waitFor()
     const calloutPaint = await remoteNote.evaluate(el => {
@@ -875,7 +897,7 @@ try {
       [zhCn['settings.generalSection'], zhCn['settings.editorCategory'], zhCn['settings.displaySection'],
         zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
         zhCn['keybindingSettings.title'], zhCn['appearance.title'], zhCn['permissions.title'],
-        zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'], zhCn['settings.suggestions'],
+        zhCn['settings.addonsSection'], zhCn['settings.inputManagement'],
         zhCn['settings.aboutSection']],
       '选项顺序固定；不重复提供组件设置总入口，也无中文分词入口')
     await page.getByRole('button', { name: zhCn['keybindingSettings.title'], exact: true }).click()
@@ -991,7 +1013,13 @@ try {
       main: getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY,
     })), { sidebar: 'visible', main: 'auto' })
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
-    await page.locator('.vsidian-style-ref-tab').nth(4).click()
+    await primaryTabs.last().click()
+    await refTabs.nth(4).click()
+    assert.equal(await visibleSecondary.evaluateAll(els => els.every(el => {
+      const box = el.getBoundingClientRect()
+      const card = el.closest('.vsidian-settings-section-content').getBoundingClientRect()
+      return box.left >= card.left && box.right <= card.right && box.right <= innerWidth
+    })), true, '窄窗下次级选项卡应在容器内折行')
     assert.equal(await page.evaluate(() =>
       getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY), 'auto',
     '窄屏下详细查询页签应恢复整页滚动')
@@ -1336,7 +1364,22 @@ async function checkInputSuggestions(page, theme) {
   }))
   const change = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.suggestionsUpdate').at(-1)?.change)
   await send()
-  await page.getByRole('button', { name: zhCn['settings.suggestions'], exact: true }).click()
+  const inputNav = page.getByRole('button', { name: zhCn['settings.inputManagement'], exact: true })
+  await inputNav.click()
+  const behaviors = page.getByRole('tab', { name: '输入行为', exact: true })
+  const suggestions = page.getByRole('tab', { name: '输入联想', exact: true })
+  assert.equal(await behaviors.getAttribute('aria-selected'), 'true')
+  await behaviors.press('ArrowRight')
+  assert.equal(await suggestions.getAttribute('aria-selected'), 'true')
+  assert.equal(await inputNav.getAttribute('aria-current'), 'page')
+  assert.equal(await page.getByRole('tablist').count(), 1, '只有主选项卡')
+  assert.equal(await page.locator('.vsidian-addons-behaviors').isVisible(), false)
+  assert.deepEqual(await suggestions.evaluate(tab => {
+    const card = document.querySelector('.vsidian-suggestion-row').closest('.vsidian-settings-group')
+    const style = getComputedStyle(tab)
+    return { above: tab.getBoundingClientRect().bottom < card.getBoundingClientRect().top,
+      underline: style.borderBottomWidth, color: style.borderBottomColor, background: style.backgroundColor }
+  }), { above: true, underline: '2px', color: 'rgb(38, 135, 212)', background: 'rgba(0, 0, 0, 0)' })
   const rows = page.locator('[data-suggestion-purpose]')
   assert.equal(await rows.count(), 4)
   assert.equal(await rows.locator('select').count(), 1)
@@ -1361,6 +1404,11 @@ async function checkInputSuggestions(page, theme) {
   assert.deepEqual(await change(), { type: 'toggle', purpose: 'symbols', enabled: false })
   const disabled = ['symbols']
   await send({ sources, disabled })
+  assert.equal(await rows.last().locator('input').isChecked(), false)
+  await behaviors.click()
+  assert.equal(await rows.count(), 0, '另一选项卡不保留可交互的联想行')
+  await suggestions.click()
+  assert.equal(await first.locator('select').inputValue(), 'note.links#link')
   assert.equal(await rows.last().locator('input').isChecked(), false)
   await page.mouse.move(0, 0)
   await page.screenshot({ path: path.join(artifacts, 'input-suggestions-' + theme + '.jpg'), quality: 80 })

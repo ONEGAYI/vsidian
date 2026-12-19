@@ -871,13 +871,13 @@ describe('显示独立分页与设置归属', () => {
       new IndexMaintenanceSection({ postMessage() {} }),
       new ExportSettingsSection(),
       section('addons', zhCn['settings.addonsSection'], 'blocks'),
-      section('addons-behaviors', zhCn['settings.addonsBehaviorsSection'], 'inputCursor'),
+      section('input-management', zhCn['settings.inputManagement'], 'inputCursor'),
     ])
     expect([...parent.querySelectorAll('.vsidian-settings-nav-items > button')].map((el) => el.textContent)).toEqual([
       zhCn['settings.generalSection'], zhCn['settings.editorCategory'], '显示',
       zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
       zhCn['keybindingSettings.title'], zhCn['appearance.title'],
-      zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'],
+      zhCn['settings.addonsSection'], zhCn['settings.inputManagement'],
     ])
   })
 
@@ -1495,7 +1495,7 @@ describe('外观合并分页（#231）', () => {
     expect(parent.querySelector('.vsidian-style-ref-detail')!.hasAttribute('hidden')).toBe(true)
   })
 
-  it('全局搜索路由：片段条目落 CSS 片段页签、契约条目落详细查询、总表落样式参考', () => {
+  it('全局搜索路由：片段文件、契约条目与总表分别直达 CSS 片段的三个视图', () => {
     const { parent, snippets } = makeFullView()
     // 片段条目进搜索索引（宿主状态直连实例）
     snippets.handleHostMessage({
@@ -1508,6 +1508,7 @@ describe('外观合并分页（#231）', () => {
     search.dispatchEvent(new Event('input'))
     clickAppearanceResult(parent, 'github.css')
     expect(search.value).toBe('')
+    expect(parent.querySelector('[data-primary="css"]')?.getAttribute('aria-selected')).toBe('true')
     expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('true')
     expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(false)
     // 契约条目命中 → 落详细查询页签（条目卡片定位高亮）
@@ -1798,6 +1799,8 @@ describe('会话内恢复：state 载荷（分页内输入态上报与恢复，�
     const { view, sent, parent } = makeTrackedFullView()
     clickNav(parent, zhCn['appearance.title'])
     sent.length = 0
+    parent.querySelector<HTMLButtonElement>('[data-primary="css"]')!.click()
+    expect(uiStateMessages(sent).at(-1)).toMatchObject({ section: 'appearance', state: { tab: 'cssSnippets' } })
     parent.querySelector<HTMLButtonElement>('.vsidian-style-ref-tab[data-tab="overview"]')!.click()
     expect(uiStateMessages(sent).at(-1)).toMatchObject({
       kind: 'settings.uiState', section: 'appearance', state: { tab: 'overview' },

@@ -76,7 +76,7 @@ sdk.suggestions?.register({
 
 ### 选择联想用途与来源
 
-如果想为双链提供另一种候选列表，注册 `purpose: 'wikilink'`；替代 Callout 类型列表用 `'callout'`。用户在「设置 → 输入联想管理」选择来源后才切换。停用或故障时暂回内置，恢复后继续用原选择。关闭整个用途后，连内置项和直达键也不会打开。要新增独立用途，给 `purpose` 一个稳定且有辨识度的名字，例如 `'notes.citations'`；`id` 只在你的组件内标识实现，不能据此冒充内置来源。
+如果想为双链提供另一种候选列表，注册 `purpose: 'wikilink'`；替代 Callout 类型列表用 `'callout'`。用户在「设置 → 输入管理 → 输入联想」选择来源后才切换。停用或故障时暂回内置，恢复后继续用原选择。关闭整个用途后，连内置项和直达键也不会打开。要新增独立用途，给 `purpose` 一个稳定且有辨识度的名字，例如 `'notes.citations'`；`id` 只在你的组件内标识实现，不能据此冒充内置来源。
 
 不同用途同时匹配时，平台只查询优先项。用户可拖动行首手柄或在手柄上按上下方向键调整顺序；在打开的会话中按 Ctrl+Alt+空格临时轮换，不改变偏好，也不把需要专用键的联想变成自动联想。查询应监听 `request.signal`，在来源切换时取消工作。
 
@@ -175,9 +175,9 @@ const binding = sdk.experimental.suggestionRender?.register('swatch', 'preview',
 
 ### 只换双链界面
 
-[双链阶段标签](../../../test/examples/input-behavior/src/wikilink.ts)直接消费稳定 SDK。它按阶段调用 `files`、`headings` 或 `blocks`，只给候选加徽章，保留原顺序、`id` 和 `wikilink` 对象。确认返回 `{ kind: 'wikilink' }`，不自行生成路径、别名或块 ID。安装输入行为样例后，在「设置 → 输入联想管理 → 双链」选「双链阶段标签」；关闭组件后，重新唤起会临时使用内置列表。
+[双链阶段标签](../../../test/examples/input-behavior/src/wikilink.ts)直接消费稳定 SDK。它按阶段调用 `files`、`headings` 或 `blocks`，只给候选加徽章，保留原顺序、`id` 和 `wikilink` 对象。确认返回 `{ kind: 'wikilink' }`，不自行生成路径、别名或块 ID。安装输入行为样例后，在「设置 → 输入管理 → 输入联想 → 双链」选「双链阶段标签」；关闭组件后，重新唤起会临时使用内置列表。
 
-**English**: [Link badges](../../../test/examples/input-behavior/src/wikilink.ts) changes only the presentation of file, heading and block suggestions. Keep each item’s ID and original `wikilink` object, then return `{ kind: 'wikilink' }` to let the editor validate and commit the selection. Select the provider in suggestion settings. Disabling it restores the built-in list until the provider is available again.
+**English**: [Link badges](../../../test/examples/input-behavior/src/wikilink.ts) changes only the presentation of file, heading and block suggestions. Keep each item’s ID and original `wikilink` object, then return `{ kind: 'wikilink' }` to let the editor validate and commit the selection. Select the provider under Settings → Input management → Input suggestions. Disabling it restores the built-in list until the provider is available again.
 
 ### 重排双链文件候选
 
