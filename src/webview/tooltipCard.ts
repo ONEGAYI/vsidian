@@ -244,6 +244,8 @@ export function installTooltipCard(options: TooltipCardOptions = {}): () => void
   }
 
   document.addEventListener('mouseover', onMouseOver)
+  // 原生拖动期间不保证派发 mouseout；起拖即收起焦点提示并取消悬停计时。
+  document.addEventListener('dragstart', hide, true)
   document.addEventListener('mouseout', onMouseOut)
   document.addEventListener('focusin', onFocusIn)
   document.addEventListener('focusout', onFocusOut)
@@ -255,6 +257,7 @@ export function installTooltipCard(options: TooltipCardOptions = {}): () => void
     clearTimer()
     attributeObserver.disconnect()
     document.removeEventListener('mouseover', onMouseOver)
+    document.removeEventListener('dragstart', hide, true)
     document.removeEventListener('mouseout', onMouseOut)
     document.removeEventListener('focusin', onFocusIn)
     document.removeEventListener('focusout', onFocusOut)

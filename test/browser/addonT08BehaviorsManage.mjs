@@ -220,6 +220,8 @@ try {
 
   // ---- 4. 关闭项也可拖动：首行拖到末尾，回显后用方向键上移一位 ----
   await grip.click()
+  const tooltip = page.locator('.vsidian-tooltip')
+  assert.equal(await tooltip.isVisible(), true, '把手获得焦点时正常显示提示')
   assert.equal(await dashToggle.isChecked(), false, '点击把手不得切换开关')
   const source = await grip.boundingBox()
   const target = await rows.last().boundingBox()
@@ -227,6 +229,7 @@ try {
   await page.mouse.down()
   await page.mouse.move(source.x + 12, target.y + target.height / 2, { steps: 12 })
   const line = await rows.last().evaluate(row => getComputedStyle(row).boxShadow)
+  assert.equal(await tooltip.isVisible(), false, '跨行拖动时提示不遮挡落位线和标题')
   assert.match(line, /rgb\(38, 135, 212\).*0px -2px/, '目标行底部显示焦点色落位线')
   await page.mouse.up()
   const sentOrders = await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.behaviorsSetOrder'))
