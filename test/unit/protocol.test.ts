@@ -2009,6 +2009,20 @@ describe('设置消息协议（#33）', () => {
     expect(isHostToWebview({ kind: 'markdownExport.currentDocument' })).toBe(false)
   })
 
+  it('设置页按需取字体族及别名：拒绝错向消息与空名，null 只表示由客户端查询', () => {
+    const request = { kind: 'settings.fonts.get' }
+    const response = { kind: 'settings.fonts', families: [['Microsoft YaHei', '微软雅黑'], ['Arial']] }
+    expect(isWebviewToHost(request)).toBe(true)
+    expect(isHostToWebview(request)).toBe(false)
+    expect(isWebviewToHost(response)).toBe(false)
+    expect(isHostToWebview(response)).toBe(true)
+    expect(isHostToWebview({ ...response, families: null })).toBe(true)
+    expect(isHostToWebview({ ...response, families: [] })).toBe(true)
+    for (const families of ['bad', [[]], [['']], [['Arial', 1]]]) {
+      expect(isHostToWebview({ ...response, families })).toBe(false)
+    }
+  })
+
   it('接受合法 settings.set（标量键值对，含空对象），拒绝非对象 values 与非标量值', () => {
     expect(isWebviewToHost({ kind: 'settings.set', values: {} })).toBe(true)
     expect(isWebviewToHost({ kind: 'settings.set', values: { 'editor.lineNumbers': true } })).toBe(true)

@@ -754,6 +754,8 @@ export type HostToWebview =
       reason?: 'cancelled' | 'invalid' | 'not-found' | 'read-failed' | 'writeFailed'
     }
   | { kind: 'settings.snapshot'; values: SettingsPayload }
+  /** 一行一个字体族，首名用于 CSS，其余为搜索别名；null 表示由 UI 端自行查询。 */
+  | { kind: 'settings.fonts'; families: string[][] | null }
   /** T01（#621）PDF 导出模态状态推送：任务阶段/代次/失败分态与当前默认
    *  参数（设置页持久值经宿主 normalize 后的权威形态）。模态 webview 装
    *  载（pdfExportModal.get）与每次任务状态变化时推送 */
@@ -2277,6 +2279,7 @@ type WebviewMessage =
   /** 请求设置快照（#33）：设置页 ready 后与编辑器面板 init 后拉取当前值，
    *  宿主以 settings.snapshot 响应（webview 不持久化设置，权威在宿主） */
   | { kind: 'settings.get' }
+  | { kind: 'settings.fonts.get' }
   /** 保存设置（#33）：设置页上送变更键值对（批，原子生效）。宿主按定义
    *  校验：通过才持久化并广播 settings.changed；拒绝时向来源设置页回
    *  settings.snapshot 以权威值恢复显示 */
@@ -3267,8 +3270,9 @@ export interface PaintProbe {
   gitGutter?: GitGutterPaintProbe
   /** 链接前置图标在当前活动视图中的实际绘制计数（Live/Reading 同口径）。 */
   linkIcons?: LinkIconsPaintProbe
-  /** 当前内置编辑器主题 ID 与真实计算色。 */
-  editorTheme?: { id: string; backgroundColor: string; color: string; heading1Color: string }
+  /** 当前编辑器主题、真实计算色与字体。 */
+  editorTheme?: { id: string; backgroundColor: string; color: string; heading1Color: string;
+    headingFont?: string; inlineCodeFont?: string }
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
   minimap?: MinimapPaintProbe
   /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
@@ -4525,7 +4529,9 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isNonNegativeInt(v.linkIcons.webFallbacks))) &&
     (v.editorTheme === undefined || (isObject(v.editorTheme) &&
       isString(v.editorTheme.id) && isString(v.editorTheme.backgroundColor) &&
-      isString(v.editorTheme.color) && isString(v.editorTheme.heading1Color))) &&
+      isString(v.editorTheme.color) && isString(v.editorTheme.heading1Color) &&
+      (v.editorTheme.headingFont === undefined || isString(v.editorTheme.headingFont)) &&
+      (v.editorTheme.inlineCodeFont === undefined || isString(v.editorTheme.inlineCodeFont)))) &&
     (v.minimap === undefined || (isObject(v.minimap) &&
       typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&
       (v.minimap.gitPixels === undefined || isNonNegativeInt(v.minimap.gitPixels)) &&
@@ -5312,6 +5318,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       // 原样载荷口径——形态不拦，宿主 normalize）
       return isString(v.id)
     case 'settings.get':
+    case 'settings.fonts.get':
       return true
     case 'settings.set':
       return isSettingsPayload(v.values)
@@ -6680,6 +6687,9 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         (v.ctrlKey === undefined || typeof v.ctrlKey === 'boolean')
     case 'settings.snapshot':
       return isSettingsPayload(v.values)
+    case 'settings.fonts':
+      return v.families === null || (Array.isArray(v.families) && v.families.every(names =>
+        Array.isArray(names) && names.length > 0 && names.every(name => isString(name) && !!name.trim())))
     case 'pdfExportModal.state':
       // T01（#621）模态状态：phase 枚举 + 数值/字符串守卫；defaults 是宿主
       // normalize 后的权威参数（webview 只消费不校验内部结构——宿主自产）

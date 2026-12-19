@@ -83,6 +83,9 @@ describe('搜索定位路由（routeAppearanceTab 纯函数）', () => {
   it('按作用类型落页签：无定位与编辑器主题 → 编辑器主题；图表主题 → 图表主题；片段 → CSS 片段；overview → 样式参考；契约条目 → 详细查询', () => {
     expect(routeAppearanceTab(undefined)).toBe('editorTheme')
     expect(routeAppearanceTab('appearance.editorTheme')).toBe('editorTheme')
+    expect(routeAppearanceTab('appearance.font.family')).toBe('typography')
+    expect(routeAppearanceTab('appearance.spacing.lineHeight')).toBe('typography')
+    expect(routeAppearanceTab('appearance.colors.secondary')).toBe('typography')
     expect(routeAppearanceTab('appearance.theme')).toBe('presets')
     expect(routeAppearanceTab('appearance.mermaidTheme')).toBe('presets')
     expect(routeAppearanceTab('directory')).toBe('cssSnippets')
@@ -93,7 +96,7 @@ describe('搜索定位路由（routeAppearanceTab 纯函数）', () => {
   })
 })
 
-function primaryOf(parent: HTMLElement, id: 'themes' | 'css'): HTMLButtonElement {
+function primaryOf(parent: HTMLElement, id: 'themes' | 'typography' | 'css'): HTMLButtonElement {
   return parent.querySelector<HTMLButtonElement>(`[role="tab"][data-primary="${id}"]`)!
 }
 
@@ -103,7 +106,7 @@ describe('主选项卡与次级选项卡', () => {
     const visibleTabs = () => [...parent.querySelectorAll<HTMLElement>('[role="tablist"]')]
       .filter(list => !list.closest('[hidden]'))
       .map(list => [...list.querySelectorAll('[role="tab"]')].map(button => button.textContent))
-    expect(visibleTabs()).toEqual([['主题', 'CSS 片段'], ['编辑器', '图表']])
+    expect(visibleTabs()).toEqual([['主题', '字体与排版', 'CSS 片段'], ['编辑器', '图表']])
     expect(primaryOf(parent, 'themes').getAttribute('aria-selected')).toBe('true')
     expect(primaryOf(parent, 'css').getAttribute('aria-selected')).toBe('false')
     for (const button of parent.querySelectorAll('[role="tab"]')) {
@@ -123,9 +126,12 @@ describe('主选项卡与次级选项卡', () => {
     expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(true)
     expect(parent.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(true)
     expect(parent.querySelector('.vsidian-style-ref-detail')!.hasAttribute('hidden')).toBe(true)
+    primaryOf(parent, 'typography').click()
+    expect(visibleTabs()).toEqual([['主题', '字体与排版', 'CSS 片段']])
+    expect(parent.querySelector('.vsidian-appearance-typography')!.closest('[hidden]')).toBeNull()
     // 切到 CSS 片段页签可见目录行与动作按钮
     primaryOf(parent, 'css').click()
-    expect(visibleTabs()).toEqual([['主题', 'CSS 片段'], ['片段管理', '变量对照', '样式查询']])
+    expect(visibleTabs()).toEqual([['主题', '字体与排版', 'CSS 片段'], ['片段管理', '变量对照', '样式查询']])
     expect(primaryOf(parent, 'css').getAttribute('aria-selected')).toBe('true')
     expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('true')
     expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(false)
@@ -222,9 +228,10 @@ describe('组合接线（snippets.state 直连实例不回归）', () => {
     expect(parent.querySelector('.vsidian-appearance-presets')!.hasAttribute('hidden')).toBe(false)
     expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(true)
     expect(appearance.captureState()).toEqual({ tab: 'presets' })
-    // #546 T07：appearance.* 标准行退役（defsGroups 移除——唯一主题入口在
-    // 页签体单选列表），主题设置条目经 entries 进全局搜索
-    expect('defsGroups' in appearance).toBe(false)
+    // 两种主题选择仍只用单选列表，标准设置行只供字体与排版使用。
+    expect(appearance.defsGroups.flatMap(group => group.prefixes)).toEqual([
+      'appearance.font.', 'appearance.spacing.', 'appearance.colors.',
+    ])
     expect(appearance.entries.some((entry) => entry.id === 'appearance.theme')).toBe(true)
     // 页签体为主题单选列表（#535 后内置仅 default，目录主题经 store 推送追加）
     const radios = parent.querySelectorAll<HTMLInputElement>('.vsidian-appearance-presets input[type=radio]')

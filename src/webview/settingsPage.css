@@ -162,6 +162,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.vsidian-searchable-input > button::after,
 .vsidian-callout-source-picker .vsidian-settings-select::after {
   content: '';
   flex: none;
@@ -171,6 +172,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   border-width: 0 1px 1px 0;
   transform: translateY(-2px) rotate(45deg);
 }
+.vsidian-searchable-menu,
 .vsidian-callout-source-menu {
   position: absolute;
   z-index: 6;
@@ -183,6 +185,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   color: var(--vscode-menu-foreground, inherit);
   box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, .22));
 }
+.vsidian-searchable-menu.is-above,
 .vsidian-callout-source-menu.is-above { top: auto; bottom: calc(100% + 4px); }
 .vsidian-callout-source-menu button {
   width: 100%;
@@ -387,10 +390,12 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
 .vsidian-css-snippets-directory-path { color: var(--vscode-descriptionForeground, #666);
   font-family: var(--vscode-editor-font-family, inherit); word-break: break-all; }
 .vsidian-css-snippets-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vsidian-type-actions button,
 .vsidian-css-snippets-actions button { min-height: 26px; padding: 3px 10px;
   border: 1px solid var(--vscode-button-border, var(--vscode-panel-border, #cbd0d8)); border-radius: 6px;
   color: var(--vscode-button-secondaryForeground, inherit);
   background: var(--vscode-button-secondaryBackground, transparent); cursor: pointer; }
+.vsidian-type-actions button:hover,
 .vsidian-css-snippets-actions button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground, #e9ebef)); }
 .vsidian-css-snippets-status { min-height: 20px; color: var(--vscode-descriptionForeground, #666); }
 /* #130 远程资源缓存说明（HTTPS 导入/联网字体的刷新与缓存边界）——
@@ -868,6 +873,78 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
 .vsidian-addons-source-badge { display: inline-block; padding: 0 6px; min-height: 16px;
   border: 1px solid var(--vscode-panel-border, #cbd0d8); border-radius: 999px;
   color: var(--vscode-descriptionForeground, #666); font-size: 11px; line-height: 16px; }
+
+/* 字体与排版：同一张外观卡片内的三组标准行，优先级随组头呈现。 */
+.vsidian-type-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  line-height: 1.65; color: var(--vscode-descriptionForeground);
+}
+.vsidian-type-actions button { flex: none; font-size: 12px; }
+.vsidian-type-sample {
+  margin: 12px 0; padding: 12px 16px; border-inline-start: 3px solid var(--vscode-focusBorder);
+  background: var(--vscode-editor-background); overflow-wrap: anywhere;
+  font-family: var(--vscode-editor-font-family, inherit);
+  font-size: var(--vscode-editor-font-size, 14px); line-height: 1.5;
+}
+.vsidian-type-sample code {
+  background: var(--vscode-textCodeBlock-background, var(--vsidian-settings-container-bg));
+  padding: 0 4px; border-radius: 3px; font-family: var(--vscode-editor-font-family, monospace);
+}
+.vsidian-type-sample strong { font-size: 1.2em; color: var(--h1-color, var(--vscode-textLink-foreground)); }
+.vsidian-type-sample b { color: var(--h3-color, var(--vscode-descriptionForeground)); }
+.vsidian-appearance-typography .vsidian-settings-group-title { flex-wrap: wrap; }
+.vsidian-appearance-typography .vsidian-settings-select {
+  margin-inline-start: auto; height: 26px; font-weight: 400;
+}
+.vsidian-appearance-typography .vsidian-settings-select:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder); outline-offset: 3px;
+}
+.vsidian-appearance-typography .vsidian-settings-item-label { flex-wrap: wrap; row-gap: 8px; }
+.vsidian-appearance-typography .vsidian-settings-text { max-width: 100%; height: 26px; }
+/* 可搜索文本下拉框（ui-patterns §2.3），可与已有的 .vsidian-settings-text 组合。 */
+.vsidian-searchable-input { position: relative; width: min(260px, 100%); margin-left: auto; cursor: default; }
+.vsidian-searchable-input > input { width: 100%; max-width: 100%; height: 26px; padding-right: 32px; margin: 0; }
+.vsidian-searchable-input > button {
+  position: absolute; inset: 0 0 0 auto; width: 26px; display: grid; place-items: center;
+  color: inherit; background: transparent; border: none; border-radius: 2px;
+}
+.vsidian-searchable-input > button:hover { background: var(--vscode-list-hoverBackground); }
+.vsidian-searchable-menu {
+  display: flex; flex-direction: column; inset-inline-start: auto; width: 340px;
+  padding: 8px; gap: 6px; overflow: hidden;
+}
+.vsidian-searchable-menu input {
+  min-height: 26px; padding: 3px 8px; border-radius: 2px; flex: none;
+  background: var(--vscode-input-background); color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+}
+.vsidian-searchable-menu [role=status] { color: var(--vscode-descriptionForeground); padding: 8px; }
+.vsidian-searchable-menu [role=status]:empty, .vsidian-searchable-menu [role=listbox]:empty { display: none; }
+.vsidian-searchable-menu [role=listbox] { overflow-y: auto; overscroll-behavior: contain; }
+.vsidian-searchable-menu [role=option] {
+  display: flex; gap: 12px; padding: 6px 8px; justify-content: space-between; align-items: center;
+  border-radius: 6px; cursor: pointer; overflow-wrap: anywhere;
+}
+.vsidian-searchable-menu [aria-selected=true] {
+  color: var(--vscode-list-activeSelectionForeground); background: var(--vscode-list-activeSelectionBackground);
+}
+.vsidian-font-preview { font-size: 16px; white-space: nowrap; }
+@media (max-width: 700px) {
+  .vsidian-searchable-input { width: 100%; }
+  .vsidian-searchable-menu { width: 100%; }
+}
+.vsidian-settings-color { display: inline-flex; gap: 8px; align-items: center; }
+.vsidian-settings-color .vsidian-settings-text { width: 100px; }
+.vsidian-settings-color input[type=color] {
+  width: 36px; height: 26px; padding: 2px; cursor: pointer;
+  background: var(--vscode-input-background, transparent);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 2px;
+}
+.vsidian-settings-color input::-webkit-color-swatch-wrapper { padding: 0; }
+.vsidian-settings-color input::-webkit-color-swatch { border: none; }
+.vsidian-settings-color .vsidian-color-auto::-webkit-color-swatch {
+  background: linear-gradient(to bottom right, transparent 46%, var(--vscode-descriptionForeground) 48% 52%, transparent 54%) !important;
+}
 
 :is(.vsidian-editor-theme-option, .vsidian-theme-option) input[type='radio'] {
   accent-color: var(--vscode-focusBorder);

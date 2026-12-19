@@ -77,7 +77,7 @@ import { calloutSourceId, effectiveCalloutTypes, type EffectiveCalloutType } fro
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId, type EditorThemeEntry } from '../shared/editorThemes'
-import { paintEditorTheme, readEditorThemeFromDocument, resolveEditorTheme } from './editorThemeDom'
+import { applyTypography, paintEditorTheme, readEditorThemeFromDocument, resolveEditorTheme } from './editorThemeDom'
 import { isHttpLinkHref } from '../shared/webLink'
 import type { HostToWebview, PasteStage, PdfExportEntryMode } from '../shared/protocol'
 import type { TableEditOp } from '../shared/protocol'
@@ -3128,6 +3128,11 @@ export class WebviewSyncController {
         }
         // P2-04：嵌入内部 Live 实例的设置热重配（Live 扩展组随实例）
         this.embedCards?.applySettings(message.values)
+        if (applyTypography(message.values)) {
+          this.scheduleSnippetMeasure()
+          this.scheduleSnippetMeasureOnFontArrival()
+          this.minimap?.invalidatePalette()
+        }
         this.applyReadableLineWidthSetting()
         this.applyEditorThemeSetting()
         this.minimap?.applySettings(message.values[MINIMAP_LIVE_ENABLED_KEY],
@@ -13163,12 +13168,18 @@ export class WebviewSyncController {
     const h1El = this.viewMode === 'reading'
       ? this.readingContainer?.querySelector<HTMLElement>('.vsidian-reading-heading-1')
       : view.contentDOM.querySelector<HTMLElement>('.vsidian-header-1')
+    const heading = h1El?.querySelector('h1') ?? h1El
+    const inlineCode = this.viewMode === 'reading'
+      ? this.readingContainer?.querySelector('p code')
+      : view.contentDOM.querySelector('.vsidian-inline-code')
     return {
       textVisible,
       editorTheme: {
         id: this.editorThemeApplied,
         backgroundColor: bodyStyle.backgroundColor,
         color: bodyStyle.color,
+        headingFont: heading ? getComputedStyle(heading).fontFamily : undefined,
+        inlineCodeFont: inlineCode ? getComputedStyle(inlineCode).fontFamily : undefined,
         heading1Color: h1El
           ? getComputedStyle(h1El).color
           : appStyle.getPropertyValue('--vsidian-heading-color-1').trim(),

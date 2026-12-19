@@ -8,6 +8,7 @@ const vscodeMock = vi.hoisted(() => ({
   createWebviewPanel: vi.fn(),
   getExtension: vi.fn(),
   envLanguage: 'en',
+  remoteName: undefined as string | undefined,
   writeClipboard: vi.fn<(text: string) => Promise<void>>(),
 }))
 
@@ -15,9 +16,12 @@ vi.mock('vscode', () => ({
   extensions: { getExtension: vscodeMock.getExtension },
   window: { createWebviewPanel: vscodeMock.createWebviewPanel },
   ViewColumn: { Active: 1 },
+  UIKind: { Desktop: 1, Web: 2 },
   Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
   // #93：HTML 生成点经 vscode.env.language 解析生效语言（auto 语义）
   env: {
+    uiKind: 1,
+    get remoteName() { return vscodeMock.remoteName },
     get language() { return vscodeMock.envLanguage },
     clipboard: { writeText: (text: string) => vscodeMock.writeClipboard(text) },
   },
@@ -65,6 +69,22 @@ function makePanel() {
 
 describe('设置页异步回信与面板生命周期', () => {
   beforeEach(() => vscodeMock.createWebviewPanel.mockReset())
+
+  it('远程窗口不枚举服务器字体，要求设置页改用客户端字体', () => {
+    const { panel, sent } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    vscodeMock.remoteName = 'ssh-remote'
+    try {
+      const page = createSettingsPage({ extensionUri: 'extension' } as never,
+        { getSnapshot: () => ({}) } as never, { getSnapshot: () => ({}) } as never)
+      page.open()
+      page.injectMessage({ kind: 'settings.fonts.get' })
+      expect(sent).toEqual([{ kind: 'settings.fonts', families: null }])
+      page.close()
+    } finally {
+      vscodeMock.remoteName = undefined
+    }
+  })
 
   it('只异步发送组件安装目录内的清单图标，不扩大本地资源根；移除声明后清空图标', async () => {
     const { panel, sent } = makePanel()
