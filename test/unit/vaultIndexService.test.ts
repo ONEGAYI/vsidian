@@ -411,6 +411,26 @@ describe('VaultIndexService：覆盖层与保存', () => {
     expect(fs.files.get('C:/vault/a.md')).toContain('引用 [[目标]]')
   })
 
+  it('T05：旧空覆盖层仍在、目标先发布时，不能把来源新版本判为已发布', async () => {
+    const a = 'C:/vault/a.md', b = 'C:/vault/b.md'
+    const { service } = makeService(makeFs({ [a]: '来源', [b]: '目标' }))
+    try {
+      await service.initialize([{ fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }])
+      service.applyUnsaved(a, 2, '[[]]')
+      await vi.advanceTimersByTimeAsync(500)
+      service.applyUnsaved(b, 2, '他方修改 目标')
+      await vi.advanceTimersByTimeAsync(100)
+      service.applyUnsaved(a, 3, '[[b.md#^]]')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(service.overlayEdgesOf(a)).toEqual([])
+      expect(service.overlayEdgesOf(b, 2)).toEqual([])
+      expect(service.overlayEdgesOf(a, 3)).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(service.overlayEdgesOf(a, 3)).toBeDefined()
+      expect(service.overlayEdgesOf(a, 2)).toBeUndefined()
+    } finally { service.dispose() }
+  })
+
   it('旧版本扫描结果不覆盖新版本（版本仲裁在服务层同样生效）', async () => {
     const { service } = makeService(makeFs({
       'C:/vault/a.md': '# A\n\n引用 [[目标]]。\n',

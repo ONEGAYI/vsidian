@@ -137,7 +137,7 @@ describe('isWebviewToHost', () => {
     expect(valid({ preview: 1 })).toBe(false)
   })
 
-  it('文件候选新鲜度探针接受布尔值与旧载荷，拒绝错误类型', () => {
+  it('候选探针兼容旧载荷，校验文件新鲜度和块候选版本', () => {
     const suggest = { visible: true, display: 'flex', itemCount: 1,
       activeIndex: 0, activeText: 'target.md', statusText: null, names: ['target.md'] }
     const state = { kind: 'view.state', text: '[[]]', docLength: 4, lineCount: 1, renderedLines: 1,
@@ -147,6 +147,10 @@ describe('isWebviewToHost', () => {
     for (const [fresh, accepted] of [[true, true], [false, true], ['true', false]] as const) {
       expect(isWebviewToHost({ ...state, paint: { ...state.paint,
         wikilinkSuggest: { ...suggest, fileResultFresh: fresh } } })).toBe(accepted)
+    }
+    for (const [version, accepted] of [[2, true], [-1, false], ['2', false]] as const) {
+      expect(isWebviewToHost({ ...state, paint: { ...state.paint,
+        wikilinkSuggest: { ...suggest, blockResultVersion: version } } })).toBe(accepted)
     }
   })
 

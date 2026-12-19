@@ -156,11 +156,14 @@ function sameOrigin(a: SuggestOrigin, b: SuggestOrigin): boolean {
     a.pipeWidth === b.pipeWidth
 }
 
-const fileResultFreshByPopup = new WeakMap<HTMLElement, () => boolean>()
+const resultStateByPopup = new WeakMap<HTMLElement, () => {
+  fileResultFresh: boolean
+  blockResultVersion?: number
+}>()
 
-/** 诊断快照读取浮层所属实例的文件枚举新鲜度，嵌入实例与主文档同口径。 */
-export function wikilinkFileResultFresh(popup: HTMLElement): boolean {
-  return fileResultFreshByPopup.get(popup)?.() ?? false
+/** 诊断快照读取浮层所属实例的有效候选状态，嵌入实例与主文档同口径。 */
+export function wikilinkResultState(popup: HTMLElement) {
+  return resultStateByPopup.get(popup)?.() ?? { fileResultFresh: false }
 }
 
 export class WikilinkService {
@@ -531,10 +534,13 @@ export class WikilinkService {
     const el = panel.element
     el.className = WIKILINK_SUGGEST_CLASS_NAMES.popup
     this.compact = { panel, refresh }
-    fileResultFreshByPopup.set(el, () => this.files.fresh)
+    resultStateByPopup.set(el, () => ({
+      fileResultFresh: this.files.fresh,
+      blockResultVersion: this.anchors.blockResultVersion,
+    }))
     panel.signal.addEventListener('abort', () => {
       this.compact = undefined
-      fileResultFreshByPopup.delete(el)
+      resultStateByPopup.delete(el)
     }, { once: true })
     const build: CompactList['build'] = (stage, items, status) => {
       if (stage !== 'file' && stage !== 'heading' && stage !== 'block') return []

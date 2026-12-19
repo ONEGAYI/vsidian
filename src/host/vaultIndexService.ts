@@ -2953,16 +2953,17 @@ export class VaultIndexService {
   /**
    * 覆盖层条目只读视图（测试钩子观测口，`VSIDIAN_TEST_HOOKS` 门控命令
    * 消费）：返回该文档覆盖层边的 resolvedTarget 列表（断链为 null）；
-   * 无条目返回 undefined。不触发任何状态变化。
+   * 无条目或已发布的版本与指定版本不符时返回 undefined。不触发任何状态变化。
    */
-  overlayEdgesOf(fsPath: string): Array<string | null> | undefined {
+  overlayEdgesOf(fsPath: string, expectedVersion?: number): Array<string | null> | undefined {
     const state = this.rootOf(fsPath)
     if (!state) {
       return undefined
     }
     const rel = this.relOf(state, fsPath)
     const entry = rel === null ? undefined : state.overlay.get(rel)
-    return entry ? entry.edges.map((e) => e.resolvedTarget) : undefined
+    if (!entry || (expectedVersion !== undefined && entry.contentVersion !== expectedVersion)) return undefined
+    return entry.edges.map((e) => e.resolvedTarget)
   }
 
   /**

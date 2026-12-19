@@ -43,6 +43,7 @@ function assert(cond: unknown, message: string): asserts cond {
 
 interface SuggestPaint {
   visible?: boolean
+  blockResultVersion?: number
   itemCount?: number
   activeIndex?: number | null
   activeText?: string | null
@@ -315,17 +316,18 @@ export const wikilinkBlockCases: Array<[string, () => Promise<void>]> = [
         const s = await suggestPaint()
         return s?.visible && s.names?.[0]?.includes('他方修改') ? true : undefined
       })
-      // 块查询直读目标缓冲区，新正文可先于两份索引覆盖层出现。若来源和目标的
-      // 失效广播夹住 Enter，第二次失效会按约撤销待核验的确认。空边集 [] 也算已发布。
+      // 块查询直读缓冲区，旧的空覆盖层也可能还在。先等两份本次编辑的版本发布，
+      // 再从面板读取已处理失效、完成重查的候选，避免核验中的第二次失效撤销确认。
       for (const doc of [aDoc, bDoc]) {
-        await poll(`索引覆盖层已发布：${doc.uri.fsPath}`, async () =>
-          vscode.commands.executeCommand(CMD.getRenameOverlay, doc.uri.fsPath))
+        await poll(`索引覆盖层已发布：${doc.uri.fsPath} v${doc.version}`, async () =>
+          vscode.commands.executeCommand(CMD.getRenameOverlay, doc.uri.fsPath, doc.version))
       }
       // 最新基准下接受无 ID 块：宿主版本核对通过 → 补写 → 本地接受
       await pressKey('down')
       await poll('↓ 高亮他方修改后的首块', async () => {
         const s = await suggestPaint()
-        return s?.activeIndex === 0 && s.activeText?.includes('他方修改') ? true : undefined
+        return s?.visible && s.blockResultVersion === bDoc.version &&
+          s.activeIndex === 0 && s.activeText?.includes('他方修改') ? true : undefined
       })
       await pressKey('enter')
       const id = await poll('最新基准下接受成功', () => {

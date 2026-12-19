@@ -386,7 +386,7 @@ import {
 } from './outlineMenu'
 import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom, replaceSubmenuItems } from './contextMenuDom'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
-import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh, registerWikilinkSuggestions } from './wikilinkSuggest'
+import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkResultState, registerWikilinkSuggestions } from './wikilinkSuggest'
 import { AddonSuggestionRegistry } from './addonSuggestions'
 import { isLiveEditorTextInput, suggestionViewFor } from './suggestionSession'
 import {
@@ -12936,7 +12936,7 @@ export class WebviewSyncController {
       `.${WIKILINK_SUGGEST_CLASS_NAMES.status}`) ?? null
     const wikilinkSuggest = suggestEl
       ? {
-        fileResultFresh: wikilinkFileResultFresh(suggestEl),
+        ...wikilinkResultState(suggestEl),
         visible: hitPaintedElement(suggestEl),
         display: getComputedStyle(suggestEl).display,
         itemCount: suggestEl.querySelectorAll(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`).length,

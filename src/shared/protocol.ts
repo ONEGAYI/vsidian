@@ -3817,6 +3817,8 @@ export interface PaintProbe {
   wikilinkSuggest?: {
     /** 文件枚举已回包且未被 invalidate 作废；有高亮不等于可确认。 */
     fileResultFresh?: boolean
+    /** 可确认的块候选所依据的目标文档版本；失效待核验时不报旧版本。 */
+    blockResultVersion?: number
     visible: boolean
     display: string | null
     itemCount: number
@@ -4809,6 +4811,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
     (v.wikilinkSuggest === undefined || (
       isObject(v.wikilinkSuggest) &&
       (v.wikilinkSuggest.fileResultFresh === undefined || typeof v.wikilinkSuggest.fileResultFresh === 'boolean') &&
+      (v.wikilinkSuggest.blockResultVersion === undefined || isNonNegativeInt(v.wikilinkSuggest.blockResultVersion)) &&
       typeof v.wikilinkSuggest.visible === 'boolean' &&
       isNullOrString(v.wikilinkSuggest.display) &&
       isNonNegativeInt(v.wikilinkSuggest.itemCount) &&
