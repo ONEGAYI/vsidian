@@ -157,6 +157,14 @@ export class ThemeSelectionSection {
 
   dismissPreview(): void { this.tiles.dismissPreview() }
 
+  /** 保存拒绝时目录可能完全相同，直接纠正原生 radio，不触发第二次写入。 */
+  restoreSelection(preferred: unknown): void {
+    if (typeof preferred !== 'string') return
+    for (const radio of this.hostElements[0]?.querySelectorAll<HTMLInputElement>('input[type=radio]') ?? []) {
+      if (radio.value === preferred) radio.checked = true
+    }
+  }
+
   acceptPreview(requestId: string, svg?: string): void {
     if (this.pending?.id === requestId) this.pending.finish(svg)
   }

@@ -277,6 +277,16 @@ await page.evaluate((state) => {
     window.sentMessages.push(message)
     setTimeout(() => {
       if (message.kind === 'settings.set') {
+        if (window.rejectedTheme) {
+          const preferred = window.rejectedTheme
+          window.themesState = { ...window.themesState, preferred, preferredAvailable: true }
+          window.dispatchEvent(new MessageEvent('message', { source: window, data: window.themesState }))
+          window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+            kind: 'settings.snapshot', values: { 'appearance.theme': preferred },
+          } }))
+          window.rejectedTheme = null
+          return
+        }
         Object.assign(window.savedSettings, message.values)
         window.themesState = { ...window.themesState, preferred: message.values['appearance.theme'], preferredAvailable: true }
         window.dispatchEvent(new MessageEvent('message', { source: window, data: window.themesState }))
@@ -369,6 +379,27 @@ try {
   const unavailableRow = page.locator('.vsidian-appearance-presets label:has(input[value="other.publisher.pack/aqua"])')
   assert.equal(await unavailableRow.locator('input').isDisabled(), true, '不可用主题 radio 禁用')
   assert.equal(await unavailableRow.locator('.vsidian-theme-option-unavailable').textContent(), zhCn['appearance.theme.unavailable'])
+
+  // 保存失败：回读原值时目录完全相同；第三值则由另一个可用主题接管。
+  await page.evaluate(() => {
+    window.themesState.themes[1].available = true
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: structuredClone(window.themesState) }))
+  })
+  for (const preferred of ['default', 'other.publisher.pack/aqua']) {
+    const writes = await page.evaluate(value => {
+      window.rejectedTheme = value
+      return window.sentMessages.filter(m => m.kind === 'settings.set').length
+    }, preferred)
+    await aquaTile.click()
+    await page.waitForFunction(() => window.rejectedTheme === null)
+    assert.equal(await page.locator('.vsidian-theme-option input:checked').inputValue(), preferred, '保存失败恢复权威选择')
+    assert.equal(await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'settings.set').length), writes + 1)
+  }
+  await page.evaluate(state => {
+    window.themesState = state
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: state }))
+    window.sentMessages.length = 0
+  }, themesState)
 
   // 单选切换：点击组件主题 → settings.set 单键补丁（H-U02/H-U04 持久化；
   // #535 后旧 Mermaid 键退役，补丁只写新键）

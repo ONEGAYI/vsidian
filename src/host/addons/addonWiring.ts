@@ -148,6 +148,8 @@ export interface AddonPageWiring {
   /** #546 T07 addons.themesState 消息载荷（主题目录 + 唯一首选与可用性；
    *  设置页拉取应答与变化推送共用） */
   getThemesState(): { kind: 'addons.themesState' } & AddonThemesStatePayload
+  /** 保存未获确认时，按当前存储值同步图表提供者和灯牌，不发送保存成功事件。 */
+  refreshThemeSelection(): void
   /** 市场搜索（@tag 查询 vsidian-addon——keywords 上架 Marketplace 后被索引为 tag） */
   openSearch(): void
   /** VSCode 扩展管理视图 */
@@ -1057,11 +1059,12 @@ export function createAddonWiring(
     refreshRendererTable()
     postThemesState()
   })
-  const offSettingsChangedForThemes = hostSettings.onChange(() => {
+  const refreshThemeSelection = () => {
     themeService.refreshPreferred()
     refreshRendererTable()
     postThemesState()
-  })
+  }
+  const offSettingsChangedForThemes = hostSettings.onChange(refreshThemeSelection)
 
   // ---- #541 T01 粘贴规则有效快照广播（编辑器面板全域推送） ----
 
@@ -1583,6 +1586,7 @@ export function createAddonWiring(
     getBehaviorsViewState: () => ({ kind: 'addons.behaviorsView', view: behaviorViewService.snapshot() }),
     // #546 T07 主题目录状态现算（目录 + 首选 + 可用性）
     getThemesState: () => buildThemesState(),
+    refreshThemeSelection,
     openSearch: () => {
       // @tag 修饰符：package.json keywords 上架 Marketplace 后被索引为 tag
       //（@keyword 非法语法，整串按字面搜索恒为空，#579）；仅搜索辅助，

@@ -115,6 +115,28 @@ describe('设置页异步回信与面板生命周期', () => {
     expect(sent).toEqual([])
   })
 
+  it.each(['default', 'pub.b/river'])('图表首选保存失败，回读 %s 时对账主题并只回失败快照', async preferred => {
+    const { panel, sent } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    let stored = { 'appearance.theme': 'default' }
+    const update = vi.fn(async () => { stored = { 'appearance.theme': preferred } })
+    const service = new SettingsService({ get: <T>() => stored as T, update }, PRODUCTION_SETTING_DEFINITIONS)
+    const refreshThemeSelection = vi.fn()
+    const page = createSettingsPage({ extensionUri: 'extension' } as never, service,
+      { getSnapshot: () => ({}) } as never, undefined, undefined, undefined, undefined, undefined, {
+        settingsResourceRoots: () => [], attachSettingsPanel: () => {}, refreshThemeSelection,
+      } as never)
+    const success = vi.fn()
+    service.onChange(success)
+    page.open()
+    page.injectMessage({ kind: 'settings.set', values: { 'appearance.theme': 'pub.a/aqua' } })
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toMatchObject({ kind: 'settings.snapshot', values: { 'appearance.theme': preferred } })
+    expect(refreshThemeSelection).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledTimes(preferred === 'default' ? 2 : 1)
+    expect(success).not.toHaveBeenCalled()
+  })
+
   it('外部保存热推给已就绪的设置页，页内保存只确认一次', async () => {
     const { panel, sent } = makePanel()
     vscodeMock.createWebviewPanel.mockReturnValue(panel)

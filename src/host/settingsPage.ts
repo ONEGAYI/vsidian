@@ -26,7 +26,7 @@ import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
 import type { PermissionWiring } from './permissionWiring'
-import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
+import { APPEARANCE_EDITOR_THEME_KEY, APPEARANCE_THEME_KEY, type SettingsPayload } from '../shared/settings'
 import { editorThemeHtmlAttr, normalizeEditorTheme, type EditorThemeId } from '../shared/editorThemes'
 import type { KeybindingService } from './keybindingService'
 import type { CssSnippetState } from '../shared/cssSnippets'
@@ -558,6 +558,8 @@ export function createSettingsPage(
         return
       case 'settings.set': {
         void service.apply(message.values, current).then((result) => {
+          // 回读到其他窗口的选择时也要同步已开文档；不经 settings.changed。
+          if (!result.ok && APPEARANCE_THEME_KEY in message.values) addons?.refreshThemeSelection()
           // 持久化期间设置页可能已关闭或重新打开；旧面板的 webview getter
           // 在 dispose 后会抛错，旧保存结果也不应回信给新面板。
           if (!current || panel !== current) return

@@ -4,7 +4,7 @@
 // #93 i18n：首帧从数据岛装配语言包（早于视图挂载，框架文案首帧即就绪）；
 // locale.changed 换包后视图经订阅重渲染常驻文本。
 import { SettingsPageView } from './settingsPageView'
-import { PRODUCTION_SETTING_DEFINITIONS } from '../shared/settings'
+import { APPEARANCE_THEME_KEY, PRODUCTION_SETTING_DEFINITIONS } from '../shared/settings'
 import { KeybindingSettingsSection } from './keybindingSettings'
 import { CssSnippetSettingsSection } from './cssSnippetSettings'
 import { StyleReferenceSection } from './styleReferenceSettings'
@@ -262,6 +262,9 @@ window.addEventListener('message', (event) => {
     themesStore.applyAddonLabels(event.data.addons.map((entry) => ({ id: entry.id, label: entry.label })))
   }
   view.handleHostMessage(event.data)
+  if (isHostToWebview(event.data) && event.data.kind === 'settings.snapshot') {
+    themeSelection.restoreSelection(event.data.values[APPEARANCE_THEME_KEY])
+  }
   editorThemeSelection.handleHostMessage(event.data)
   keybindings.handleHostMessage(event.data)
   snippets.handleHostMessage(event.data)
