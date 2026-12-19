@@ -398,7 +398,10 @@ export class SuggestionController {
           context: { ...state.context }, key, keyboard, stage: state.stage, filter: state.filter, signal: state.request.signal,
           item: item ? { ...item } : null,
         })
-        if (action !== undefined) return this.perform(state, action)
+        if (action !== undefined) {
+          const rejectConfirm = defaults && (key === 'Enter' || key === 'Tab') && !this.confirmableItem(state)
+          return this.perform(state, action, undefined, undefined, rejectConfirm)
+        }
       } catch (error) {
         this.fault(state, error)
         return false
@@ -426,11 +429,16 @@ export class SuggestionController {
     return true
   }
 
+  private confirmableItem(state: SuggestionState, index?: number): AddonSuggestionItem | null {
+    const item = state.items[index ?? state.active]
+    return item && !item.disabled ? item : null
+  }
+
   private accept(key: 'Enter' | 'Tab' | 'click', index?: number): boolean {
     const state = this.current
     if (!state || !this.canAct(state)) return false
-    const item = state.items[index ?? state.active]
-    if (!item || item.disabled) return false
+    const item = this.confirmableItem(state, index)
+    if (!item) return false
     if (state.pending || (state.stage === 'block' && state.provider.registration.purpose === 'wikilink' &&
       this.deps.wikilink?.hasPendingBlockAccept())) return true
     if (state.provider.registration.purpose === 'wikilink') {
@@ -498,12 +506,12 @@ export class SuggestionController {
 
   /** 所有明确动作共用该入口，不模拟输入，也不把命令转给别的实例。 */
   private perform(state: SuggestionState, action: AddonSuggestionAction, accepted?: AddonSuggestionItem,
-    key?: 'Enter' | 'Tab' | 'click'): boolean {
+    key?: 'Enter' | 'Tab' | 'click', rejectConfirm = false): boolean {
     if (!this.canAct(state)) return false
     const { provider, context, panel } = state
     switch (action.kind) {
       case 'wikilink':
-        if (!accepted || provider.registration.purpose !== 'wikilink') return false
+        if (rejectConfirm || !accepted || provider.registration.purpose !== 'wikilink') return false
         return this.performWikilink(state, 'confirm', accepted)
       case 'close':
         panel.close()
@@ -517,6 +525,7 @@ export class SuggestionController {
         this.query(provider, { ...context, query: action.query ?? '' }, action.stage)
         return true
       case 'command': {
+        if (rejectConfirm) return false
         const id = action.id
         // 组件动作可能含 getter；读取后复核原代次、意图与选区，不采用回调传回的候选。
         if (!this.canAct(state) || (accepted && (!state.pending || !state.items.includes(accepted)))) return false
@@ -533,6 +542,7 @@ export class SuggestionController {
         return true
       }
       case 'insert':
+        if (rejectConfirm) return false
         return this.insert(state, action)
       default:
         return false

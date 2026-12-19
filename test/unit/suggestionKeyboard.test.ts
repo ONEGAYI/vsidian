@@ -194,6 +194,112 @@ it.each(['first', 'none'] as const)('无可确认项或显式 none 时不预选�
   expect(hit).toHaveBeenCalledOnce()
 })
 
+it.each([
+  ['insert', { kind: 'insert' as const, text: 'injected' }],
+  ['command', { kind: 'command' as const, id: 'run' }],
+] as const)('高亮禁用项时 onKey 返回 %s 不能经 Enter/Tab 确认，可用项与非确认键不受影响', (label, action) => {
+  const apply = vi.fn(async () => ({ ok: true as const, credential: { opId: '1', version: 2 } }))
+  const command = vi.fn(() => true)
+  const onKey = vi.fn(({ key }: { key: string }) => {
+    if (key === 'Enter' || key === 'Tab' || key === 'x') return action
+    if (key === 'c') return { kind: 'close' as const }
+    return undefined
+  })
+  const hit = vi.fn(() => true)
+  const accept = vi.fn(() => ({ kind: 'close' as const }))
+  controller = new WebviewSyncController({ postMessage: vi.fn(), getState: () => undefined, setState: () => {} })
+  controller.mount(document.body.appendChild(document.createElement('div')), [])
+  controller.handleHostMessage({ kind: 'init', sessionId: 'test', docUri: 'file:///a.md', version: 1, text: ':' })
+  controller.reconfigureAddonExtensions([Prec.high(keymap.of(['Tab', 'Enter'].map(key => ({ key, run: hit }))))])
+  const view = controller.getView()!
+  view.dispatch({ selection: { anchor: 1 } })
+  view.focus()
+  const reg = controller.addonSuggestions.register({
+    addonId: 'test.keys', generation: 1, apply, command, reportFault: vi.fn(),
+  }, {
+    id: 'keys', name: 'Keys', purpose: 'keys', trigger: ':', on: ['invoke'],
+    initialSelection: 'first', query: () => [disabled, enabled], onKey, onAccept: accept,
+  })
+  if (!reg.ok) throw new Error(reg.reason)
+  const press = (key: string, init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    document.activeElement!.dispatchEvent(event)
+    return event
+  }
+  const invoke = () => {
+    press(' ', { ctrlKey: true })
+    expect(document.querySelector('[role=option]')).toBeTruthy()
+  }
+
+  // 1. 高亮禁用项：Enter / Tab 不触发 insert/command，按键落穿回 CM6，面板不误关
+  invoke()
+  press('ArrowUp')
+  expect(document.querySelector('[aria-selected=true]')?.getAttribute('aria-disabled')).toBe('true')
+  press('Enter')
+  press('Tab')
+  expect(hit).toHaveBeenCalledTimes(2)
+  expect(apply).not.toHaveBeenCalled()
+  expect(command).not.toHaveBeenCalled()
+  expect(accept).not.toHaveBeenCalled()
+  expect(document.querySelector('.vsidian-suggestion')).toBeTruthy()
+
+  // 2. 高亮禁用项时，非确认动作（如 close，含经 Enter 返回）与其他键（如字符键 x）不受影响
+  let closeOnEnter = false
+  onKey.mockImplementation(({ key }: { key: string }) => {
+    if (closeOnEnter && key === 'Enter') return { kind: 'close' as const }
+    if (key === 'Enter' || key === 'Tab' || key === 'x') return action
+    if (key === 'c') return { kind: 'close' as const }
+    return undefined
+  })
+  expect(press('c').defaultPrevented).toBe(true)
+  expect(document.querySelector('.vsidian-suggestion')).toBeNull()
+
+  invoke()
+  press('ArrowUp')
+  hit.mockClear()
+  closeOnEnter = true
+  press('Enter')
+  expect(hit).not.toHaveBeenCalled()
+  expect(document.querySelector('.vsidian-suggestion')).toBeNull()
+  closeOnEnter = false
+
+  invoke()
+  press('ArrowUp')
+  expect(press('x').defaultPrevented).toBe(true)
+  if (label === 'insert') expect(apply).toHaveBeenCalledTimes(1)
+  else expect(command).toHaveBeenCalledTimes(1)
+
+  // 3. 对照：高亮可用项时，Enter 经 onKey 返回的 insert / command 正常执行且不落穿
+  apply.mockClear()
+  command.mockClear()
+  hit.mockClear()
+  invoke()
+  expect(document.querySelector('[aria-selected=true]')?.getAttribute('aria-disabled')).toBeNull()
+  press('Enter')
+  expect(hit).not.toHaveBeenCalled()
+  if (label === 'insert') expect(apply).toHaveBeenCalledTimes(1)
+  else expect(command).toHaveBeenCalledTimes(1)
+
+  // 4. 对照：全部禁用（无高亮项）时，Enter / Tab 经 onKey 返回 insert / command 同样落穿
+  apply.mockClear()
+  command.mockClear()
+  hit.mockClear()
+  reg.dispose()
+  expect(controller.addonSuggestions.register({
+    addonId: 'test.keys', generation: 1, apply, command, reportFault: vi.fn(),
+  }, {
+    id: 'keys', name: 'Keys', purpose: 'keys', trigger: ':', on: ['invoke'],
+    initialSelection: 'first', query: () => [disabled], onKey, onAccept: accept,
+  }).ok).toBe(true)
+  invoke()
+  expect(document.querySelector('[aria-selected=true]')).toBeNull()
+  press('Enter')
+  press('Tab')
+  expect(hit).toHaveBeenCalledTimes(2)
+  expect(apply).not.toHaveBeenCalled()
+  expect(command).not.toHaveBeenCalled()
+})
+
 it('确认命令拿到真实候选与存活意图，命令同步写回不重新触发', async () => {
   let intent: AbortSignal | undefined
   const command = vi.fn(() => true)
