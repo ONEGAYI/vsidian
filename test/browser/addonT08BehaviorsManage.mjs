@@ -71,11 +71,11 @@ try {
         if (message.kind === 'addons.behaviorsSetOrder') {
           if (window.__hostState.failNextWrite) {
             window.__hostState.failNextWrite = false
-            post(window.__reply('addons-behaviors', { kind: 'save-failed' }))
+            post({ ...window.__reply('addons-behaviors', { kind: 'save-failed' }), orderRequestId: message.orderRequestId })
             return
           }
           window.__hostState.order = [...message.order]
-          post(window.__reply('addons-behaviors', { kind: 'saved' }))
+          post({ ...window.__reply('addons-behaviors', { kind: 'saved' }), orderRequestId: message.orderRequestId })
           return
         }
         if (message.kind === 'addons.commandCatalogGet') { post({ kind: 'addons.commandCatalog', commands: [] }); return }
@@ -229,8 +229,9 @@ try {
   const line = await rows.last().evaluate(row => getComputedStyle(row).boxShadow)
   assert.match(line, /rgb\(38, 135, 212\).*0px -2px/, '目标行底部显示焦点色落位线')
   await page.mouse.up()
-  assert.deepEqual(await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.behaviorsSetOrder')),
-    [{ kind: 'addons.behaviorsSetOrder', order: [KEY_SPACE, KEY_TILDE, KEY_DASH] }])
+  const sentOrders = await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.behaviorsSetOrder'))
+  assert.equal(typeof sentOrders[0].orderRequestId, 'string')
+  assert.deepEqual(sentOrders.map(m => m.order), [[KEY_SPACE, KEY_TILDE, KEY_DASH]])
   await rows.last().locator(`input[data-behavior-key="${KEY_DASH}"]`).waitFor()
   assert.equal(await dashToggle.isChecked(), false)
   await rows.last().locator('button[draggable=true]').press('ArrowUp')

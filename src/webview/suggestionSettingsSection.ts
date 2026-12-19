@@ -17,7 +17,7 @@ export class SuggestionSettingsSection implements SettingsPageSection {
   private parent?: HTMLElement
   private snapshot?: Extract<HostToWebview, { kind: 'addons.suggestions' }>
   private labels = new Map<string, string>()
-  private readonly reorder = new SettingsReorder(order => this.send({ type: 'order', order }))
+  private readonly reorder = new SettingsReorder((order, id) => this.send({ type: 'order', order }, id))
   private rows: ReturnType<typeof suggestionRows> = []
 
   constructor(private readonly bridge: SettingsPageBridge) {}
@@ -33,14 +33,14 @@ export class SuggestionSettingsSection implements SettingsPageSection {
     if (message.kind === 'addons.suggestions') {
       this.snapshot = message
       this.rows = suggestionRows(message.entries, message.preferences)
-      this.reorder.reconcile(this.rows.map(row => row.purpose), !!message.failed)
+      this.reorder.reconcile(this.rows.map(row => row.purpose), message.orderRequestId, !!message.failed)
     } else if (message.kind === 'addons.state') this.labels = new Map(message.addons.map(a => [a.id, a.label]))
     else return
     this.render()
   }
 
-  private send(change: SuggestionChange): void {
-    this.bridge.postMessage({ kind: 'addons.suggestionsUpdate', change })
+  private send(change: SuggestionChange, orderRequestId?: string): void {
+    this.bridge.postMessage({ kind: 'addons.suggestionsUpdate', change, ...(orderRequestId ? { orderRequestId } : {}) })
   }
 
   private render(): void {

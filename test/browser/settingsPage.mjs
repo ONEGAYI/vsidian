@@ -1327,10 +1327,13 @@ async function checkInputSuggestions(page, theme) {
     { addonId: 'note.emoji', name: '表情符号', id: 'emoji', purpose: 'emoji' },
     { addonId: 'note.symbols', name: '公式符号', id: 'symbols', purpose: 'symbols' },
   ]
-  const send = (prefs = {}) => page.evaluate(({ entries, prefs }) => window.dispatchEvent(
+  const send = (prefs = {}, response = {}) => page.evaluate(({ entries, prefs, response }) => window.dispatchEvent(
     new MessageEvent('message', { source: window, data: {
-      kind: 'addons.suggestions', entries, preferences: { order: [], disabled: [], sources: [], ...prefs },
-    } })), { entries, prefs })
+      kind: 'addons.suggestions', entries, preferences: { order: [], disabled: [], sources: [], ...prefs }, ...response,
+    } })), { entries, prefs, response })
+  const orderReply = () => page.evaluate(() => ({
+    orderRequestId: window.sentMessages.filter(m => m.kind === 'addons.suggestionsUpdate').at(-1).orderRequestId,
+  }))
   const change = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.suggestionsUpdate').at(-1)?.change)
   await send()
   await page.getByRole('button', { name: zhCn['settings.suggestions'], exact: true }).click()
@@ -1369,7 +1372,7 @@ async function checkInputSuggestions(page, theme) {
   await page.mouse.up()
   const order = ['emoji', 'wikilink', 'callout', 'symbols']
   assert.deepEqual(await change(), { type: 'order', order })
-  await send({ sources, disabled, order })
+  await send({ sources, disabled, order }, await orderReply())
   assert.equal(await first.getAttribute('data-suggestion-purpose'), 'emoji')
   entries.push({ addonId: 'a.demo', name: '另一种表情', id: 'emoji', purpose: 'emoji' })
   await send({ sources, disabled, order, discovered: [{ purpose: 'emoji', key: 'note.emoji#emoji' }] })
@@ -1378,10 +1381,11 @@ async function checkInputSuggestions(page, theme) {
   await first.locator('button').press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   assert.deepEqual(await change(), { type: 'order', order: ['wikilink', 'emoji', 'callout', 'symbols'] })
-  await send({ sources, disabled, order: ['wikilink', 'emoji', 'callout', 'symbols'] })
+  await send({ sources, disabled, order }, { failed: true })
+  await send({ sources, disabled, order: ['wikilink', 'emoji', 'callout', 'symbols'] }, await orderReply())
   const twice = ['wikilink', 'callout', 'emoji', 'symbols']
   assert.deepEqual(await change(), { type: 'order', order: twice })
-  await send({ sources, disabled, order: twice })
+  await send({ sources, disabled, order: twice }, await orderReply())
   assert.equal(await rows.nth(2).getAttribute('data-suggestion-purpose'), 'emoji')
   assert.equal(await rows.nth(2).locator('button').evaluate(el => el === document.activeElement), true)
   await page.setViewportSize({ width: 360, height: 740 })

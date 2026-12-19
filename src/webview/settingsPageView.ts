@@ -325,24 +325,27 @@ type DropTarget = { key: string; side: 'before' | 'after' }
 /** 每个分页一份。宿主回显前按稳定键累积移动，只保留最新目标顺序。
  *  视图始终画宿主顺序，不把其他状态推送或重复回显当成写入确认。 */
 export class SettingsReorder {
-  private inFlight?: ReorderChange
+  private inFlight?: ReorderChange & { id: string }
   private queued?: ReorderChange
 
-  constructor(private readonly commit: (order: string[], moved: string) => void) {}
+  constructor(private readonly commit: (order: string[], orderRequestId: string) => void) {}
 
-  reconcile(keys: readonly string[], failed: boolean): void {
+  reconcile(keys: readonly string[], orderRequestId: string | undefined, failed: boolean): string | undefined {
     if (!this.inFlight) return
     const expected = this.inFlight.order
     const current = new Set(keys)
-    if (failed || expected.length !== keys.length || !expected.every(key => current.has(key))) {
-      // 保存失败或目录增删：不能继续提交旧全序。
+    if (expected.length !== keys.length || !expected.every(key => current.has(key))) {
+      // 目录增删：不能继续提交旧全序。
       this.inFlight = this.queued = undefined
       return
     }
-    if (!keys.every((key, i) => key === expected[i])) return
+    if (orderRequestId !== this.inFlight.id) return
+    const moved = this.inFlight.moved
     const next = this.queued
     this.inFlight = this.queued = undefined
+    if (failed || !keys.every((key, i) => key === expected[i])) return
     if (next && next.order.some((key, i) => key !== keys[i])) this.submit(next)
+    return moved
   }
 
   private submit(change: ReorderChange): void {
@@ -350,8 +353,9 @@ export class SettingsReorder {
       this.queued = change
       return
     }
-    this.inFlight = change
-    this.commit(change.order, change.moved)
+    const id = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    this.inFlight = { ...change, id }
+    this.commit(change.order, id)
   }
 
   move(keys: readonly string[], moved: string, target: -1 | 1 | DropTarget): void {

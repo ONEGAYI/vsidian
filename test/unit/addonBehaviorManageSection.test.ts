@@ -105,6 +105,7 @@ function behaviorsPayload(payload: {
   behaviors?: Array<Record<string, unknown>>
   state?: { order?: string[]; disabled?: string[] } | null
   notice?: { kind: 'saved' | 'save-failed' }
+  orderRequestId?: string
 }): HostToWebview {
   const message = {
     kind: 'addons.behaviors',
@@ -113,6 +114,7 @@ function behaviorsPayload(payload: {
       ? null
       : { version: 1, order: payload.state.order ?? [], disabled: payload.state.disabled ?? [] },
     ...(payload.notice !== undefined ? { notice: payload.notice } : {}),
+    orderRequestId: payload.orderRequestId,
   }
   if (!isHostToWebview(message)) {
     throw new Error('addons.behaviors 载荷未通过协议守卫')
@@ -136,6 +138,11 @@ function visibleText(root: HTMLElement): string {
 
 function behaviorRows(harness: ReturnType<typeof makeView>): HTMLElement[] {
   return [...harness.parent.querySelectorAll<HTMLElement>('.vsidian-addons-behaviors-row')]
+}
+
+function lastOrderId(harness: ReturnType<typeof makeView>): string {
+  const requests = harness.sent as { kind: string; orderRequestId: string }[]
+  return requests.filter(m => m.kind === 'addons.behaviorsSetOrder').at(-1)!.orderRequestId
 }
 
 describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', () => {
@@ -284,10 +291,12 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     handles[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
     expect(harness.sent).toContainEqual({
       kind: 'addons.behaviorsSetOrder',
+      orderRequestId: expect.any(String),
       order: [`${ADDON_A}#space-fill`, `${ADDON_A}#dash-fill`],
     })
     // 宿主权威回显（新序落地）后再次调序
     harness.dispatch(behaviorsPayload({
+      orderRequestId: lastOrderId(harness),
       behaviors: [INFO_DASH, INFO_SPACE],
       state: { order: [`${ADDON_A}#space-fill`, `${ADDON_A}#dash-fill`] },
     }))
@@ -295,6 +304,7 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     nextRows[0]!.querySelector('button[draggable=true]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
     expect(harness.sent).toContainEqual({
       kind: 'addons.behaviorsSetOrder',
+      orderRequestId: expect.any(String),
       order: [`${ADDON_A}#dash-fill`, `${ADDON_A}#space-fill`],
     })
   })
@@ -305,6 +315,7 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     const behaviors = [INFO_DASH, INFO_SPACE, INFO_TILDE]
     const [a, b, c] = behaviors.map(entry => `${entry.addonId}#${entry.id}`)
     const reply = (order: string[], failed = false) => harness.dispatch(behaviorsPayload({
+      orderRequestId: lastOrderId(harness),
       behaviors, state: { order }, notice: { kind: failed ? 'save-failed' : 'saved' },
     }))
     const key = (index: number, key: string) => behaviorRows(harness)[index]!
@@ -316,9 +327,15 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     harness.dispatch(addonsState([]))
     key(0, 'ArrowDown')
     key(0, 'ArrowDown') // 待确认位置已到底
+    // 逐项开关写入失败、旧调序应答、常规广播都不能结算这一笔。
+    harness.dispatch(behaviorsPayload({ behaviors, notice: { kind: 'save-failed' } }))
+    harness.dispatch(behaviorsPayload({ behaviors, notice: { kind: 'save-failed' }, orderRequestId: 'stale' }))
+    harness.dispatch(behaviorsPayload({ behaviors, state: { order: [b, a, c] } }))
     expect(orders()).toEqual([[b, a, c]])
+    const first = lastOrderId(harness)
     reply([b, a, c])
     expect(orders()).toEqual([[b, a, c], [b, c, a]])
+    expect(lastOrderId(harness)).not.toBe(first)
     reply([b, c, a])
     expect(behaviorRows(harness)[2]!.dataset.behaviorKey).toBe(a)
     key(2, 'ArrowUp')
@@ -345,9 +362,9 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     expect(rows[to]!.dataset.drop).toBe(side)
     rows[to]!.dispatchEvent(new Event('drop'))
     const order = [INFO_SPACE, INFO_DASH, INFO_TILDE].map(entry => `${entry.addonId}#${entry.id}`)
-    harness.dispatch(behaviorsPayload({ behaviors, state: { order } }))
+    harness.dispatch(behaviorsPayload({ behaviors, state: { order }, orderRequestId: lastOrderId(harness) }))
     expect(harness.sent.filter(m => (m as { kind: string }).kind === 'addons.behaviorsSetOrder'))
-      .toEqual([{ kind: 'addons.behaviorsSetOrder', order }])
+      .toEqual([{ kind: 'addons.behaviorsSetOrder', order, orderRequestId: expect.any(String) }])
     expect(behaviorRows(harness).map(row => row.dataset.behaviorKey)).toEqual(order)
   })
 
@@ -803,6 +820,7 @@ describe('#474 跨页调序视图跟随（D10）', () => {
     target.dispatchEvent(new Event('drop'))
     expect(harness.sent.slice(before)).toEqual([{
       kind: 'addons.behaviorsSetOrder',
+      orderRequestId: expect.any(String),
       order: [`${ADDON_B}#tilde-fill`, `${ADDON_A}#dash-fill`, `${ADDON_A}#space-fill`],
     }])
   })
@@ -821,10 +839,11 @@ describe('#474 跨页调序视图跟随（D10）', () => {
     const reordered = [...behaviors]
     ;[reordered[19], reordered[20]] = [reordered[20]!, reordered[19]!]
     expect(harness.sent).toContainEqual({
-      kind: 'addons.behaviorsSetOrder', order: reordered.map(entry => `${entry.addonId}#${entry.id}`),
+      kind: 'addons.behaviorsSetOrder', orderRequestId: expect.any(String), order: reordered.map(entry => `${entry.addonId}#${entry.id}`),
     })
     harness.dispatch(behaviorsPayload({
       behaviors: reordered,
+      orderRequestId: lastOrderId(harness),
       state: { order: reordered.map((entry) => `${entry.addonId}#${entry.id}`) },
     }))
     // 视图跟随被移动行（behavior-20 现在全序第 19 位 = 第 1 页末尾）

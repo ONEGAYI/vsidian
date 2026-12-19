@@ -175,6 +175,29 @@ describe('附加组件设置页接线：市场搜索查询串（#579）', () => 
   })
 })
 
+it('只有对应调序写入结局回传请求号，常规目录和开关推送不携带', async () => {
+  const wiring = makeWiring()
+  const postMessage = vi.fn(async (_message: unknown) => true)
+  const page = { postMessage } as never
+  try {
+    for (const message of [
+      { kind: 'addons.behaviorsSetOrder', order: ['demo.one#a'], orderRequestId: 'behavior' },
+      { kind: 'addons.suggestionsUpdate', change: { type: 'order', order: ['callout', 'wikilink'] }, orderRequestId: 'suggestion' },
+    ]) {
+      wiring.page.handleSettingsMessage(page, message)
+      await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        orderRequestId: message.orderRequestId,
+      })))
+    }
+    postMessage.mockClear()
+    wiring.page.handleSettingsMessage(page, { kind: 'addons.behaviorsSetDisabled', keys: ['demo.one#a'], disabled: true })
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ notice: { kind: 'saved' } })))
+    for (const [message] of postMessage.mock.calls) expect(message).not.toHaveProperty('orderRequestId')
+  } finally {
+    wiring.dispose()
+  }
+})
+
 it('联想管理保存后向已就绪和新开的编辑器同步；拒收未装载组件的来源冒报', async () => {
   const wiring = makeWiring()
   const editor = vi.fn(async (_message: unknown) => true)

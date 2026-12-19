@@ -1303,7 +1303,7 @@ export type HostToWebview =
    *  用户覆盖（全新默认态） */
   | { kind: 'addon.behaviors.state'; state: import('./addonBehaviors').AddonBehaviorStateStore | null }
   | { kind: 'addon.suggestions.state'; preferences: SuggestionPreferences }
-  | { kind: 'addons.suggestions'; entries: SuggestionDescriptor[]; preferences: SuggestionPreferences; failed?: boolean }
+  | { kind: 'addons.suggestions'; entries: SuggestionDescriptor[]; preferences: SuggestionPreferences; failed?: boolean; orderRequestId?: string }
   /** #476 行为禁用态广播（宿主 → 编辑器与设置 webview）：SDK
    *  behaviorState 面的数据源（disabled 完整键集 + 组件运行态表——
    *  AddonBehaviorEnabledStateBroadcast）。面板 ready 对账、组件启停与
@@ -1320,6 +1320,8 @@ export type HostToWebview =
    *  待呈现提示时缺省，常规推送不残留） */
   | {
     kind: 'addons.behaviors'
+    /** 仅调序写入应答回传；旧调用、开关及常规广播缺省。 */
+    orderRequestId?: string
     behaviors: import('./addonBehaviors').AddonBehaviorInfo[]
     state: import('./addonBehaviors').AddonBehaviorStateStore | null
     notice?: { kind: 'saved' | 'save-failed' }
@@ -2595,13 +2597,13 @@ type WebviewMessage =
   | { kind: 'addons.behaviorsGet' }
   | { kind: 'addon.suggestions.report'; addonId: string; generation: number; entries: SuggestionDescriptor[] }
   | { kind: 'addons.suggestionsGet' }
-  | { kind: 'addons.suggestionsUpdate'; change: SuggestionChange }
+  | { kind: 'addons.suggestionsUpdate'; change: SuggestionChange; orderRequestId?: string }
   /** T08（#357）行为逐项开关写入（设置页 → 宿主；批量只动提及键）；写入
    *  成功即推送全部活跃编辑器面板（热生效）并回推设置页权威态 */
   | { kind: 'addons.behaviorsSetDisabled'; keys: string[]; disabled: boolean }
   /** T08（#357）行为调序写入（设置页 → 宿主；order 为当前可见行为的完整
    *  键新序——宿主与存储中不可见键锚定合并，配置不丢） */
-  | { kind: 'addons.behaviorsSetOrder'; order: string[] }
+  | { kind: 'addons.behaviorsSetOrder'; order: string[]; orderRequestId?: string }
   /** #474 行为管理视图状态拉取（设置页 → 宿主；宿主以 addons.behaviorsView
    *  应答一次——装载即拉取，与 addons.behaviorsGet 同模式） */
   | { kind: 'addons.behaviorsViewGet' }
@@ -6037,7 +6039,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return typeof v.addonId === 'string' && /^[a-zA-Z0-9_.-]+$/.test(v.addonId) &&
         Number.isSafeInteger(v.generation) && isSuggestionCatalog(v.entries, v.addonId)
     case 'addons.suggestionsUpdate':
-      return isSuggestionChange(v.change)
+      return isSuggestionChange(v.change) &&
+        (v.orderRequestId === undefined || (v.change.type === 'order' && isString(v.orderRequestId)))
     case 'addons.suggestionsGet':
     case 'addons.behaviorsGet':
       return true
@@ -6050,7 +6053,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       )
     case 'addons.behaviorsSetOrder':
       // T08（#357）调序写入（当前可见行为完整键新序）
-      return Array.isArray(v.order) && v.order.every(isString)
+      return Array.isArray(v.order) && v.order.every(isString) &&
+        (v.orderRequestId === undefined || isString(v.orderRequestId))
     case 'addons.behaviorsViewGet':
       // #474 行为管理视图状态拉取（无载荷）
       return true
@@ -7162,6 +7166,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isSuggestionPreferences(v.preferences)
     case 'addons.suggestions':
       return isSuggestionCatalog(v.entries) && isSuggestionPreferences(v.preferences) &&
+        (v.orderRequestId === undefined || isString(v.orderRequestId)) &&
         (v.failed === undefined || typeof v.failed === 'boolean')
     case 'addon.behaviors.state':
       // T07（#356）行为状态内层守卫（单一事实源在 shared/addonBehaviors；
@@ -7204,6 +7209,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return (
         Array.isArray(v.behaviors) &&
         v.behaviors.every((entry) => isAddonBehaviorInfo(entry)) &&
+        (v.orderRequestId === undefined || isString(v.orderRequestId)) &&
         (v.state === null || parseAddonBehaviorStateStore(v.state) !== null) &&
         (v.notice === undefined ||
           (isObject(v.notice) && (v.notice.kind === 'saved' || v.notice.kind === 'save-failed')))

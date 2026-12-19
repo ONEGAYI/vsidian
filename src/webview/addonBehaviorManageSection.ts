@@ -111,13 +111,11 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
   private sessionRestored = false
   /** 挂起定位（mount 带 focusEntry 但载荷未齐时缓存；消费一次后清除） */
   private pendingFocus: string | undefined
-  /** 调序视图跟随（D10）：待跟随的移动行完整键（下一次 behaviors 推送
-   *  渲染时消费——视图跳至该行所在页并保持可见） */
+  /** 调序视图跟随（D10）：只跟随本次调序成功确认的行。 */
   private followKey: string | undefined
   private fullOrder: readonly string[] = []
-  private readonly reorder = new SettingsReorder((order, moved) => {
-    this.followKey = moved
-    this.send({ kind: 'addons.behaviorsSetOrder', order })
+  private readonly reorder = new SettingsReorder((order, orderRequestId) => {
+    this.send({ kind: 'addons.behaviorsSetOrder', order, orderRequestId })
   })
   /** 定位行高亮（located 类；渲染当次应用） */
   private focusRowKey: string | undefined
@@ -210,8 +208,8 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     if (message.kind === 'addons.behaviors') {
       this.behaviorsState = message
       this.fullOrder = orderedAddonBehaviorKeys(message.behaviors.map(entry => `${entry.addonId}#${entry.id}`), message.state)
+      this.followKey = this.reorder.reconcile(this.fullOrder, message.orderRequestId, message.notice?.kind === 'save-failed')
       this.render()
-      this.reorder.reconcile(this.fullOrder, message.notice?.kind === 'save-failed')
       return
     }
     // #474 视图状态应答（装载拉取一次）：null = 无存储默认态；会话内已恢复
