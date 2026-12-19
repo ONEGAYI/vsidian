@@ -17,7 +17,7 @@
 // （#656/T05：「插入 → Callout → 类型」三级，规格 callout.md §7 修订），
 // 内核 children 数据结构与运行期注册仍支持任意嵌套。
 import type { MessageKey } from './locales/en'
-import { atxHeadingOf, blockRangeOfLine, scanFenceBlocks } from './blockId'
+import { atxHeadingOf, fenceRunOfBlockStart, referableBlockOfLine, scanFenceBlocks } from './blockId'
 import { parseLinePrefix } from './listPrefix'
 import { isRenderedFenceInfo } from './mermaid'
 import { formatBindingLabel, getEffectiveBindings, type KeybindingOverrides } from './keybindings'
@@ -909,7 +909,7 @@ export function contextMenuKeybindingHints(
 
 /**
  * 块目标命中（迁自 blockMenu.blockMenuTargetAt，断言语义不变）：行 → 行
- * 所属块（围栏块整块、空行分界）+ 命中行自身是否 ATX 标题行。头区与空行
+ * 所属块（围栏块整块、空行分界）+ 命中行自身是否 ATX 标题行。头区、未闭合围栏与块间空行
  * 返回 null（块链接两项据此隐藏；空行仍接管菜单——全域接管）。
  */
 export function contextMenuBlockTargetAt(
@@ -920,13 +920,12 @@ export function contextMenuBlockTargetAt(
   if (lineIndex <= fmEndLine) {
     return null // 头区不接管：成型卡片只读；降级源码行写 ^id 只会破坏 YAML
   }
-  const block = blockRangeOfLine(lines, lineIndex)
+  const block = referableBlockOfLine(lines, lineIndex, fmEndLine + 1)
   if (block === null) {
-    return null // 空行/越界不属于任何块
+    return null // 未闭合时末行仍属代码，不能复用或补写 ^id
   }
-  const inFence = scanFenceBlocks(lines).some(
-    (fence) => lineIndex >= fence.start && lineIndex <= fence.end,
-  )
+  // 围栏自成一块，块首即可判定，无需再扫全文。
+  const inFence = fenceRunOfBlockStart(lines[block.start]!) !== null
   const heading = inFence ? null : atxHeadingOf(lines[lineIndex]!)
   return { block, heading }
 }
@@ -993,7 +992,7 @@ export function contextMenuZoneAt(
   if (lineIndex < 0 || lineIndex >= lines.length || lineIndex <= fmEndLine) {
     return null
   }
-  for (const fence of scanFenceBlocks(lines)) {
+  for (const fence of scanFenceBlocks(lines, fmEndLine + 1)) {
     if (lineIndex >= fence.start && lineIndex <= fence.end) {
       return isRenderedFenceInfo(fenceInfoOf(lines[fence.start]!)) ? 'graphic' : 'fence'
     }

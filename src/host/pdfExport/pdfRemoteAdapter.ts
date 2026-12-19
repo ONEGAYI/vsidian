@@ -31,6 +31,7 @@ import {
   type PdfRemoteRenderPageRequest,
   type PdfRemoteRenderPageResult,
   type PdfRemoteResourceItem,
+  type PdfRemoteWriteFileResult,
 } from '../../shared/pdfRemote'
 import type { PdfBookmarkReport, PdfExportPagePayload } from '../../shared/pdfExportPayload'
 import type { PdfExportOptions } from '../../shared/pdfExportOptions'
@@ -177,16 +178,12 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
   }
 
   /** 挂起资源服务循环：renderPage 在途期间轮询 queryTask，解析 + 读字节
-   *  后经 provideResources 回填。通道死亡即停服务（renderPromise 由外层
-   *  超时收口）；renderPromise 落定即停（迟到轮询不再发起）。 */
-  const servePendingResources = (taskId: string, until: Promise<unknown>): void => {
+   *  后经 provideResources 回填。由有超时的渲染生命周期停止服务，不能
+   *  依赖断连后可能永不返回的原始命令。 */
+  const servePendingResources = (taskId: string): (() => void) => {
     let stopped = false
     let lossCount = 0
     const inFlight = new Set<string>()
-    const stop = (): void => {
-      stopped = true
-    }
-    void until.then(stop, stop)
     void (async () => {
       while (!stopped) {
         await new Promise((resolve) => setTimeout(resolve, budgets.pollIntervalMs))
@@ -194,6 +191,7 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
         let state: PdfRemoteQueryTaskResult
         try {
           state = await channelCall<PdfRemoteQueryTaskResult>(deps.exec, budgets, 'pollTimeoutMs', PDF_EXECUTOR_COMMANDS.queryTask, { taskId }, 'queryTask')
+          if (stopped) return
           lossCount = 0
         } catch {
           lossCount += 1
@@ -208,30 +206,34 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
           if (inFlight.has(item.key)) continue
           inFlight.add(item.key)
           void (async () => {
-            const back = await (async (): Promise<PdfRemoteResourceItem> => {
+            const back = await (async (): Promise<PdfRemoteResourceItem | undefined> => {
               try {
                 const resolved = await deps.resolveResource(item.src, item.doc)
+                if (stopped) return
                 if (!resolved.ok) {
                   return { key: item.key, ok: false, reason: resolved.reason }
                 }
+                const bytes = await deps.readResourceBytes(resolved.fsPath)
+                if (stopped) return
                 return {
                   key: item.key,
                   ok: true,
                   contentType: resolved.contentType,
-                  base64: Buffer.from(await deps.readResourceBytes(resolved.fsPath)).toString('base64'),
+                  base64: Buffer.from(bytes).toString('base64'),
                 }
               } catch {
                 return { key: item.key, ok: false, reason: 'inaccessible' as const }
               }
             })()
             inFlight.delete(item.key)
-            if (!stopped) {
+            if (!stopped && back) {
               await channelCall(deps.exec, budgets, 'writeTimeoutMs', PDF_EXECUTOR_COMMANDS.provideResources, { taskId, items: [back] }, 'provideResources').catch(() => undefined)
             }
           })()
         }
       }
     })()
+    return () => { stopped = true }
   }
 
   /** 双轴评审 P2-005：解析阶段（ping）用的可执行路径必须原样带进 renderPage
@@ -240,11 +242,13 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
   const createSession = (executablePath: string): BrowserExportSession => {
     let taskId = ''
     let disposed = false
+    let cancelRender: (() => void) | undefined
 
     const fireCancel = (): void => {
       const id = taskId
       if (id === '') return
       taskId = ''
+      cancelRender?.()
       void channelCall(deps.exec, budgets, 'writeTimeoutMs', PDF_EXECUTOR_COMMANDS.cancelTask, { taskId: id }, 'cancelTask').catch(() => undefined)
     }
 
@@ -265,8 +269,16 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
           pageLabel: deps.pageLabel(),
           browserPath: executablePath,
         }
-        const renderPromise = (async () => deps.exec(PDF_EXECUTOR_COMMANDS.renderPage, request))() as Promise<PdfRemoteRenderPageResult>
-        servePendingResources(taskId, renderPromise)
+        const stopPolling = servePendingResources(taskId)
+        const renderPromise = new Promise<PdfRemoteRenderPageResult>((resolve, reject) => {
+          // executeCommand 自身不可取消；本地先结束等待，不依赖 cancelTask 回包。
+          cancelRender = () => {
+            stopPolling()
+            reject(new PdfExportBrowserError('launch', 'session cancelled during renderPage'))
+          }
+          const result = deps.exec(PDF_EXECUTOR_COMMANDS.renderPage, request) as PromiseLike<PdfRemoteRenderPageResult>
+          result.then(resolve, reject)
+        })
         try {
           return await withTimeout(renderPromise, budgets.renderTimeoutMs, 'renderPage cross-host timeout')
         } catch (error) {
@@ -278,6 +290,9 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
             throw new PdfExportRemoteChannelError(error instanceof Error ? error.message : String(error), 'unreachable')
           }
           throw mapped
+        } finally {
+          stopPolling()
+          cancelRender = undefined
         }
       },
 
@@ -334,7 +349,7 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
       const total = Math.max(1, Math.ceil(base64.length / WRITE_CHUNK_CHARS))
       for (let seq = 0; seq < total; seq++) {
         try {
-          await channelCall(
+          const result = await channelCall<PdfRemoteWriteFileResult>(
             deps.exec,
             budgets,
             'writeTimeoutMs',
@@ -342,6 +357,11 @@ export function createPdfRemoteAdapter(deps: PdfRemoteAdapterDeps): PdfRemoteAda
             { writeId, targetPath, seq, total, base64: base64.slice(seq * WRITE_CHUNK_CHARS, (seq + 1) * WRITE_CHUNK_CHARS), overwrite },
             'writeFileAtomic',
           )
+          // 旧 v3 执行端过期后可能重建组装表，末块仍回 assembling。
+          // 命令返回不等于落盘成功，必须收到对应目标和完整字节数的确认。
+          if (seq === total - 1 && (!result || !('written' in result) || result.written !== targetPath || result.bytes !== bytes.byteLength)) {
+            throw new PdfExportRemoteChannelError('writeFileAtomic missing or invalid commit acknowledgement')
+          }
         } catch (error) {
           // 无覆盖提交撞上已存在目标：转成可重试的领域错误（执行端码
           // target-exists 经 message 前缀传递；channelCall 包装后仍可解码）

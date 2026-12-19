@@ -102,7 +102,7 @@ import { planTableRegionReplace, type TableRegion } from './tableRegion'
 import { IMAGE_CLASS_NAMES, ImageResourceManager } from './imageResource'
 import { GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { MERMAID_CLASS_NAMES } from '../shared/mermaid'
-import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
+import { createImagePaste, imagePasteCanInsertAt, imagePasteTargetCurrent, type ImagePasteTarget } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
 import { setRendererFrame, rendererSources } from './rendererSources'
 import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecycle, unregisterFmPopoverLifecycle } from './frontmatterPopover'
@@ -704,7 +704,7 @@ export class LiveEditorInstance {
    *  陈旧/未知 reqId 的回包丢弃，防止重复插入）；总开关运行时读设置
    *  快照（handler 每次事件自取，无需 Compartment——未命中直接放行） */
   private imagePasteReqId = 0
-  private readonly imagePastePending = new Set<number>()
+  private readonly imagePastePending = new Map<number, ImagePasteTarget>()
   private pendingImageReads = 0
   /** #314 粘贴元数据通道（随实例）：withPasteMeta 包裹的同步执行期间，
    *  实例内 dispatch 触发的出站（recordLocalChangeSet 直发与暂缓段）附上
@@ -819,7 +819,7 @@ export class LiveEditorInstance {
    *  （B-1）：resync 对暂停面板兼作恢复信号，flush 的暂停分支据此解除暂停；
    *  ack 失败附文与 init 只重置文本、不解除暂停 */
   private pendingFull:
-    | { version: number; text: string; source: 'resync' | 'init' | 'ack-fail' }
+    | { version: number; text: string; source: 'resync' | 'init' | 'ack-fail'; localDoc: Text | undefined }
     | undefined
   /** 缓冲挂起期间收到的 ack 版本（flush 时与缓冲版本取 max） */
   private pendingVersionAck: number | undefined
@@ -1012,11 +1012,13 @@ export class LiveEditorInstance {
     })
   }
 
-  /** #161 测试钩子配套：宿主注入 image.paste 绕过拦截侧登记时补记在途
-   *  reqId（协议注释；webview 侧测试消息不做二次门控属既定分层设计） */
-  noteImagePastePending(reqId: number): void {
-    if (this.isHibernateWriteBlocked()) return
-    this.imagePastePending.add(reqId)
+  /** 真实粘贴沿用读图前的目标；宿主测试注入绕过拦截时以登记时刻为准。 */
+  noteImagePastePending(reqId: number, target?: ImagePasteTarget): void {
+    if (this.isHibernateWriteBlocked() || !this.view) return
+    this.imagePastePending.set(reqId, target ?? {
+      sessionId: this.sessionId, docUri: this.docUri,
+      doc: this.view.state.doc, selection: this.view.state.selection,
+    })
     this.deps.onHibernateInputChanged?.()
   }
 
@@ -1879,7 +1881,9 @@ export class LiveEditorInstance {
     }
     if (this.composing || this.blankComposition || this.hasBufferedSync()) {
       if (!this.pendingFull || version >= this.pendingFull.version) {
-        this.pendingFull = { version, text, source: opts.source ?? 'init' }
+        // 只保留最早的本地基准：更新的全文也不能抹掉等待期间才上屏的输入。
+        const localDoc = this.pendingFull?.localDoc ?? this.view?.state.doc
+        this.pendingFull = { version, text, source: opts.source ?? 'init', localDoc }
       }
       this.pendingExternal = this.pendingExternal.filter((group) => group.version > version)
       return
@@ -1989,9 +1993,10 @@ export class LiveEditorInstance {
 
   /** doc.changed（外部增量）：版本单调、组合缓冲、在途映射与冲突暂停 */
   handleDocChanged(message: Extract<HostToWebview, { kind: 'doc.changed' }>): void {
-    if (message.version <= this.lastDocChangedVersion) {
+    if (message.version <= this.lastDocChangedVersion ||
+        (this.pendingFull && message.version <= this.pendingFull.version)) {
       // 版本单调防线（C-4）：同版本重复/迟到广播（宿主兜底确认竞态等）
-      // 直接丢弃——版本与变更一一对应，重复应用会静默错位
+      // 直接丢弃。组合中尚未落地的全文也已包含该版本及之前的增量。
       return
     }
     if (message.changes.length === 0) {
@@ -2006,8 +2011,9 @@ export class LiveEditorInstance {
     // #314：外部增量过版本防线即作废未落定的 rich 粘贴反馈（对齐 main
     // 版在暂停判定前的时机；暂停/暂缓分支同样先作废再退出）
     this.deps.onExternalDocArrived?.()
-    if (this.suspended) {
-      // 暂停：外部增量不应用（保留本地输入，恢复时以全文对齐）
+    if (this.suspended && this.pendingFull?.source !== 'resync') {
+      // 宿主发出恢复全文后已经解除暂停，本地若仍在等组合结束，
+      // 后续增量须排在全文之后回放。普通暂停（含 init）仍忽略增量。
       return
     }
     const buffer = this.composing || this.blankComposition !== null || this.hasBufferedSync()
@@ -2063,25 +2069,27 @@ export class LiveEditorInstance {
    *  ——live、非暂停、可编辑；单笔 dispatch = 一笔 edit.request =
    *  撤销一步还原）；失败不插入文本（宿主已弹 i18n 通知） */
   handleImagePasteResult(message: Extract<HostToWebview, { kind: 'image.paste.result' }>): void {
-    if (!this.imagePastePending.delete(message.reqId)) {
-      return
-    }
+    const target = this.imagePastePending.get(message.reqId)
+    if (!target) return
+    this.imagePastePending.delete(message.reqId)
     this.deps.onHibernateInputChanged?.() // idle 在微任务复核；下方插入产生的编辑同样须 ACK。
     if (!message.ok) {
       return
     }
     const view = this.view
+    if (!view) return
     if (
-      !view ||
+      !imagePasteTargetCurrent(target, view, { sessionId: this.sessionId, docUri: this.docUri }) ||
       !imagePasteCanInsertAt({
         live: this.deps.isLiveActive(),
         suspended: this.suspended,
         editable: !view.state.readOnly && view.state.facet(EditorView.editable),
       })
     ) {
+      this.deps.notifyToast?.(t('toast.imagePasteSaved', { markdown: message.markdown }), 'warning')
       return
     }
-    const range = view.state.selection.main
+    const range = target.selection.main
     view.dispatch({
       changes: { from: range.from, to: range.to, insert: message.markdown },
       selection: { anchor: range.from + message.markdown.length },
@@ -2542,7 +2550,8 @@ export class LiveEditorInstance {
     const typingSegment = this.typingSegment
     this.undoCursorBoundary = false
     this.lastLocalInputAt = Date.now()
-    if (defer || this.composing || this.deferredLocal || (
+    // 全文待落地时，compositionend 后才到的定稿也不能按旧坐标直接出站。
+    if (defer || this.composing || this.pendingFull || this.deferredLocal || (
       this.unconfirmed && touchesUnconfirmedChange(changes, chainSections(this.unconfirmed))
     )) {
       // T06（#355）同组未提交合并（技术方案 §6 表格第一行）：joinPrevious
@@ -2888,46 +2897,23 @@ export class LiveEditorInstance {
       return
     }
     const blankInput = this.finishBlankComposition()
-    if (blankInput && this.pendingFull) {
+    // 普通候选可能在收到全文之后才上屏；暂停态不维护 deferredLocal，
+    // 因此以实际文本判断，候选插入又撤回时仍可安全采用全文。
+    const localDoc = this.pendingFull?.localDoc
+    if (this.pendingFull && (blankInput || (localDoc && !localDoc.eq(this.view.state.doc)))) {
       this.pendingFull = undefined
       this.pendingExternal = []
       this.pendingVersionAck = undefined
       this.enterSuspended()
-      this.reportConflictSnapshot()
-      return
-    }
-    if (this.suspended) {
-      // 暂停期间外部增量作废（保留本地输入，恢复时以全文对齐）；
-      // 暂停前缓冲的全文重置仍应用（保留恢复内容，不静默丢弃）
-      const suspendedAckVersion = this.pendingVersionAck
-      this.pendingVersionAck = undefined
-      const groups = this.pendingExternal
-      this.pendingExternal = []
-      if (this.pendingFull) {
-        const { version, text, source } = this.pendingFull
-        this.pendingFull = undefined
-        this.replaceDoc(text)
-        this.baseVersion = Math.max(version, suspendedAckVersion ?? version)
-        this.lastDocChangedVersion = Math.max(this.lastDocChangedVersion, version)
-        if (source === 'resync') {
-          // 协议明文 doc.resync 对暂停面板兼作恢复信号（B-1）：组合中的
-          // 恢复延后到这里生效——全文装载并解除暂停
-          this.exitSuspended()
-          for (const group of groups) {
-            if (group.version > version) {
-              this.dispatchExternal(group.changes)
-              this.baseVersion = Math.max(this.baseVersion, group.version)
-            }
-          }
-          this.deps.onExternalTextApplied?.()
-        }
-      }
+      // 普通输入由 enterSuspended 上报，已暂停时则每笔都已上报。
+      if (blankInput) this.reportConflictSnapshot()
       return
     }
     const ackVersion = this.pendingVersionAck
     this.pendingVersionAck = undefined
-    if (this.pendingFull) {
-      const { version, text } = this.pendingFull
+    const full = this.pendingFull
+    if (full) {
+      const { version, text } = full
       this.pendingFull = undefined
       this.unconfirmed = null
       this.ackedChain = null
@@ -2942,6 +2928,13 @@ export class LiveEditorInstance {
     }
     const groups = this.pendingExternal
     this.pendingExternal = []
+    if (this.suspended) {
+      // 暂停前缓冲的 init 只装载全文；只有 resync 兼作恢复信号（B-1）。
+      // 先取出增量再解除暂停（exitSuspended 会清空队列），共用下方回放
+      // 和末组粘贴历史恢复，避免每一组都单独刷新阅读视图。
+      if (full?.source !== 'resync') return
+      this.exitSuspended()
+    }
     let lastVersion = this.baseVersion
     for (const group of groups) {
       if (this.deferredLocal && !this.deferredFromComposition) {
@@ -3424,10 +3417,9 @@ export class LiveEditorInstance {
             this.deps.onHibernateInputChanged?.()
           }
         },
-        post: (message) => {
-          if (message.kind === 'image.paste') {
-            this.noteImagePastePending(message.reqId)
-          }
+        onTargetChanged: () => this.deps.notifyToast?.(t('toast.imagePasteChanged'), 'warning'),
+        post: (message, target) => {
+          this.noteImagePastePending(message.reqId, target)
           this.deps.send(message)
         },
       }),
@@ -3536,7 +3528,7 @@ export class LiveEditorInstance {
           // #600：blankRow 规范化重建丢 symbolRawInput 注解——pending
           // effect 在场即同一键入路径（两载体恒同现），等价触发暂缓
           // 晚到的符号定稿也要等内置补全/越过/包裹；普通定稿不另改出站时机。
-          // 待应用的全文会清空暂缓集，沿用直接出站路径，不把输入留在其中。
+          // 待应用的全文会统一暂缓输入并在 flush 检查冲突。
           const committedText = this.compositionCommittedText
           const committedAutoclose = committedText !== null ? findAutocloseEntry(committedText) : null
           const lateSymbolCommit = composeInput && !this.composing && compose?.ending === true &&

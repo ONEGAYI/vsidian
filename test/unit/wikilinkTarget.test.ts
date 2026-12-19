@@ -16,7 +16,43 @@ import {
   normalizeHeadingText,
 } from '../../src/host/wikilinkTarget'
 
+it('头区多行值中的伪围栏不吞紧贴正文的块与标题，保留 CRLF 文档偏移', () => {
+  const header = '---\r\ndescription: |\r\n  ~~~~\r\n...\r\n'
+  const body = '正文 ^body'
+  const doc = header + body + '\r\n\r\n# 标题'
+  expect(findBlockOffset(doc, 'body')).toEqual({ offset: header.length, end: header.length + body.length })
+  expect(findHeadingOffset(doc, '标题')).toEqual({ offset: doc.indexOf('# 标题'), end: doc.length })
+})
+
+describe('长围栏中的短围栏不截断跳转与悬停区间', () => {
+  const code = '  ~~~~md\r\n~~~\r\n# 伪标题\r\ncode ^fake\r\n  ~~~~~ ^code-1'
+  const section = '# 甲\r\n' + code
+  const doc = section + '\r\n\r\n# 乙'
+
+  it('标题跳转与章节起止均忽略代码中的同级标题', () => {
+    expect(findHeadingOffset(doc, '伪标题')).toBeNull()
+    expect(findHeadingOffset(doc, '乙')).toEqual({ offset: doc.indexOf('# 乙'), end: doc.length })
+    expect(findHeadingSectionRange(doc, '甲')).toEqual({ start: 0, end: section.length })
+    expect(findHeadingSectionRange(doc, '乙')).toEqual({ start: doc.indexOf('# 乙'), end: doc.length })
+  })
+
+  it('不识别代码内的 id；带 id 的更长闭栏归属整个围栏', () => {
+    expect(findBlockOffset(doc, 'fake')).toBeNull()
+    const start = doc.indexOf(code)
+    expect(findBlockOffset(doc, 'code-1')).toEqual({ offset: start, end: start + '  ~~~~md'.length })
+    expect(findBlockRange(doc, 'code-1')).toEqual({ start, end: section.length })
+  })
+})
+
 describe('findHeadingOffset：目标文档标题定位（标题规范化写入测试）', () => {
+  it('列表项内围栏不产生标题或截断章节，退出后仍可跳转', () => {
+    const section = '# Intro\r\n- ~~~\r\n  # Fake\r\n  ~~~'
+    const doc = section + '\r\n\r\n# Real'
+    expect(findHeadingOffset(doc, 'Fake')).toBeNull()
+    expect(findHeadingOffset(doc, 'Real')).toEqual({ offset: doc.indexOf('# Real'), end: doc.length })
+    expect(findHeadingSectionRange(doc, 'Intro')).toEqual({ start: 0, end: section.length })
+  })
+
   const DOC = [
     '# 顶部标题',
     '',
@@ -205,6 +241,18 @@ describe('findBlockOffset：目标文档块定位（#159，块 id 行尾标记�
 })
 
 describe('findBlockOffset：独立行块 id 形态（#163 验收反馈，增集不改行尾行为）', () => {
+  it.each([
+    '> ~~~\n> code ^fake\n> ~~~',
+    '- ~~~\n  code ^fake\n  ~~~',
+    'a `foo ^fake\nb`',
+    'a ``foo\n^fake\nb``',
+  ])('跳转和悬停忽略容器或跨行代码中的标记：%s', (sample) => {
+    const doc = sample + '\n\n正文 ^real'
+    expect(findBlockOffset(doc, 'fake')).toBeNull()
+    expect(findBlockRange(doc, 'fake')).toBeNull()
+    expect(findBlockRange(doc, 'real')).toEqual({ start: doc.indexOf('正文'), end: doc.length })
+  })
+
   it('空行隔开的独立行（Obsidian 默认写入形态）：命中并归属上方块', () => {
     const doc = '段落甲\n第二行\n\n^std-blk\n\n后文\n'
     const hit = findBlockOffset(doc, 'std-blk')!
@@ -229,6 +277,13 @@ describe('findBlockOffset：独立行块 id 形态（#163 验收反馈，增集�
   it('围栏内部的独立行 ^id 是代码内容：不命中', () => {
     const doc = '```js\n^inside-std\n```\n'
     expect(findBlockOffset(doc, 'inside-std')).toBeNull()
+  })
+
+  it('缩进的独立行 id 仍回溯上方围栏，不误认成自身行尾标记', () => {
+    const fence = '~~~js\nx\n~~~'
+    const doc = fence + '\n\n  ^indent-id'
+    expect(findBlockOffset(doc, 'indent-id')).toEqual({ offset: 0, end: '~~~js'.length })
+    expect(findBlockRange(doc, 'indent-id')).toEqual({ start: 0, end: fence.length })
   })
 
   it('文件头悬挂的独立行（上方无块）：不命中', () => {

@@ -4,9 +4,8 @@
 // 单测直驱）。
 //
 // 口径同源（不建第二套）：
-// - ATX 识别与围栏排除复用 shared/blockId 的 ATX_HEADING_RE / fenceMarkerOf
-//   （跳转定位 findHeadingOffset 同一状态机形态：开围栏后内容直到闭围栏
-//   都不是标题；CRLF 行尾容错）。
+// - ATX 识别与围栏排除复用 shared/blockId 的 ATX_HEADING_RE / scanFenceBlocks
+//   （与跳转定位 findHeadingOffset 一致；包含容器围栏，CRLF 行尾容错）。
 // - 同名规范化键 normalizeHeadingText 自 host/wikilinkTarget 提炼至此
 //   （跳转「同名取首」的比较键单一事实源——webview 侧宿主产物标记与跳转
 //   定位不得各写一套）；wikilinkTarget 经 re-export 保持既有导入面。
@@ -15,7 +14,8 @@
 //   （规格「重复标题的呈现与提示」：检测到重复 toast 提示并继续接受）。
 // - 前缀过滤按规范化口径（与同名判定同一折叠）——原文略有差异但定位会同
 //   名命中的标题不得漏报。
-import { ATX_HEADING_RE, fenceMarkerOf } from './blockId'
+import { ATX_HEADING_RE, scanFenceBlocks } from './blockId'
+import { frontmatterRange } from './markdownDoc'
 
 /** 标题比较键：trim + 空白折叠 + 小写（跳转定位「同名取首」的匹配口径；
  *  大小写不敏感是标题匹配的一期规则，与文件路径的平台相关大小写语义无关） */
@@ -44,26 +44,20 @@ export interface WikilinkHeadingEntry {
  */
 export function enumerateAtxHeadings(text: string): WikilinkHeadingEntry[] {
   const entries: Array<Omit<WikilinkHeadingEntry, 'duplicate'>> = []
-  let offset = 0
-  let line = 1
-  let fenceChar: string | null = null
-  for (const rawLine of text.split('\n')) {
-    const stripped = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-    const marker = fenceMarkerOf(stripped)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        fenceChar = null // 闭围栏：其后内容恢复标题识别
-      }
-    } else if (marker !== null) {
-      fenceChar = marker // 开围栏：内部伪标题排除
-    } else {
-      const m = ATX_HEADING_RE.exec(stripped)
-      if (m) {
-        entries.push({ level: m[1]!.length, text: m[2]!, line, offset })
-      }
-    }
-    offset += rawLine.length + 1
-    line += 1
+  const fm = frontmatterRange(text)
+  const firstBodyLine = fm ? text.slice(0, fm.end).split('\n').length : 0
+  let offset = fm ? fm.end + 1 : 0
+  const lines = text.split(/\r?\n/)
+  const fences = scanFenceBlocks(lines, firstBodyLine)
+  let nextFence = 0
+  for (let i = firstBodyLine; i < lines.length; i++) {
+    const line = lines[i]!
+    const fence = fences[nextFence]
+    const m = fence && i >= fence.start ? null : ATX_HEADING_RE.exec(line)
+    if (i === fence?.end) nextFence++
+    if (m) entries.push({ level: m[1]!.length, text: m[2]!, line: i + 1, offset })
+    offset += line.length
+    offset += text[offset] === '\r' ? 2 : 1
   }
   // 同名标记（二遍计数——规范化键与跳转标题比较同源）
   const counts = new Map<string, number>()

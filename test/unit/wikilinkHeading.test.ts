@@ -16,6 +16,29 @@ import {
 } from '../../src/shared/wikilinkHeading'
 
 describe('enumerateAtxHeadings：ATX 口径枚举', () => {
+  it('列表项内围栏的伪标题不参与联想，容器退出后恢复枚举', () => {
+    const text = '- ~~~\n  # Fake\n  ~~~\n\n# Real'
+    expect(enumerateAtxHeadings(text)).toEqual([
+      { level: 1, text: 'Real', line: 5, offset: text.indexOf('# Real'), duplicate: false },
+    ])
+  })
+
+  it('跳过头区的 YAML 注释与伪围栏，正文行号与偏移按原文计算', () => {
+    const text = '---\n# 注释\ndescription: |\n  ~~~~\n---\n# 正文'
+    expect(enumerateAtxHeadings(text)).toEqual([
+      { level: 1, text: '正文', line: 6, offset: text.indexOf('# 正文'), duplicate: false },
+    ])
+  })
+
+  it('短围栏或带 info 的同长围栏不结束代码，真闭栏后恢复候选', () => {
+    for (const inner of ['```', '````js']) {
+      const text = ['````md', inner, '# 伪标题', '   ````` ^code-1', '# 真实'].join('\r\n')
+      expect(enumerateAtxHeadings(text)).toEqual([
+        { level: 1, text: '真实', line: 5, offset: text.indexOf('# 真实'), duplicate: false },
+      ])
+    }
+  })
+
   it('枚举全部层级（1-6）并给出层级、行号与行首偏移', () => {
     const text = '# 一级\n## 二级\n### 三级\n#### 四级\n##### 五级\n###### 六级\n'
     const headings = enumerateAtxHeadings(text)

@@ -2019,7 +2019,7 @@ export class DocumentSession {
               if (content.kind === 'markdown' || content.kind === 'image' || content.kind === 'pdf' || content.kind === 'text') {
                 // 在途竞态补校验：读取期间该目标被失效过（当时形态→fsPath
                 // 登记未发生、反查为空）——不写缓存
-                const invalidatedAt = this.hoverInvalidatedAt.get(fsPath) ?? 0
+                const invalidatedAt = this.hoverInvalidatedAt.get(this.hoverTargetKey(fsPath)) ?? 0
                 if (invalidatedAt <= requestClock) {
                   this.commitHoverRead(shapeKey, { ok: true, fsPath, relPath, content })
                 }
@@ -2370,6 +2370,12 @@ export class DocumentSession {
 
   // ---- #224 悬停读取缓存 ----
 
+  /** 事件路径与读取返回的磁盘路径在 Windows 上可能仅大小写或分隔符不同。
+   *  反查索引和在途失效钟与订阅共用键；送往视图的路径保留原形。 */
+  private hoverTargetKey(fsPath: string): string {
+    return hoverWatchKeyOf(fsPath, this.options.isWindowsHost ?? false)
+  }
+
   /**
    * 按目标 fsPath 失效悬停读取（provider 事件路径调用——修 1 起经
    * connectHoverEvents 无条件广播，不依赖订阅在场）：反查该目标的全部
@@ -2385,14 +2391,15 @@ export class DocumentSession {
    * 清理误配对。
    */
   invalidateHoverReads(fsPath: string): void {
+    const targetKey = this.hoverTargetKey(fsPath)
     const hasInFlight = this.hoverReadInFlight.size > 0
     if (hasInFlight) {
       this.hoverClock++
-      this.hoverInvalidatedAt.set(fsPath, this.hoverClock)
+      this.hoverInvalidatedAt.set(targetKey, this.hoverClock)
     } else {
-      this.hoverInvalidatedAt.delete(fsPath)
+      this.hoverInvalidatedAt.delete(targetKey)
     }
-    const keys = this.hoverShapeTargets.get(fsPath)
+    const keys = this.hoverShapeTargets.get(targetKey)
     if (!keys) {
       return
     }
@@ -2413,28 +2420,7 @@ export class DocumentSession {
    * 不经此查询。
    */
   hasCachedHoverTarget(fsPath: string): boolean {
-    const keys = this.hoverShapeTargets.get(fsPath)
-    if (keys !== undefined) {
-      return keys.size > 0
-    }
-    if (!this.options.isWindowsHost) {
-      return false
-    }
-    // 查询键漂移兜底（review-loops 三期修复）：登记键来自 outcome.fsPath
-    //（生产为 statFileRealPath 归正的磁盘真值，大小写任意），调用方
-    //（TextDocument 事件转发门控）传 event.document.uri.fsPath——Windows
-    // 上两者可能仅大小写/斜杠方向不同，精确匹配漏报会让未 watch 的 text
-    // 目标编辑事件不转发（与 isWatched 的 keyOf 口径不对称）。与
-    // coordinator keyOf 共用 hoverWatchKeyOf 同口径归一后线性扫描（表量级
-    // = 悬停缓存目标数，小表；幂等——精确命中已由上方 get 覆盖，本分支
-    // 只兜漂移查询，不改变既有精确路径）
-    const needle = hoverWatchKeyOf(fsPath, true)
-    for (const key of this.hoverShapeTargets.keys()) {
-      if (hoverWatchKeyOf(key, true) === needle) {
-        return true
-      }
-    }
-    return false
+    return this.hoverShapeTargets.has(this.hoverTargetKey(fsPath))
   }
 
   /** 悬停读取缓存观测（测试钩子与性能计量：条目/字节/命中/未命中与
@@ -2481,10 +2467,11 @@ export class DocumentSession {
       this.evictHoverRead(shapeKey) // 覆盖写：先计回旧条目字节
     }
     this.hoverReadCache.set(shapeKey, outcome)
-    let keys = this.hoverShapeTargets.get(outcome.fsPath)
+    const targetKey = this.hoverTargetKey(outcome.fsPath)
+    let keys = this.hoverShapeTargets.get(targetKey)
     if (!keys) {
       keys = new Set()
-      this.hoverShapeTargets.set(outcome.fsPath, keys)
+      this.hoverShapeTargets.set(targetKey, keys)
     }
     keys.add(shapeKey)
     this.hoverCacheBytes += bytes
@@ -2515,11 +2502,12 @@ export class DocumentSession {
       : hit.content.kind === 'pdf'
         ? hit.content.bytes
         : 256
-    const keys = this.hoverShapeTargets.get(hit.fsPath)
+    const targetKey = this.hoverTargetKey(hit.fsPath)
+    const keys = this.hoverShapeTargets.get(targetKey)
     if (keys) {
       keys.delete(shapeKey)
       if (keys.size === 0) {
-        this.hoverShapeTargets.delete(hit.fsPath)
+        this.hoverShapeTargets.delete(targetKey)
       }
     }
     this.hoverEpochs.delete(shapeKey)

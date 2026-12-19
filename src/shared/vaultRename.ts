@@ -245,13 +245,30 @@ function edgeTargetAbsOf(
   moveByOld: ReadonlyMap<string, { oldFsPath: string; newFsPath: string }>,
   edge: VaultEdge,
   edgeRootFsPath: string,
-): { targetAbs: string; moved: boolean } {
+): { targetAbs: string; originalAbs: string; moved: boolean } {
   const resolvedRaw = String(edge.resolvedTarget)
   const base = sem.ops.isAbsolute(resolvedRaw)
     ? sem.norm(resolvedRaw)
     : sem.norm(sem.ops.resolve(sem.norm(edgeRootFsPath), ...resolvedRaw.split('/')))
   const move = moveByOld.get(sem.fold(base))
-  return { targetAbs: move !== undefined ? sem.norm(move.newFsPath) : base, moved: move !== undefined }
+  return { targetAbs: move !== undefined ? sem.norm(move.newFsPath) : base, originalAbs: base, moved: move !== undefined }
+}
+
+/** 按移动前的来源目录复核旧目标。精确候选可能被排除在索引之外，仍比
+ *  隐式 .md 或短名补查优先；只需检查索引命中之前的候选。 */
+function priorCandidates(
+  sem: PathSemantics,
+  source: string,
+  root: string,
+  edge: VaultEdge,
+  originalAbs: string,
+): readonly string[] {
+  const plan = planVaultLinkPath(decodeLoose(edgePathRawOf(edge)), {
+    docDir: sem.ops.dirname(sem.norm(source)), rootDir: root, isWindowsHost: sem.isWindowsHost,
+  }, { implicitMd: edge.kind !== 'image' })
+  if (plan.kind === 'escape') return []
+  const index = plan.candidates.findIndex((p) => sem.fold(sem.norm(p)) === sem.fold(originalAbs))
+  return index < 0 ? plan.candidates : plan.candidates.slice(0, index)
 }
 
 /** 单边决策文本方案集（四审 P2-2）：planEdgeTargetText 与终审回验可能
@@ -341,10 +358,10 @@ export function planRenameExistsProbes(
 ): RenameExistsPrefetchPlan {
   const sem = pathSemanticsOf(isWindowsHost)
   const moveByOld = new Map<string, { oldFsPath: string; newFsPath: string }>()
-  const moveByNew = new Set<string>()
+  const moveByNew = new Map<string, RenameMoveEntry>()
   for (const move of moves) {
     moveByOld.set(sem.fold(sem.norm(move.oldFsPath)), move)
-    moveByNew.add(sem.fold(sem.norm(move.newFsPath)))
+    moveByNew.set(sem.fold(sem.norm(move.newFsPath)), move)
   }
   const listDirs = new Set<string>()
   const statFiles = new Set<string>()
@@ -373,7 +390,7 @@ export function planRenameExistsProbes(
   const covered = (fsPath: string): boolean => listDirs.has(sem.ops.dirname(sem.norm(fsPath)))
   for (const doc of docs) {
     const docAbs = sem.norm(doc.fsPath)
-    const selfMove = moveByNew.has(sem.fold(docAbs))
+    const selfMove = moveByNew.get(sem.fold(docAbs))
     const docRoot = mostSpecificRootOf(sem, rootFsPaths, docAbs)
     const docDir = sem.ops.dirname(docAbs)
     const linkCtx: VaultLinkPathContext = {
@@ -385,12 +402,18 @@ export function planRenameExistsProbes(
       if (edge.resolvedTarget === null || edge.target.trim() === '') {
         continue
       }
-      const { targetAbs, moved } = edgeTargetAbsOf(sem, moveByOld, edge, doc.edgeRootFsPath)
+      const { targetAbs, moved, originalAbs } = edgeTargetAbsOf(sem, moveByOld, edge, doc.edgeRootFsPath)
       if (!selfMove && !moved) {
         continue
       }
       if (targetAbs.trim() === '') {
         continue
+      }
+      // 应用目录与旧目录不同时，新目录中的原文候选不足以验证旧目标。
+      if (selfMove) {
+        for (const candidate of priorCandidates(sem, selfMove.oldFsPath, doc.edgeRootFsPath, edge, originalAbs)) {
+          if (!covered(candidate)) statFiles.add(sem.norm(candidate))
+        }
       }
       const implicitMd = edge.kind !== 'image'
       for (const text of renameDecisionTexts(sem, docDir, docRoot, targetAbs, edge)) {
@@ -819,12 +842,23 @@ export function planVaultRenameRewrites(
       // 引用者文档：只有指向本批被移动目标的边才改写；被移动文档自身：
       // 全部出链按新目录重算。目标身份经 edgeTargetAbsOf（与预取候选收集
       // 共用的转换——绝对身份归一 / 根内相对按 edgeRoot 拼接 / moves 映射）
-      const { targetAbs, moved } = edgeTargetAbsOf(sem, moveByOld, edge, doc.edgeRootFsPath)
+      const { targetAbs, moved, originalAbs } = edgeTargetAbsOf(sem, moveByOld, edge, doc.edgeRootFsPath)
       if (!selfMove && !moved) {
         continue
       }
       if (targetAbs.trim() === '') {
         continue
+      }
+
+      // targetExists 是移动后的视图。还原旧视图：批内移出项原先在场，
+      // 纯移入项原先不在。优先候选实际存在时，此边不指向索引给出的目标，
+      // 不应改写；同篇中明确指向该目标的其他边仍正常处理。
+      if (ctx.targetExists) {
+        const prior = priorCandidates(sem, selfMove?.oldFsPath ?? doc.fsPath, doc.edgeRootFsPath, edge, originalAbs)
+        if (prior.some((p) => {
+          const key = fold(norm(p))
+          return moveByOld.has(key) || (!moveByNew.has(key) && ctx.targetExists!(p))
+        })) continue
       }
 
       // #556 T4：目标文本三形态决策（短名保留/更新 → 相对/绝对）+ 复审 S1

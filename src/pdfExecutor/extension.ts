@@ -45,6 +45,7 @@ import {
   type PdfRemoteStatFilesRequest,
   type PdfRemoteStatFilesResult,
   type PdfRemoteWriteFileRequest,
+  type PdfRemoteWriteFileResult,
 } from '../shared/pdfRemote'
 import type { PdfExportOptions } from '../shared/pdfExportOptions'
 
@@ -116,11 +117,10 @@ interface ExecutorTask {
   queue: RemoteResourceQueue
 }
 
-/** 断连后迟到完成的命令回包无处可去（V02 §5）——任务表允许残留终态条目，
- *  由下一次同 id 操作或扩展停用清理；id 为随机 UUID，不复用不累积增长 */
+/** 任务在首次异步等待前登记，终态与扩展停用都经 settleTask 释放。 */
 export function activate(context: vscode.ExtensionContext): void {
   const tasks = new Map<string, ExecutorTask>()
-  /** 分块写盘中转表（writeId → 组装面；60s 超时自清理——远端断连不残留） */
+  /** 分块写盘中转表（writeId → 组装面；空闲 60s 自清理——远端断连不残留） */
   const pendingWrites = new Map<string, {
     targetPath: string
     total: number
@@ -146,15 +146,23 @@ export function activate(context: vscode.ExtensionContext): void {
 
   /** 任务终结算：会话释放 + 队列收口 + 移除 */
   const settleTask = (task: ExecutorTask, outcome: 'done' | 'failed' | 'cancelled'): void => {
+    if (tasks.get(task.id) !== task) return // 取消后迟到的命令不能二次释放
+    tasks.delete(task.id)
     task.phase = outcome
     try {
       task.session?.dispose()
     } catch { /* 幂等兜底 */ }
-    task.queue.failAll({ ok: false, reason: 'inaccessible' })
-    tasks.delete(task.id)
+    task.queue.dispose()
   }
 
   context.subscriptions.push(
+    {
+      dispose() {
+        for (const task of tasks.values()) settleTask(task, 'cancelled')
+        for (const pending of pendingWrites.values()) clearTimeout(pending.timer)
+        pendingWrites.clear()
+      },
+    },
     // ---- 能力探测：执行端在场性 + 浏览器解析 + 主扩展资产在场性 ----
     vscode.commands.registerCommand(PDF_EXECUTOR_COMMANDS.ping, async (arg: { browserPath?: unknown } | undefined): Promise<PdfRemotePingResult> => {
       const browserPath = typeof arg?.browserPath === 'string' && arg.browserPath.trim() !== '' ? arg.browserPath.trim() : undefined
@@ -189,32 +197,35 @@ export function activate(context: vscode.ExtensionContext): void {
         if (assets.dir === undefined) {
           throw encodePdfRemoteError('assets-missing', `本机 vsidian 主扩展产物缺失：${assets.missing.join(', ')}`)
         }
-        const resolved = await resolveExportBrowser(request.browserPath)
-        if (!resolved.ok) {
-          throw encodePdfRemoteError(resolved.reason, resolved.reason === 'configured-path-missing' ? `配置的浏览器路径不存在：${resolved.configuredPath}` : '本机未发现可用的 Chrome/Edge')
-        }
         const task: ExecutorTask = {
           id: request.taskId,
           phase: 'rendering',
           session: undefined,
           queue: new RemoteResourceQueue(),
         }
-        const known = new Set(request.knownDocFsPaths)
-        const session = createBrowserExportSession(resolved.browser.executablePath, {
-          outWebviewDir: assets.dir,
-          resourceResolve: {
-            // 远程形态不走本地 resolve（/res 已改 requestBytes 挂起；类型面
-            // 兼容给出防御实现——正常流不可达）
-            resolve: async () => ({ ok: false as const, reason: 'blocked' as const }),
-            knownDocFsPaths: () => known,
-            requestBytes: (src, doc) => task.queue.request(src, doc),
-          },
-          pageLabel: request.pageLabel,
-        })
-        task.session = session
         tasks.set(task.id, task)
         try {
-          const rendered = await session.renderPage({
+          const resolved = await resolveExportBrowser(request.browserPath)
+          // 浏览器发现期间可能已收到 cancelTask，或执行端已停用。
+          if (tasks.get(task.id) !== task) {
+            throw encodePdfRemoteError('launch', 'session cancelled during browser resolution')
+          }
+          if (!resolved.ok) {
+            throw encodePdfRemoteError(resolved.reason, resolved.reason === 'configured-path-missing' ? `配置的浏览器路径不存在：${resolved.configuredPath}` : '本机未发现可用的 Chrome/Edge')
+          }
+          const known = new Set(request.knownDocFsPaths)
+          task.session = createBrowserExportSession(resolved.browser.executablePath, {
+            outWebviewDir: assets.dir,
+            resourceResolve: {
+              // 远程形态不走本地 resolve（/res 已改 requestBytes 挂起；类型面
+              // 兼容给出防御实现——正常流不可达）
+              resolve: async () => ({ ok: false as const, reason: 'blocked' as const }),
+              knownDocFsPaths: () => known,
+              requestBytes: (src, doc) => task.queue.request(src, doc),
+            },
+            pageLabel: request.pageLabel,
+          })
+          const rendered = await task.session.renderPage({
             payload: { ...request.payload, mermaidUri: '', resBase: '' },
             options: request.options as PdfExportOptions,
           })
@@ -285,16 +296,20 @@ export function activate(context: vscode.ExtensionContext): void {
     //  后目录按需创建 + 临时文件 + rename——与主包批量写盘同语义；单块
     //  即 total=1 直写。半途断连/超时按 writeId 自清理（60s），不残留
     //  半成品目标文件，旧文件在新文件完整写入前不损毁） ----
-    vscode.commands.registerCommand(PDF_EXECUTOR_COMMANDS.writeFileAtomic, async (request: PdfRemoteWriteFileRequest) => {
+    vscode.commands.registerCommand(PDF_EXECUTOR_COMMANDS.writeFileAtomic, async (request: PdfRemoteWriteFileRequest): Promise<PdfRemoteWriteFileResult> => {
       if (request === null || typeof request !== 'object' || typeof request.writeId !== 'string'
         || typeof request.targetPath !== 'string' || typeof request.base64 !== 'string'
         || !Number.isInteger(request.seq) || !Number.isInteger(request.total) || request.total < 1) {
         throw encodePdfRemoteError('bad-request', 'writeFileAtomic 参数形态非法')
       }
-      return encoded('write-failed', async () => {
+      return encoded<PdfRemoteWriteFileResult>('write-failed', async () => {
         const writeId = request.writeId
         let pending = pendingWrites.get(writeId)
         if (pending === undefined) {
+          // 发送端逐块等待回包。过期或重启后的续块不能冒充新传输。
+          if (request.seq !== 0) {
+            throw encodePdfRemoteError('bad-request', 'writeFileAtomic missing initial chunk')
+          }
           pending = {
             targetPath: request.targetPath,
             total: request.total,
@@ -307,6 +322,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         pending.chunks.set(request.seq, Buffer.from(request.base64, 'base64'))
         if (pending.chunks.size < pending.total) {
+          pending.timer.refresh()
           return { assembling: true, received: pending.chunks.size, total: pending.total }
         }
         clearTimeout(pending.timer)

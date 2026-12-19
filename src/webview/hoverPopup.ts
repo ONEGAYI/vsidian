@@ -329,9 +329,8 @@ export interface HoverPreviewContext {
    *  目标编辑端口/内部模式状态机/显式关闭链路与正文嵌入同源；缺省（未
    *  提供）浮窗保持纯 Reading 形态（chrome 隐藏） */
   mountPopupRoot?(args: HoverPopupRootMountArgs): { session: HoverPopupRootSession; content: RefContentMount } | null
-  /** T06（#355）浮层关闭通知（一切关闭路径的唯一收口 closeHoverPopup）：
-   *  根控制器据此注销悬停只读句柄；缺省不通知 */
-  onPopupClosed?(instanceId: string): void
+  /** #355 仅在浮层实际显示正文后登记只读句柄；撤下正文或关闭时注销。 */
+  onReadonlyContent?(instanceId: string, loaded: RefLoadedContent | RefLoadedTextContent | null): void
   /** PDF 快捷键场景进入或退出时通知控制器，取消上一个场景的待输入键。 */
   onPdfPopupChanged?(): void
 }
@@ -456,12 +455,13 @@ function scrollStabilityProbe(state: HoverPopupState): {
 
 /** 注入/清空出站上下文（syncController mount/dispose） */
 export function setHoverPreviewContext(ctx: HoverPreviewContext | null): void {
-  context = ctx
   if (ctx) {
+    context = ctx
     ensureInactiveListener()
   } else {
-    cancelPendingOpen()
+    // 关闭仍须经原上下文退订、释放预算和注销只读句柄。
     closeHoverPopup()
+    context = null
     releaseInactiveListener()
   }
 }
@@ -885,6 +885,7 @@ function position(state: HoverPopupState): void {
 }
 
 function applyDisplay(state: HoverPopupState, display: 'loading' | 'content' | 'error', note: string, errorReason?: HoverPreviewFailReason): void {
+  const leavingContent = state.display === 'content' && display !== 'content'
   state.display = display
   state.note = note
   // T05（#544）附加组件请求的结局回调：首落定（content/error）一次性兑现
@@ -909,6 +910,7 @@ function applyDisplay(state: HoverPopupState, display: 'loading' | 'content' | '
     state.scrollEl.style.display = 'none'
     state.stateEl.textContent = note
   }
+  if (leavingContent) context?.onReadonlyContent?.(state.instanceId, null)
 }
 
 /** #221 打开选项：键盘模态（命令手动打开——焦点进入浮层，关闭返还） */
@@ -1619,7 +1621,7 @@ export function closeHoverPopup(): void {
   }
   // T06（#355）：关闭收口通知（悬停只读句柄注销——instanceId 取自关闭
   // 前浮层，与打开时的注册配对；一切关闭路径都经过本函数）
-  context?.onPopupClosed?.(state.instanceId)
+  context?.onReadonlyContent?.(state.instanceId, null)
   // #342（P3-10）在途请求取消：loading 态关浮层（换目标/移出/Esc/域
   // 失效等一切关闭路径）发 hover.cancel——宿主中止外链抓取（同 URL 合并
   // 的最后消费者离开即断开底层连接）；markdown 读取不可中止，迟到回包由
@@ -2163,13 +2165,21 @@ export function notifyHoverResult(message: HoverPreviewResult): boolean {
     } else {
       // markdown 与 #340 text 载荷都经 RefContentInstance 装载（text 走
       // renderTextContent 的 TextRefView 视图分派）
-      applyHoverContent(popup, message, loaded)
+      const state = popup
+      applyHoverContent(state, message, loaded)
+      // 定位会在锚点脱树时关闭浮层。仅成功应用且定位后仍在场的正文
+      // 可供附加组件读取，不能把回包已消费（含预算拒绝）当成装载成功。
+      if (popup === state) position(state)
+      if (popup === state && state.display === 'content') {
+        context?.onReadonlyContent?.(state.instanceId, loaded)
+      }
+      return true
     }
   } else {
     // #221 目标原文取 state（三入口同源——面板条目/Live 装饰无 href 属性）
     applyDisplay(popup, 'error', refErrorText(message.reason, popup.target, message.anchor, message.anchorDetail), message.reason)
   }
-  position(popup)
+  if (popup) position(popup)
   return true
 }
 
@@ -2264,6 +2274,8 @@ export function notifyHoverInvalidated(message: {
   }
   // deleted / stale：撤下内容显示分态（视图清空防 display 反转后旧内容
   // 闪现；fm/滚动状态在实例 state 保留，恢复重载后无需重取）。
+  // 作废此前 changed 的在途重读；迟到回包由分派入口统一释放租约。
+  state.reqId = ++reqSeq
   // #337 PDF：旧 canvas 一并撤下（不冒充在场内容）
   state.pdfView?.discardContent()
   state.content.clear()

@@ -99,34 +99,36 @@ export function blockTops(heights: readonly number[]): number[] {
   return tops
 }
 
+/** 在 blockTops 前缀表中找首个块底越过边界的块，越界钳到首尾块。
+ * 下缘为开区间：块底恰等于下缘时，该块仍是窗口最后一块。 */
+function blockAtEdge(tops: readonly number[], edge: number, side: 'top' | 'bottom'): number {
+  let lo = 0
+  let hi = tops.length - 2
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const bottom = tops[mid + 1]!
+    if (bottom < edge || (side === 'top' && bottom === edge)) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
 /**
  * 挂载窗口：与缓冲区间 [scrollTop - buffer, scrollTop + viewport + buffer)
  * 相交的块索引闭区间。空序列返回 null。窗口宽度只依赖视口与缓冲量——
  * 固定视口下不随块数（文档体量）增长。
  */
 export function computeMountWindow(
-  heights: readonly number[],
+  tops: readonly number[],
   scrollTop: number,
   viewportHeight: number,
   bufferPx: number,
 ): MountWindow | null {
-  const n = heights.length
-  if (n === 0) {
-    return null
-  }
-  const tops = blockTops(heights)
+  if (tops.length <= 1) return null
   const rangeTop = Math.max(0, scrollTop - bufferPx)
   const rangeBottom = scrollTop + Math.max(viewportHeight, 0) + bufferPx
-  // first：最小的与区间上缘相交的块（块底越过 rangeTop）
-  let first = 0
-  while (first < n - 1 && tops[first + 1]! <= rangeTop) {
-    first += 1
-  }
-  // last：最大的与区间下缘相交的块（块顶早于 rangeBottom）
-  let last = n - 1
-  while (last > first && tops[last]! >= rangeBottom) {
-    last -= 1
-  }
+  const first = blockAtEdge(tops, rangeTop, 'top')
+  const last = Math.max(first, blockAtEdge(tops, rangeBottom, 'bottom'))
   return { first, last }
 }
 
@@ -183,19 +185,15 @@ export function blockIndexForOffset(
   if (blocks.length === 0) {
     return null
   }
-  let result: number | null = null
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i]!
-    if (b.start <= offset && offset < b.end) {
-      return i
-    }
-    if (offset >= b.end) {
-      result = i
-    } else {
-      break
-    }
+  // 块有序、互不重叠；取最后一个 start <= offset，包含同起点的 EOF 分片。
+  let lo = 0
+  let hi = blocks.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (blocks[mid]!.start <= offset) lo = mid + 1
+    else hi = mid
   }
-  return result ?? 0
+  return Math.max(0, lo - 1)
 }
 
 /**
@@ -205,19 +203,9 @@ export function blockIndexForOffset(
  */
 export function anchorIndexAtScroll(
   tops: readonly number[],
-  heights: readonly number[],
   scrollTop: number,
 ): number | null {
-  const n = heights.length
-  if (n === 0) {
-    return null
-  }
-  for (let i = 0; i < n; i++) {
-    if (tops[i]! + Math.max(heights[i]!, 1) > scrollTop) {
-      return i
-    }
-  }
-  return n - 1
+  return tops.length <= 1 ? null : blockAtEdge(tops, scrollTop, 'top')
 }
 
 /** 实测样本：一个已挂载块的行数与实测外高 */

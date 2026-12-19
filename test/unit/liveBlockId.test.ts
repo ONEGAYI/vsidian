@@ -2,10 +2,12 @@
 // `^id` 双形态发射 mark 装饰区间（类 vsidian-block-id），围栏内部不命中。
 // 形态学同源于 shared/blockId（识别矩阵不再重测——这里钉「装饰区间发射」
 // 与 StateField 装配）。
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EditorState } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
 import { blockIdMarkField, buildBlockIdMarkRanges, liveBlockId } from '../../src/webview/liveBlockId'
+import { livePreviewDecorations } from '../../src/webview/liveDecorations'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
 
 /** 装饰发射区间 → 覆盖文本列表（装饰发射契约的统一读法） */
 function coveredTexts(set: DecorationSet, doc: string): string[] {
@@ -49,6 +51,57 @@ describe('buildBlockIdMarkRanges：双形态标记区间（#163 验收反馈）'
 })
 
 describe('liveBlockId 扩展装配（StateField decorations）', () => {
+  it.each([
+    ['> ~~~\n> code\n> ~~~\n\nbody [^1]', []],
+    ['> ~~~\n> code ^fake\n> ~~~\n\nbody ^real', [' ^real']],
+    ['---\ntitle: sample\n---\n- ~~~\n  code ^fake\n  ~~~\n\nbody ^real', [' ^real']],
+    ['a `foo ^fake\nb` ^real', [' ^real']],
+  ] as const)('生产装配复用增量树，创建与每笔编辑各只解析一次：%s', (lead, expected) => {
+    const doc = lead + '\n\n' + 'paragraph\n\n'.repeat(100)
+    const parse = vi.spyOn(markdownTreeParser, 'parse')
+    try {
+      let state = EditorState.create({ doc, extensions: [livePreviewDecorations, liveBlockId] })
+      expect(coveredTexts(state.field(blockIdMarkField), doc)).toEqual(expected)
+      expect(parse).toHaveBeenCalledTimes(1)
+      parse.mockClear()
+      state = state.update({ changes: { from: state.doc.length, insert: 'x' } }).state
+      expect(coveredTexts(state.field(blockIdMarkField), state.doc.toString())).toEqual(expected)
+      expect(parse).toHaveBeenCalledTimes(1)
+      expect(parse.mock.calls[0]![1]?.length).toBeGreaterThan(0)
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('生产增量树含头区伪开栏及带 id 闭栏时仍保留正文，编辑后使用当前语义', () => {
+    const doc = '---\ndescription: |\n  ~~~~\n---\n~~~\nx ^fake\n~~~ ^code\n> ~~~\n> y ^quoted\n> ~~~\n\n正文 ^real'
+    let state = EditorState.create({ doc, extensions: [livePreviewDecorations, liveBlockId] })
+    expect(coveredTexts(state.field(blockIdMarkField), doc)).toEqual([' ^code', ' ^real'])
+    state = state.update({ changes: { from: doc.indexOf('~~~ ^code'), insert: 'x' } }).state
+    expect(coveredTexts(state.field(blockIdMarkField), state.doc.toString())).toEqual([])
+  })
+
+  it('容器围栏与跨行行内代码中的标记不淡化，闭栏和代码外标记照常发射', () => {
+    const doc = [
+      '~~~', 'code', '~~~ ^fence', '', '> ~~~', '> code ^quoted', '> ~~~', '',
+      'a `foo ^inline', 'b` ^real', '', '- ~~~', '  code ^listed', '  ~~~', '', '^after',
+    ].join('\n')
+    const state = EditorState.create({ doc, extensions: [liveBlockId] })
+    expect(coveredTexts(state.field(blockIdMarkField), doc)).toEqual([' ^fence', ' ^real', '^after'])
+  })
+
+  it('头区多行值不淡化，其中的伪围栏不影响正文标记', () => {
+    const doc = '---\ndescription: |\n  sample ^fake\n  ~~~~\n---\n正文 ^body'
+    const state = EditorState.create({ doc, extensions: [liveBlockId] })
+    expect(coveredTexts(state.field(blockIdMarkField), doc)).toEqual([' ^body'])
+  })
+
+  it('长围栏内短围栏后的代码不淡化，闭栏与正文标记照常淡化', () => {
+    const doc = '  ~~~~md\n~~~\ncode ^fake\n^example\n  ~~~~~ ^code-1\n正文 ^after'
+    const state = EditorState.create({ doc, extensions: [liveBlockId] })
+    expect(coveredTexts(state.field(blockIdMarkField), doc)).toEqual([' ^code-1', ' ^after'])
+  })
+
   it('装饰集随扩展发射；编辑后重建', () => {
     const doc = '段落\n\n^keep1\n'
     let state = EditorState.create({ doc, extensions: [liveBlockId] })

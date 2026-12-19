@@ -101,6 +101,8 @@ export interface ReadingBlock {
   referenceDefinitions?: readonly { from: number; to: number }[]
   /** 文末所有分片的真实源码锚点都是 EOF；index 仅区分展示顺序，绝不写回源码。 */
   footnotePage?: { index: number; first: number; last: number; rows: number }
+  /** 重复引用的脚注原文，按文档共享；挂载时再给按钮设置提示。 */
+  footnoteTooltips?: ReadonlyMap<number, string>
   /** 分片上下文：完整围栏界限、本片正文首字符（全文坐标）与是否最后一片。 */
   codeContext?: { fence: ReadingCodeFence; from: number; last: boolean }
 }
@@ -395,7 +397,8 @@ function prepareFootnotes(text: string, lines: string[], bodyStart: number, env:
       const { number, body } = span.note
       const label = escapeHtml(t('footnote.jump', { number }))
       const slot = prefix + buttons.length + ']'
-      buttons.push(`<button type="button" class="vsidian-footnote-ref" data-vsidian-footnote-ref="${span.from}" data-vsidian-footnote-number="${number}" aria-label="${label}" data-tooltip="${escapeHtml(body)}">${number}</button>`)
+      const tooltip = span.note.references.length > 1 ? '' : ` data-tooltip="${escapeHtml(body)}"`
+      buttons.push(`<button type="button" class="vsidian-footnote-ref" data-vsidian-footnote-ref="${span.from}" data-vsidian-footnote-number="${number}" aria-label="${label}"${tooltip}>${number}</button>`)
       source += slot
       offsets.add(span.from - bodyStart, span.to - bodyStart, slot.length)
     } else {
@@ -406,6 +409,15 @@ function prepareFootnotes(text: string, lines: string[], bodyStart: number, env:
     cursor = span.to
   }
   return { body: source + text.slice(cursor), offsets, notes }
+}
+
+/** 仅给当前块内生成的脚注按钮写入原文，不将正文拼进 HTML。 */
+export function restoreFootnoteTooltips(el: HTMLElement, block: ReadingBlock): void {
+  if (!block.footnoteTooltips) return
+  for (const ref of el.querySelectorAll<HTMLButtonElement>('button[data-vsidian-footnote-number]')) {
+    const body = block.footnoteTooltips.get(Number(ref.dataset.vsidianFootnoteNumber))
+    if (body !== undefined) ref.setAttribute('data-tooltip', body)
+  }
 }
 
 /** 悬停只保留排版，不挂载资源、交互控件或来自文档的属性。 */
@@ -557,6 +569,16 @@ function splitBody(
       pushBlock(text, env, baseLine, blocks, lines, [token], map, token)
     }
     i += 1
+  }
+  // 在配对原生容器收拢子块前关联，确保嵌套挂载也能独立取到提示。
+  if (footnotes.notes.length) {
+    const tooltips = new Map<number, string>()
+    for (const note of footnotes.notes) {
+      if (note.references.length > 1) tooltips.set(note.number, note.body)
+    }
+    if (tooltips.size) for (const block of blocks) {
+      if (block.html.includes('data-vsidian-footnote-number=')) block.footnoteTooltips = tooltips
+    }
   }
   if (paired.length > 0) blocks = joinPairedHtmlBlocks(text, blocks, paired, env)
   // 已有阅读块提供廉价预筛；仅存在可能的首尾端点时，再以原文树确认边界。

@@ -11,7 +11,7 @@
 // - 插入行：数据行前/后插入空数据行（格数 = 分隔行列数）；表头/分隔行上
 //   的插入统一落到分隔行之后（表头上方或表头与分隔行之间插数据行会拆表）
 // - 删除行：数据行直接删（光标落相邻行同列格）；删表头 = 首个数据行升格
-//   为新表头、分隔行随移到升格行之后（对齐信息保留）；只剩表头时删整表；
+//   为新表头、分隔行原位保留（对齐信息保留）；只剩表头时删整表；
 //   单独删分隔行拒绝（返回 null，零变更）
 // - 插入/删除列：最小插入/删除法（不重建行）——既有单元格文本（含转义
 //   管道与行内代码）逐字节保留；分隔行同步增删对应段（对齐信息随列走）；
@@ -20,7 +20,7 @@
 //
 // 坐标契约：全文 UTF-16 code unit offset（与协议 SerChange、CM6 同构）；
 // selection 为应用 changes 之后的新文档坐标。
-import { barePipeAt, blankContainerPrefix, parseTableDelimiter, splitTableRowCells, tableRowCellsForColumns, type TableCellRange } from '../shared/tableCells'
+import { barePipeAt, blankContainerPrefix, isEscapedAt, parseTableDelimiter, splitTableRowCells, tableRowCellsForColumns, type TableCellRange } from '../shared/tableCells'
 import type { TableEditOp } from '../shared/protocol'
 
 /** 表格行身份（解析树判定后传入；行区间不含换行） */
@@ -47,12 +47,10 @@ export interface PlannedTableEdit {
  * slot 可为内容行数，表示插到末尾。只替换内容行字符，不触碰分隔行或换行符。
  * 返回的全部 changes 供 CM6 以一笔事务派发。
  * cursor（可选）给定时返回 selection：光标随所在内容行的文本一起搬到新物理
- * 行——保留行内偏移，行首按**置换后**的各槽位文本累计（各物理行接收的
- * 新文本长度不同，后续行起点随之前方槽位的长度差平移；审查轮实证修复）。
- * 光标不在内容行上（表外/分隔行）时不给 selection——CM6 默认映射即正确
+ * 行——保留正文内偏移，容器前缀（尤其是首行列表标记）固定在原槽位。
+ * 光标不在正文内（前缀/表外/分隔行）时不给 selection——CM6 默认映射即正确
  * （#296 六轮：默认映射把替换区间内部的光标归到区间左端，引用表上恰落
- * 前缀区端点触发显形、网格破裂）。doc 须为 LF 形态（webview 协议契约，
- * 行间恰一个换行的累计假设才成立）。
+ * 前缀区端点触发显形、网格破裂）。
  */
 export function planTableRowMove(
   doc: string,
@@ -74,52 +72,28 @@ export function planTableRowMove(
   if (rows.some((r) => r.lineFrom < 0 || r.lineTo < r.lineFrom || r.lineTo > doc.length)) {
     return null
   }
-  const texts = content.map((r) => doc.slice(r.lineFrom, r.lineTo))
-  const reordered = [...texts]
+  const reordered = [...content]
   const [moved] = reordered.splice(source, 1)
   reordered.splice(slot > source ? slot - 1 : slot, 0, moved!)
   const changes: PlannedTableEdit['changes'] = []
-  for (let i = 0; i < content.length; i++) {
-    if (texts[i] !== reordered[i]) {
-      changes.push({
-        from: content[i]!.lineFrom,
-        to: content[i]!.lineTo,
-        insert: reordered[i]!,
-      })
-    }
-  }
-  if (changes.length === 0) {
-    return null
-  }
   let selection: number | undefined
-  if (cursor !== undefined) {
-    const c = content.findIndex((r) => cursor >= r.lineFrom && cursor <= r.lineTo)
-    if (c >= 0) {
-      const insertAt = slot > source ? slot - 1 : slot
-      let c2: number
-      if (c === source) {
-        c2 = insertAt
-      } else {
-        c2 = c > source ? c - 1 : c
-        if (c2 >= insertAt) {
-          c2++
-        }
-      }
-      // 目标槽位新行首：物理布局 [槽0, 分隔行, 槽1, 槽2, ...]——槽 0 行首
-      // 不变；槽 k≥1 的行首越过槽 0 新文本、分隔行（不置换、长度不变）与
-      // 前方各槽位的新文本累计（每行 +1 换行）
-      let targetFrom = rows[0]!.lineFrom
-      if (c2 > 0) {
-        const delimLen = rows[1]!.lineTo - rows[1]!.lineFrom
-        targetFrom += reordered[0]!.length + 1 + delimLen + 1
-        for (let j = 1; j < c2; j++) {
-          targetFrom += reordered[j]!.length + 1
-        }
-      }
-      selection = targetFrom + (cursor - content[c]!.lineFrom)
+  let delta = 0
+  for (let i = 0; i < content.length; i++) {
+    const target = content[i]!
+    const incoming = reordered[i]!
+    const from = target.lineFrom + prefixLenOf(target)
+    const start = incoming.lineFrom + prefixLenOf(incoming)
+    if (cursor !== undefined && cursor >= start && cursor <= incoming.lineTo) {
+      selection = from + delta + (cursor - start)
+    }
+    if (target === incoming) continue
+    const insert = doc.slice(start, incoming.lineTo)
+    if (doc.slice(from, target.lineTo) !== insert) {
+      changes.push({ from, to: target.lineTo, insert })
+      delta += insert.length - (target.lineTo - from)
     }
   }
-  return { changes, selection }
+  return changes.length ? { changes, selection } : null
 }
 
 /** 将整列插入到目标槽位，分隔行对齐段与各内容行一同移动。
@@ -167,7 +141,7 @@ export function planTableColumnMove(
     const values = cells.map((cell) => doc.slice(cell.from, cell.to))
     const [moved] = values.splice(source, 1)
     values.splice(slot > source ? slot - 1 : slot, 0, moved!)
-    const insert = '|' + values.join('|') + '|'
+    const insert = boundedTableRow(values)
     newLineTexts.push(lineText.slice(0, p) + insert)
     if (insert !== doc.slice(row.lineFrom + p, row.lineTo)) {
       changes.push({ from: row.lineFrom + p, to: row.lineTo, insert })
@@ -210,6 +184,31 @@ export function planTableColumnMove(
 /** 行容器前缀长度（缺省 0） */
 export function prefixLenOf(row: TableRowInfo): number {
   return row.prefixLen ?? 0
+}
+
+/** 无边界末格可以反斜杠结尾，换列或补边界时避免转义新管道。 */
+function pipeAfter(value: string): string {
+  return isEscapedAt(value, value.length) ? ' |' : '|'
+}
+
+export function boundedTableRow(values: string[]): string {
+  return '|' + values.map(value => value + pipeAfter(value)).join('')
+}
+
+/** 菜单或格区删除含表头的连续行：仅升格正文，保留表头容器与整条分隔行。
+ *  focus 是升格行中应跟随正文的原文坐标。 */
+export function planTableHeaderPromotion(
+  doc: string, header: TableRowInfo, delimiter: TableRowInfo, promoted: TableRowInfo, focus: number,
+): PlannedTableEdit {
+  const from = header.lineFrom + prefixLenOf(header)
+  const start = promoted.lineFrom + prefixLenOf(promoted)
+  return {
+    changes: [
+      { from, to: header.lineTo, insert: doc.slice(start, promoted.lineTo) },
+      { from: delimiter.lineTo, to: promoted.lineTo, insert: '' },
+    ],
+    selection: from + (focus - start),
+  }
 }
 
 /**
@@ -396,7 +395,7 @@ export function planTableEdit(
   if (delimIdx < 0) {
     return null
   }
-  // 两种行文本语义：fullText 整行含前缀（删除/随移/拖排的单位）；
+  // 两种行文本语义：fullText 整行含前缀；
   // 格切分经 prefixLen 参数内建前缀感知（#296 审查轮——blank+首格 clamp
   // 见 tableCells.splitTableRowCells），坐标以行首为基准零偏移
   const fullText = (r: TableRowInfo): string => doc.slice(r.lineFrom, r.lineTo)
@@ -442,26 +441,9 @@ export function planTableEdit(
           return { changes: [{ from: rows[0]!.lineFrom, to: rows[rows.length - 1]!.lineTo, insert: '' }],
             selection: rows[0]!.lineFrom }
         }
-        // 删表头 = 首个数据行升为新表头：GFM 要求分隔行紧跟表头，升格须把
-        // 分隔行移到升格行之后（对齐信息随分隔行文本原样保留——整行随移，
-        // lazy 无前缀分隔行落位后仍合法）——单纯删除表头行会让分隔行成为
-        // 表格首行，整表退化为普通段落
-        const delim = rows[delimIdx]!
         const successor = rows[delimIdx + 1]!
-        const successorHasNl = successor.lineTo < doc.length
-        const promotedFrom = successorHasNl ? successor.lineTo + 1 : successor.lineTo
-        const promotedInsert = successorHasNl
-          ? `${fullText(delim)}\n`
-          : `\n${fullText(delim)}`
-        const changes: PlannedTableEdit['changes'] = [
-          { from: row.lineFrom, to: row.lineTo + 1, insert: '' },
-          { from: delim.lineFrom, to: delim.lineTo + 1, insert: '' },
-          { from: promotedFrom, to: promotedFrom, insert: promotedInsert },
-        ]
-        const removed = row.lineTo + 1 - row.lineFrom + (delim.lineTo + 1 - delim.lineFrom)
-        const newLineFrom = successor.lineFrom - removed
-        const cells = splitTableRowCells(fullText(successor), newLineFrom, prefixLenOf(successor))
-        return { changes, selection: focusOfCells(cells, newLineFrom, col) }
+        const focus = focusOfCells(rowCells(successor), successor.lineFrom + prefixLenOf(successor), col)
+        return planTableHeaderPromotion(doc, row, rows[delimIdx]!, successor, focus)
       }
       // 数据行：优先与后继换行合并删除；文件尾无换行时回纳前行换行
       const hasNl = row.lineTo < doc.length
@@ -524,20 +506,36 @@ export function planTableEdit(
     }
     case 'deleteColumn': {
       // 唯一列删除整表，避免留下裸管道构成残缺源码。
-      if (rowCells(rows[delimIdx]!).length <= 1) {
+      const columns = rowCells(rows[delimIdx]!).length
+      if (columns <= 1) {
         return { changes: [{ from: rows[0]!.lineFrom, to: rows[rows.length - 1]!.lineTo, insert: '' }],
           selection: rows[0]!.lineFrom }
       }
       const changes: PlannedTableEdit['changes'] = []
       let focus = -1
-      let delta = 0 // 光标行之前各行的删除总长（内容首左移量；与前缀无关）
+      let delta = 0 // 光标行之前各行的净删除长度（含补边界）
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r]!
         const p = prefixLenOf(row)
-        const text = blankContainerPrefix(fullText(row), p)
+        const text = fullText(row)
         const cells = rowCells(row)
         if (col >= cells.length) {
           continue // 该行缺此列：不动
+        }
+        // 纯空白行可能有多余的尾空段，与网格使用同一列数容忍规则。
+        const extraBlank = columns === 2 && cells.length === 3 &&
+          tableRowCellsForColumns(text, row.lineFrom, columns, p) !== null
+        if (columns === 2 && col < 2 && (cells.length === 2 || extraBlank)) {
+          // 单列缺少边界时会退化为段落或 Setext 标题。保留原格区间，只改两侧。
+          const keep = cells[1 - col]!
+          const from = Math.max(row.lineFrom + p, cells[0]!.from - 1)
+          const to = extraBlank ? row.lineTo : Math.min(row.lineTo, cells[1]!.to + 1)
+          const right = pipeAfter(doc.slice(keep.from, keep.to))
+          if (keep.from - from !== 1) changes.push({ from, to: keep.from, insert: '|' })
+          if (to - keep.to !== 1) changes.push({ from: keep.to, to, insert: right })
+          if (r === i) focus = from - delta + 1 + (keep.contentFrom - keep.from)
+          if (r < i) delta += to - from - (1 + keep.to - keep.from + right.length)
+          continue
         }
         let delFromRel: number
         let delToRel: number

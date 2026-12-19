@@ -163,6 +163,11 @@ export class SettingsService {
     return next
   }
 
+  /** 等待已接受的保存（含回读和补写）；失败由各自的 apply 回传。 */
+  async drainWrites(): Promise<void> {
+    await this.overlayWriteChain
+  }
+
   /** 订阅变更；返回取消函数 */
   onChange(listener: SettingsListener): () => void {
     this.listeners.add(listener)

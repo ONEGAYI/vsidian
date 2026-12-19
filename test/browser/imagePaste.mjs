@@ -138,9 +138,23 @@ try {
   // 3 笔 = 场景 1/2 的两次图片结果插入各一笔 + 场景 4 的默认文本粘贴一笔
   assert.equal(edits.length, 3, '两次成功插入应各产生恰好一笔 edit.request（一笔撤销）')
 
+  // ---- 场景 10：落盘期间选中了新文字，不能把迟到的引用插到新选区 ----
+  await page.evaluate(() => window.ackLastEdit(4))
+  await page.evaluate(() => window.locate(window.readEditor().text.length))
+  await firePaste([{ kind: 'file', type: 'image/png', name: 'late.png', bytes: PNG_BYTES }])
+  await page.waitForFunction(() => window.readHostMessages().filter((m) => m.kind === 'image.paste').length === 4)
+  const inserted = before8.text.indexOf('just text')
+  await page.evaluate((from) => window.selectRange(from, from + 4), inserted)
+  const selected = await page.evaluate(() => window.readEditor())
+  assert.equal(selected.text.slice(selected.from, selected.to), 'just')
+  await page.evaluate(() => window.respondImagePaste(true, '![late](late.png)'))
+  assert.deepEqual(await page.evaluate(() => window.readEditor()), selected, '迟到的回包不得修改正文或选区')
+  assert.equal(await page.evaluate(() => window.readHostMessages().filter((m) => m.kind === 'edit.request').length), 3)
+  await page.locator('.vsidian-toast[data-severity="warning"]').filter({ hasText: '![late](late.png)' }).waitFor()
+
   assert.deepEqual(errors, [], '页面不得有未捕获异常')
   await page.close()
 } finally {
   await browser.close()
 }
-console.log('imagePaste: 9 场景通过')
+console.log('imagePaste: 10 场景通过')

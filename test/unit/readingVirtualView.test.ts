@@ -13,9 +13,9 @@
 // 视觉布局的真实行为（spacer 稳定性、图片尺寸变化）在集成宿主验证。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { VirtualReadingView } from '../../src/webview/readingVirtualView'
-import { createReadingContainer, READING_CLASS_NAMES } from '../../src/webview/readingView'
-import { splitReadingBlocks } from '../../src/webview/readingBlocks'
-import { computeMountWindow } from '../../src/webview/readingViewport'
+import { createReadingContainer, createReadingSnapshotElement, populateReadingBlockContent, READING_CLASS_NAMES } from '../../src/webview/readingView'
+import { splitReadingBlocks, splitReadingFragment } from '../../src/webview/readingBlocks'
+import { blockTops, computeMountWindow } from '../../src/webview/readingViewport'
 import { Text } from '@codemirror/state'
 import { foldableSpansCached } from '../../src/webview/headingFold'
 import { markdownTreeParser } from '../../src/shared/markdownDoc'
@@ -46,6 +46,26 @@ it('源文 HTML 的属性不能触发或劫持本笔记的脚注跳转，嵌套�
     nested.dispose()
     view.dispose()
     root.remove()
+  }
+})
+
+it('缓存块的重复脚注在隐藏回退、原生嵌套、快照和片段挂载中均恢复原文', () => {
+  const text = '<details open><summary>展开</summary>\n\n内部[^x]\n\n</details>\n\n外部[^x]\n\n[^x]: **共享** & "文本"'
+  const blocks = splitReadingBlocks(text)
+  const container = createReadingContainer()
+  const view = new VirtualReadingView(container)
+  const tooltip = (root: HTMLElement) => root.querySelector('details .vsidian-footnote-ref')?.getAttribute('data-tooltip')
+  const expected = '**共享** & "文本"'
+  try {
+    view.setDocument(text, { blocks, parsedNow: false })
+    expect(view.getStats().virtualized).toBe(false)
+    expect(tooltip(container)).toBe(expected)
+    expect(tooltip(createReadingSnapshotElement(blocks[0]!, text))).toBe(expected)
+    const fragment = document.createElement('div')
+    populateReadingBlockContent(fragment, splitReadingFragment(text, text)[0]!, text)
+    expect(tooltip(fragment)).toBe(expected)
+  } finally {
+    view.dispose()
   }
 })
 
@@ -519,7 +539,7 @@ describe('VirtualReadingView：按需挂载与占位', () => {
     view.updateNow()
     // 36px × 100 块：scrollTop 2000 → 窗口 [1400,3000) → 块 38..83（46 块）
     const blocks = splitReadingBlocks(text)
-    const expected = computeMountWindow(Array.from({ length: 100 }, () => 36), 2000, 400, 600)!
+    const expected = computeMountWindow(blockTops(Array.from({ length: 100 }, () => 36)), 2000, 400, 600)!
     expect(mountedStarts(container)).toEqual(
       blocks.slice(expected.first, expected.last + 1).map((b) => String(b.start)),
     )
@@ -538,6 +558,54 @@ describe('VirtualReadingView：按需挂载与占位', () => {
     container.scrollTop = 3000
     view.updateNow()
     expect(view.getStats().parseCount).toBe(1)
+  })
+
+  it('重复脚注与定义不必同时挂载，窗口回收后仍能取得完整提示', () => {
+    const container = createReadingContainer()
+    stubClientHeight(container, 400)
+    const view = new VirtualReadingView(container, { bufferPx: 100 })
+    const text = '首处[^x]\n\n' + makeDoc(100) + '\n次处[^x]\n\n[^x]: 一条**注释**'
+    const ref = () => container.querySelector('.vsidian-footnote-ref')
+    try {
+      view.setDocument(text)
+      const first = ref()!
+      expect(container.querySelector('.vsidian-footnotes')).toBeNull()
+      expect(first.getAttribute('data-tooltip')).toBe('一条**注释**')
+      view.scrollToOffset(text.indexOf('次处'))
+      expect(container.contains(first)).toBe(false)
+      expect(ref()?.getAttribute('data-tooltip')).toBe('一条**注释**')
+      view.scrollToOffset(0)
+      expect(ref()?.getAttribute('data-tooltip')).toBe('一条**注释**')
+    } finally {
+      view.dispose()
+    }
+  })
+
+  it('长文末窗滚动：高度未变时只访问窗口与二分落点，不遍历全表', () => {
+    const n = 50_000
+    const container = createReadingContainer()
+    stubClientHeight(container, 20 * 36)
+    const view = new VirtualReadingView(container, { bufferPx: 20 * 36 })
+    const blocks = Array.from({ length: n }, (_, i) => ({
+      kind: 'paragraph' as const, start: 3 * i, end: 3 * i + 1, html: '<p>x</p>',
+    }))
+    view.setDocument('x\n\n'.repeat(n), { blocks })
+    const tables = view as unknown as { heights: number[]; tops: number[] }
+    let reads = 0
+    const countReads: ProxyHandler<number[]> = {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    }
+    tables.heights = new Proxy(tables.heights, countReads)
+    tables.tops = new Proxy(tables.tops, countReads)
+    container.scrollTop = (n - 20) * 36
+    view.updateNow()
+    expect(view.getStats().mountedBlocks).toBe(40)
+    expect(view.currentAnchor()).toBe(blocks[n - 20]!.start)
+    expect(reads).toBeLessThan(40 * 4 + 5 * Math.ceil(Math.log2(n)))
+    view.dispose()
   })
 
   it('窗口重叠平移：保留块元素身份稳定（不重建）', () => {

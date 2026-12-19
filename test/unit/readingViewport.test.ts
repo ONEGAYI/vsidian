@@ -93,13 +93,21 @@ describe('blockTops：块顶前缀和', () => {
 })
 
 describe('computeMountWindow：可见 + 缓冲的挂载窗口', () => {
+  it('非等高、亚像素和空视口：块底等于上缘时跳过、等于下缘时保留', () => {
+    const tops = blockTops([10.5, 0, 1.25, 50])
+    expect(computeMountWindow(tops, 10.5, 2.25, 0)).toEqual({ first: 1, last: 2 })
+    expect(computeMountWindow(tops, 10.5, 0, 0)).toEqual({ first: 1, last: 1 })
+    expect(computeMountWindow(tops, -10, 5, 0)).toEqual({ first: 0, last: 0 })
+    expect(anchorIndexAtScroll(tops, 11.5)).toBe(2)
+  })
+
   it('空块序列返回 null', () => {
-    expect(computeMountWindow([], 0, 400, 600)).toBeNull()
+    expect(computeMountWindow(blockTops([]), 0, 400, 600)).toBeNull()
   })
 
   it('顶部滚动：窗口从块 0 开始，覆盖视口 + 两侧缓冲', () => {
     const heights = Array.from({ length: 100 }, () => 40) // 总高 4000
-    const w = computeMountWindow(heights, 0, 400, 600)!
+    const w = computeMountWindow(blockTops(heights), 0, 400, 600)!
     expect(w.first).toBe(0)
     // 视口 [0,400) + 下缓冲 600 → 覆盖到 [0,1000) 相交的末块 24（[960,1000)）
     expect(w.last).toBe(24)
@@ -107,7 +115,7 @@ describe('computeMountWindow：可见 + 缓冲的挂载窗口', () => {
 
   it('中部滚动：窗口含视口上下缓冲（first > 0）', () => {
     const heights = Array.from({ length: 100 }, () => 40)
-    const w = computeMountWindow(heights, 2000, 400, 600)!
+    const w = computeMountWindow(blockTops(heights), 2000, 400, 600)!
     // 缓冲区间 [1400,3000)：块 35 [1400,1440) 起相交，块 74 [2960,3000) 止
     expect(w.first).toBe(35)
     expect(w.last).toBe(74)
@@ -116,8 +124,8 @@ describe('computeMountWindow：可见 + 缓冲的挂载窗口', () => {
   it('窗口宽度只依赖视口与缓冲：体量增长 10 倍窗口不变（有界性）', () => {
     const small = Array.from({ length: 100 }, () => 40)
     const large = Array.from({ length: 1000 }, () => 40)
-    const wSmall = computeMountWindow(small, 2000, 400, 600)!
-    const wLarge = computeMountWindow(large, 2000, 400, 600)!
+    const wSmall = computeMountWindow(blockTops(small), 2000, 400, 600)!
+    const wLarge = computeMountWindow(blockTops(large), 2000, 400, 600)!
     expect(wLarge).toEqual(wSmall)
     const width = (w: MountWindow) => w.last - w.first + 1
     expect(width(wLarge)).toBe(width(wSmall))
@@ -125,14 +133,14 @@ describe('computeMountWindow：可见 + 缓冲的挂载窗口', () => {
 
   it('滚动越界 clamp 到末块', () => {
     const heights = Array.from({ length: 10 }, () => 40)
-    const w = computeMountWindow(heights, 100000, 400, 600)!
+    const w = computeMountWindow(blockTops(heights), 100000, 400, 600)!
     expect(w.last).toBe(9)
     expect(w.first).toBeLessThanOrEqual(9)
   })
 
   it('单个超大块（高度远超视口与缓冲）仍是一个窗口项（无法拆分的如实行为）', () => {
     const heights = [100000]
-    const w = computeMountWindow(heights, 0, 400, 600)!
+    const w = computeMountWindow(blockTops(heights), 0, 400, 600)!
     expect(w).toEqual({ first: 0, last: 0 })
   })
 })
@@ -171,6 +179,21 @@ describe('diffWindow：窗口差分（回收策略）', () => {
 })
 
 describe('blockIndexForOffset：源 offset → 块索引（floor 语义）', () => {
+  it('滚动中屏外查找命中按序定位，多个 EOF 脚注分片仍取最后一个', () => {
+    const text = '段[^x]\n\n'.repeat(256) + '[^x]: 注'
+    const blocks = splitReadingBlocks(text)
+    let reads = 0
+    const counted = new Proxy(blocks, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    expect(blockIndexForOffset(counted, text.length - 1)).toBe(255)
+    expect(blockIndexForOffset(counted, text.length)).toBe(blocks.length - 1)
+    expect(reads).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(blocks.length + 1)))
+  })
+
   it('offset 落在块内返回该块索引', () => {
     const { blocks } = paragraphBlocks(5)
     const third = blocks[2]!
@@ -202,15 +225,15 @@ describe('anchorIndexAtScroll：视口锚点索引', () => {
   const tops = blockTops(heights)
 
   it('返回首个与视口顶相交的块', () => {
-    expect(anchorIndexAtScroll(tops, heights, 0)).toBe(0)
-    expect(anchorIndexAtScroll(tops, heights, 40)).toBe(1)
-    expect(anchorIndexAtScroll(tops, heights, 100)).toBe(2) // 块 2 跨越视口顶
-    expect(anchorIndexAtScroll(tops, heights, 160)).toBe(4)
+    expect(anchorIndexAtScroll(tops, 0)).toBe(0)
+    expect(anchorIndexAtScroll(tops, 40)).toBe(1)
+    expect(anchorIndexAtScroll(tops, 100)).toBe(2) // 块 2 跨越视口顶
+    expect(anchorIndexAtScroll(tops, 160)).toBe(4)
   })
 
   it('滚动超过末块底返回末索引；空序列返回 null', () => {
-    expect(anchorIndexAtScroll(tops, heights, 10000)).toBe(4)
-    expect(anchorIndexAtScroll([0], [], 0)).toBeNull()
+    expect(anchorIndexAtScroll(tops, 10000)).toBe(4)
+    expect(anchorIndexAtScroll([0], 0)).toBeNull()
   })
 })
 

@@ -47,6 +47,8 @@ interface Harness {
   job: PdfBatchJob
   calls: {
     capture: string[]
+    sessionCreate: number
+    render: PdfExportInputPayload[]
     writeFile: Array<{ target: string; bytes: number; overwrite: boolean }>
     sessionDispose: number
     sessionCancel: number
@@ -56,7 +58,7 @@ interface Harness {
 }
 
 function makeHarness(files: FileScript[]): Harness {
-  const calls = { capture: [] as string[], writeFile: [] as Array<{ target: string; bytes: number; overwrite: boolean }>, sessionDispose: 0, sessionCancel: 0 }
+  const calls: Harness['calls'] = { capture: [], sessionCreate: 0, render: [], writeFile: [], sessionDispose: 0, sessionCancel: 0 }
   const scripts = new Map(files.map((f) => [f.name, f]))
   const collided = new Set<string>()
   /** 挂起中的 renderPage reject 队列：cancel()（killSync 语义）触发连接断开
@@ -65,8 +67,10 @@ function makeHarness(files: FileScript[]): Harness {
   const ports: PdfBatchJobPorts = {
     resolveBrowser: async () => ({ ok: true, browser: { executablePath: 'C:/edge.exe', source: 'found' }, reason: undefined }) as never,
     createSession: (_executablePath: string): BrowserExportSession => {
+      calls.sessionCreate++
       return {
-        renderPage: vi.fn(async ({ payload }: { payload: { docs: Array<{ docName: string }> } }) => {
+        renderPage: vi.fn(async ({ payload }: { payload: PdfExportInputPayload }) => {
+          calls.render.push(payload)
           const script: Partial<FileScript> = scripts.get(payload.docs[0]!.docName) ?? {}
           if (script.hangingRender) {
             await new Promise<never>((_, reject) => {
@@ -135,7 +139,6 @@ describe('#808 PDF 整批先固定输入并集中预检，再逐份交付', () =
   function configured() {
     const h = makeHarness([])
     const calls: string[] = []
-    const payloads: PdfExportInputPayload[] = []
     const permissions = new PermissionService('machine', { read: () => [], write: async () => {} }, () => {})
     const choose = vi.fn<ExportPreflightServices['choose']>(async rows => rows.slice(0, 1))
     const converters = new AddonExportConverterService()
@@ -172,17 +175,7 @@ describe('#808 PDF 整批先固定输入并集中预检，再逐份交付', () =
       }
       return doc
     }
-    const session = h.ports.createSession
-    h.ports.createSession = path => {
-      const s = session(path)
-      const render = s.renderPage
-      s.renderPage = async input => {
-        payloads.push(input.payload)
-        return render(input)
-      }
-      return s
-    }
-    return { ...h, events: calls, payloads, choose, dispose, handle }
+    return { ...h, events: calls, payloads: h.calls.render, choose, dispose, handle }
   }
 
   it('跳过项不捕获，同一目标按来源两行确认；拒绝保留源码，产物不跨篇', async () => {
@@ -295,6 +288,35 @@ describe('#808 PDF 整批先固定输入并集中预检，再逐份交付', () =
 })
 
 describe('批量执行：逐文件两段式循环', () => {
+  it('无预检组件时，首篇等待资源确认期间的编辑不会混入后续正文和嵌入', async () => {
+    const h = makeHarness([{ name: 'a.md', failures: [{ kind: 'image', item: 'x.png', reason: 'not-found' }] }])
+    h.ports.graphics = { converters: new AddonExportConverterService(), prepare: vi.fn() }
+    let version = 1
+    const capture = h.ports.captureDoc
+    h.ports.captureDoc = async file => {
+      const entry = await capture(file)
+      if ('payload' in entry && entry.docName === 'b.md') {
+        const embed = { inner: 'note', fsPath: 'D:/v/note.md', docName: 'note.md', text: 'note ' + version, version }
+        entry.capturedVersion = version
+        entry.payload.docs[0] = { ...entry.payload.docs[0], text: 'draft ' + version + ' ![[note]]', version }
+        entry.payload.docs.push(embed)
+        entry.payload.embeds.push(embed)
+      }
+      return entry
+    }
+    const run = h.job.run(planOf(['a.md', 'b.md']))
+    await vi.waitFor(() => { expect(h.job.state.phase).toBe('awaiting-resources') })
+    version = 2
+    h.choose('resume')
+    expect((await run).results.map(r => r.status)).toEqual(['success', 'success'])
+    expect(h.calls.capture).toEqual(['a.md', 'b.md'])
+    expect(h.calls.render[1]).toMatchObject({
+      docs: [{ docName: 'b.md', text: 'draft 1 ![[note]]', version: 1 }, { text: 'note 1', version: 1 }],
+      embeds: [{ inner: 'note', text: 'note 1', version: 1 }],
+    })
+    expect(h.ports.graphics.prepare).not.toHaveBeenCalled()
+  })
+
   it('三文件全部成功：每文件一次会话与写入，终态 done', async () => {
     const h = makeHarness([{ name: 'a.md' }, { name: 'b.md' }, { name: 'c.md' }])
     const state = await h.job.run(planOf(['a.md', 'b.md', 'c.md']))
@@ -322,6 +344,8 @@ describe('批量执行：逐文件两段式循环', () => {
     expect(state.results[1]).toMatchObject({ status: 'failed', failReason: 'capture-failed' })
     expect(state.results[0].status).toBe('success')
     expect(state.results[2].status).toBe('success')
+    expect(h.calls.capture).toEqual(['a.md', 'bad.md', 'c.md'])
+    expect(h.calls.render.map(p => p.docs[0].docName)).toEqual(['a.md', 'c.md'])
   })
 
   it('单项浏览器链路失败继续其余（分态映射）', async () => {
@@ -407,6 +431,23 @@ describe('批量执行：逐文件两段式循环', () => {
     ])
   })
 
+  it('准备期间取消：在途捕获返回后不再捕获后续项，全批不开会话、不渲染、不写盘', async () => {
+    const h = makeHarness([])
+    const capture = h.ports.captureDoc
+    h.ports.captureDoc = async file => {
+      const entry = await capture(file)
+      if (file.endsWith('/b.md')) h.job.cancel()
+      return entry
+    }
+    const state = await h.job.run(planOf(['a.md', 'b.md', 'c.md']))
+    expect(state.phase).toBe('cancelled')
+    expect(h.calls.capture).toEqual(['a.md', 'b.md'])
+    expect(h.calls.sessionCreate).toBe(0)
+    expect(h.calls.render).toEqual([])
+    expect(h.calls.writeFile).toEqual([])
+    expect(state.results).toEqual([])
+  })
+
   it('缺资源时用户取消：当前项 cancelled、剩余不执行、已完成保留（会话优雅释放）', async () => {
     const h = makeHarness([
       { name: 'a.md' },
@@ -421,26 +462,31 @@ describe('批量执行：逐文件两段式循环', () => {
     expect(state.results).toHaveLength(2)
     expect(state.results[0].status).toBe('success')
     expect(state.results[1]).toMatchObject({ status: 'cancelled' })
-    // c.md 未开始：capture 不含 c；b 会话释放（awaiting-resources 无在途
-    // 命令，优雅 dispose 即配对释放——killSync 语义只在打断在途时需要）
-    expect(h.calls.capture).toEqual(['a.md', 'b.md'])
-    expect(h.calls.sessionDispose).toBeGreaterThanOrEqual(2)
+    // c.md 已固定输入，但未进入生成；b 等待选择时没有在途命令，配对释放即可。
+    expect(h.calls.capture).toEqual(['a.md', 'b.md', 'c.md'])
+    expect(h.calls.sessionCreate).toBe(2)
+    expect(h.calls.sessionDispose).toBe(2)
+    expect(h.calls.render.map(p => p.docs[0].docName)).toEqual(['a.md', 'b.md'])
+    expect(h.calls.writeFile.map(w => w.target)).toEqual(['D:/out/a.pdf'])
   })
 
   it('生成中取消：session.cancel 调用（在途命令随连接断开 reject）、当前项 cancelled、终态 cancelled', async () => {
     const h = makeHarness([{ name: 'a.md' }, { name: 'hang.md', hangingRender: true }, { name: 'c.md' }])
     const runPromise = h.job.run(planOf(['a.md', 'hang.md', 'c.md']))
-    // renderPage 挂起：等 capture 推进到 hang.md 后取消（替身 cancel 触发
-    // 挂起命令 reject——killSync 后在途命令立即失败的生产语义）
-    await vi.waitFor(() => { expect(h.calls.capture).toContain('hang.md') })
+    // 必须等到 renderPage 真正挂起，cancel 才能打断在途命令。
+    await vi.waitFor(() => { expect(h.calls.render[1]?.docs[0].docName).toBe('hang.md') })
     h.job.cancel()
     const state = await runPromise
     expect(state.phase).toBe('cancelled')
     expect(state.results[0].status).toBe('success')
     expect(state.results[1].status).toBe('cancelled')
     expect(state.results).toHaveLength(2)
-    expect(h.calls.sessionCancel).toBeGreaterThanOrEqual(1)
-    expect(h.calls.capture).not.toContain('c.md')
+    expect(h.calls.sessionCancel).toBe(1)
+    expect(h.calls.capture).toEqual(['a.md', 'hang.md', 'c.md'])
+    expect(h.calls.sessionCreate).toBe(2)
+    expect(h.calls.sessionDispose).toBe(2)
+    expect(h.calls.render.map(p => p.docs[0].docName)).toEqual(['a.md', 'hang.md'])
+    expect(h.calls.writeFile.map(w => w.target)).toEqual(['D:/out/a.pdf'])
   })
 
   it('resolveBrowser 失败：整批 failed、零会话零结果', async () => {

@@ -12,7 +12,7 @@
 // 超出阈值的历史版本段落按原文迁移到仓库根 CHANGELOG-HISTORY.md（降序衔接、幂等输出），
 // 同步拆分底部 `<!-- 变更链接 ... -->` 中对应版本的比较链接，并在主 CHANGELOG.md 末尾
 // （变更链接注释前）保留指向 GitHub CHANGELOG-HISTORY.md 绝对 URL 的归档入口。
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compareSemver, daysBetween } from './styleContractCheck.mjs'
@@ -124,7 +124,11 @@ export function parseChangelogDocument(md, filename = 'CHANGELOG.md') {
     const end = b + 1 < boundaries.length ? boundaries[b + 1].index : contentLines.length
     const slice = trimTrailingBlankLines(contentLines.slice(start, end))
     if (boundaries[b].kind === 'pointer') {
-      if (slice.join('\n').includes(HISTORY_URL)) hasHistoryPointer = true
+      // 渲染器只会写回标准入口，不能把手工补记当作可丢弃的入口内容。
+      for (const line of slice.slice(1)) {
+        if (line.trim() === HISTORY_POINTER_LINE) hasHistoryPointer = true
+        else if (line.trim()) errors.push(`${filename} 的归档入口存在未归属的内容：${line.trim()}`)
+      }
       continue
     }
 
@@ -329,7 +333,7 @@ export function planChangelogArchive({
       primaryLinksMap.set(link.version, link)
     } else if (historyVersions.has(link.version)) {
       historyLinksMap.set(link.version, link)
-      if (!toArchive.some((r) => r.version === link.version)) {
+      if (historySet.has(link.version)) {
         misplacedLinks.push(`CHANGELOG.md 残留已归档版本 ${link.version} 的变更链接`)
       }
     } else {
@@ -385,7 +389,7 @@ export function planChangelogArchive({
   }
 }
 
-export function inspectChangelogArchiveAtRoot(root, opts = {}) {
+function readChangelogArchive(root, opts) {
   const absRoot = path.resolve(root ?? SELF_ROOT)
   const primaryPath = path.join(absRoot, 'CHANGELOG.md')
   const historyPath = path.join(absRoot, 'CHANGELOG-HISTORY.md')
@@ -421,6 +425,8 @@ export function inspectChangelogArchiveAtRoot(root, opts = {}) {
   })
   return {
     ...plan,
+    primaryMd,
+    historyMd,
     primaryPath,
     historyPath,
     primaryExists,
@@ -428,26 +434,67 @@ export function inspectChangelogArchiveAtRoot(root, opts = {}) {
   }
 }
 
+export function inspectChangelogArchiveAtRoot(root, opts = {}) {
+  const { primaryMd, historyMd, ...result } = readChangelogArchive(root, opts)
+  return result
+}
+
 export function applyChangelogArchiveAtRoot(root, opts = {}) {
-  const result = inspectChangelogArchiveAtRoot(root, opts)
+  const { primaryMd, historyMd, ...result } = readChangelogArchive(root, opts)
   let wrotePrimary = false
   let wroteHistory = false
   if (result.errors.length > 0 || !result.needsWrite) {
     return { ...result, wrotePrimary, wroteHistory }
   }
 
-  const currentPrimary = normalizeLf(readFileSync(result.primaryPath, 'utf8'))
-  if (currentPrimary !== result.nextPrimaryMd) {
-    writeFileSync(result.primaryPath, result.nextPrimaryMd, 'utf8')
-    wrotePrimary = true
-  }
+  const changePrimary = normalizeLf(primaryMd) !== result.nextPrimaryMd
+  const changeHistory = result.nextHistoryMd !== null &&
+    (historyMd === null || normalizeLf(historyMd) !== result.nextHistoryMd)
 
-  if (result.nextHistoryMd !== null) {
-    const currentHistory = result.historyExists ? normalizeLf(readFileSync(result.historyPath, 'utf8')) : null
-    if (currentHistory !== result.nextHistoryMd) {
-      writeFileSync(result.historyPath, result.nextHistoryMd, 'utf8')
+  // 同卷暂存目录兼作独占锁；无写入的检查不必申请写权限。绝不接管上次中断的目录。
+  const stage = path.join(path.dirname(result.primaryPath), '.changelog-archive')
+  try {
+    mkdirSync(stage)
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+    throw new Error(`正在归档或上次归档中断，请先核对暂存目录：${stage}`, { cause: error })
+  }
+  const primary = path.join(stage, 'primary')
+  const history = path.join(stage, 'history')
+  const backup = path.join(stage, 'previous')
+  let keepBackup = false
+  try {
+    // 锁内复核计划的两份输入，防止另一轮在规划期间已经交付。
+    if (readFileSync(result.primaryPath, 'utf8') !== primaryMd ||
+        (existsSync(result.historyPath) ? readFileSync(result.historyPath, 'utf8') : null) !== historyMd) {
+      throw new Error('变更日志在归档准备期间已修改，请重新检查后归档。')
+    }
+    // 先让历史接住旧版本，再缩短主日志。第二次替换失败时恢复原始换行。
+    if (changePrimary) writeFileSync(primary, result.nextPrimaryMd)
+    if (changeHistory) {
+      writeFileSync(history, result.nextHistoryMd)
+      if (changePrimary && historyMd !== null) writeFileSync(backup, historyMd)
+      renameSync(history, result.historyPath)
       wroteHistory = true
     }
+    if (changePrimary) {
+      renameSync(primary, result.primaryPath)
+      wrotePrimary = true
+    }
+  } catch (error) {
+    if (wroteHistory) {
+      try {
+        if (historyMd === null) rmSync(result.historyPath)
+        else renameSync(backup, result.historyPath)
+      } catch (rollbackError) {
+        keepBackup = historyMd !== null
+        const recovery = keepBackup ? `原归档保留在 ${backup}` : `请核对新建的 ${result.historyPath}`
+        throw new AggregateError([error, rollbackError], `主日志未写入，历史回滚失败：${recovery}`)
+      }
+    }
+    throw error
+  } finally {
+    if (!keepBackup) rmSync(stage, { recursive: true, force: true })
   }
 
   return { ...result, wrotePrimary, wroteHistory }

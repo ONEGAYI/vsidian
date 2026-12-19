@@ -101,6 +101,8 @@ export const zhCn: Record<MessageKey, string> = {
   'contextMenu.pastePlain': '粘贴纯文本',
   'toast.pasteImageOnly': '无法将图片粘贴为纯文本，请使用{paste}粘贴图片',
   'toast.pasteTextOnly': '已粘贴文本，未粘贴图片；如需图片，请使用{paste}',
+  'toast.imagePasteChanged': '粘贴位置已变化，已取消粘贴图片',
+  'toast.imagePasteSaved': '粘贴位置已变化，图片已保存，未插入引用：{markdown}',
   'styleRef.category.toast': '轻提示',
   'styleRef.category.wikilinkSuggest': '双链联想候选',
   'styleRef.category.inputSuggestions': '输入联想',
@@ -767,14 +769,15 @@ export const zhCn: Record<MessageKey, string> = {
   // #556 T4：越出所属根改为明确绝对路径改写（不再是跳过原因），跳过仅余
   // 内容变化（edge-stale）一类
   'host.renameRefsUpdated': '已更名「{file}」并更新 {count} 处引用（{files} 个文件）。',
-  'host.renameRefsPartiallyUpdated': '已更名「{file}」并更新 {count} 处引用；{skipped} 处因内容变化跳过，未全部更新。',
-  'host.renameRefsSkippedAll': '已更名「{file}」，引用未更新：{skipped} 处因内容变化被跳过。',
+  'host.renameRefsPartiallyUpdated': '已更名「{file}」并更新 {count} 处引用，另有 {skipped} 项未更新。',
+  'host.renameRefsSkippedAll': '已更名「{file}」，未能更新引用，已跳过 {skipped} 项。',
   'host.renameRefsIndexNotReady': '已更名「{file}」，但引用索引尚未就绪，本次未更新引用（可稍后在设置页重建索引后手动修正）。',
   // ---- #200 目录/批量移动：未更新项详情行与跳过原因 ----
   'host.renameRefsSkippedDetail': '未更新项：{items}',
   'host.renameRefsSkipItem': '{file}（{reason}）',
   'host.renameRefsSkipMore': '等共 {count} 项',
   'host.renameRefsSkipEdgeStale': '内容已变化',
+  'host.renameRefsSkipApplyFailed': 'VS Code 未能应用编辑',
   'host.renameRefsListSeparator': '、',
   'host.invalidSettingDefinition': '无效的设置定义：{definition}',
   'host.duplicateSettingKey': '设置键已存在：{key}',

@@ -491,7 +491,7 @@ export class VirtualReadingView {
     let offsetInBlock = 0
     if (preserveViewport) {
       const scrollTop = this.contentScrollTop()
-      const idx = anchorIndexAtScroll(this.tops, this.heights, scrollTop)
+      const idx = anchorIndexAtScroll(this.tops, scrollTop)
       if (idx !== null && this.blocks[idx]) {
         anchorBlock = this.blocks[idx]
         offsetInBlock = scrollTop - this.tops[idx]!
@@ -597,7 +597,7 @@ export class VirtualReadingView {
       (scrollTop + viewport + buffer <= 0 || scrollTop - buffer >= this.tops.at(-1)!)
     // 与锚定使用同一个高度表原点。首块切换会改变折叠外边距，不能把
     // 随之产生的 scrollTop 补偿当成用户反向越过了回收线。
-    const next = entirelyOffscreen ? null : computeMountWindow(this.heights, scrollTop - this.flowInset, viewport, buffer)
+    const next = entirelyOffscreen ? null : computeMountWindow(this.tops, scrollTop - this.flowInset, viewport, buffer)
     const { mount, recycle } = diffWindow(this.mounted, next)
     if (recycle.length > 0) {
       // 任何占位/资源释放/移除之前同步交接。DOM 删除会把 Range 重定位到父节点。
@@ -666,7 +666,7 @@ export class VirtualReadingView {
       }
       return this.blocks[this.mounted.last]!.start
     }
-    const idx = anchorIndexAtScroll(this.tops, this.heights, this.contentScrollTop())
+    const idx = anchorIndexAtScroll(this.tops, this.contentScrollTop())
     return idx === null ? null : this.blocks[idx]!.start
   }
 
@@ -1565,7 +1565,7 @@ export class VirtualReadingView {
       this.measuredHeights.clear()
     }
     const oldTops = this.tops
-    let refIdx = anchorIndexAtScroll(oldTops, this.heights, prevScrollTop - this.flowInset)
+    let refIdx = anchorIndexAtScroll(oldTops, prevScrollTop - this.flowInset)
     const samples: HeightSample[] = []
     let measuredAboveChanged = false
     let blockHeightsChanged = false
@@ -1614,12 +1614,16 @@ export class VirtualReadingView {
         for (let i = 0; i < this.blocks.length; i++) {
           const block = this.blocks[i]!
           if (!this.measuredHeights.has(readingBlockKey(block))) {
-            this.heights[i] = estimateBlockHeightPx(block, this.text, this.calib)
+            const estimate = estimateBlockHeightPx(block, this.text, this.calib)
+            if (estimate !== this.heights[i]) {
+              this.heights[i] = estimate
+              blockHeightsChanged = true
+            }
           }
         }
       }
     }
-    this.tops = blockTops(this.heights)
+    if (blockHeightsChanged) this.tops = blockTops(this.heights)
     const stabilize = allowStabilize && this.contentScrollTop() === prevScrollTop &&
       (this.scrollEl === this.container || measuredAboveChanged)
     // 重估可能让顶部占位增长数屏。先建立最终滚动范围，否则浏览器会把

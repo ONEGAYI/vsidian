@@ -3170,9 +3170,9 @@ export function createTextEditorProvider(
 
   /** #556 T3 短名补查端口工厂（R1：解析规则在 shared/vaultLink，数据面在
    *  vaultIndexService 的 catalog 倒排——provider 只做注入；R6：零 IO 内存
-   *  查询，禁止点击时全库 fs 扫描）。索引不在场或来源根未就绪时返回
-   *  undefined（补查不存在，解析行为与现状一致——不猜目标）。零候选与
-   *  索引无数据对消费方同为 not-found，不区分放行。候选形态在此转换为
+   *  查询，禁止点击时全库 fs 扫描）。无索引服务时不注入端口；来源根未登记
+   *  或文件清单尚未发布时按零候选处理。清单发布后即可补查，无需等待
+   *  正文索引；唯一候选还须清单完整才能命中。候选形态在此转换为
    *  宿主 fsPath（vaultIdentityToFsPath——索引身份是 `/` 分隔抽象域，
    *  跳转/悬停/联想的打开目标与日志是 fsPath 语义场合；集成 #556 收口：
    *  直接透传身份形态会在真实 Windows 宿主上断裂） */

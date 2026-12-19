@@ -104,7 +104,8 @@ function collectGraphics(payload: PdfExportInputPayload): Occurrence[] {
  *  不把字节回写到模态持有的固定输入，预览、重试与下一批各自重新核权。 */
 export class PdfExportGraphics {
   private readonly stop = new AbortController()
-  private readonly pages = new Map<PdfExportInputPayload, { offset: number; occurrences: Occurrence[] }>()
+  // 批量任务逐篇交付后即可释放正文，预检索引不延长输入快照的寿命。
+  private readonly pages = new WeakMap<PdfExportInputPayload, { offset: number; occurrences: Occurrence[] }>()
   private pool?: AddonExportExecutionPool
   private batch?: ExportBatch
   private delivered: number[] = []

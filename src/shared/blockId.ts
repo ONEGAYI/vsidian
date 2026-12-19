@@ -17,8 +17,8 @@
 //
 // 规则（与 #159 findBlockOffset 的既有矩阵同口径，写入测试固定）：
 // - 块 id 行尾标记：见上「双形态」；id 字符集 [A-Za-z0-9-]（Obsidian 官方
-//   约束，与 wikilink.ts 的 BLOCK_ID_RE 同集）。行内代码内的字面 `^id`
-//   因其后还有反引号等字符天然不匹配
+//   约束，与 wikilink.ts 的 BLOCK_ID_RE 同集）。跨行行内代码的伪标记由
+//   scanBlockIdMarks 按 Markdown 语法排除
 // - 围栏代码块内部的标记不是块标记（是代码内容）；闭围栏行行尾标记是
 //   围栏代码块自身的块 id（Obsidian 形态）；开围栏行的 `^` 属 info string
 // - 块边界 = 空行（含纯空白行）、文件头尾或围栏行（普通块的上下行是
@@ -26,6 +26,9 @@
 // - 未闭合围栏延伸到文件末行（与宿主「其后内容全部跳过」语义对齐）
 //
 // 本模块不依赖 vscode/DOM/CM6（node 单测直驱；宿主与 webview 双产物共用）。
+import type { SyntaxNode, Tree } from '@lezer/common'
+import { lineContainerPrefixLength } from './listPrefix'
+import { markdownTreeParser } from './markdownDoc'
 
 /** 块 id 行尾标记：正文 + 至少一空格/制表符 + `^id` + 行尾（尾随空白容忍）。
  *  id 全字匹配由捕获组与目标串全等保证（`^abc-def` 不被 `abc` 命中） */
@@ -62,45 +65,156 @@ export function atxHeadingOf(line: string): { level: number; text: string } | nu
   return m ? { level: m[1]!.length, text: m[2]! } : null
 }
 
-/** 围栏行标记（``` 或 ~~~，≥3 个，前缀空格 ≤3）：返回围栏字符，非围栏行
- *  返回 null */
+const FENCE_RUN_RE = /^ {0,3}(`{3,}|~{3,})/
+
+/** 完整围栏串（不含缩进、info string）；配对时保留长度，避免示例里的短围栏误闭合。 */
+export function fenceRunOf(line: string): string | null {
+  const match = FENCE_RUN_RE.exec(line)
+  if (!match) return null
+  const run = match[1]!
+  // 反引号开栏的 info 中不能再有反引号（行首的三反引号行内代码不是围栏）。
+  return run[0] === '`' && line.includes('`', match[0].length) ? null : run
+}
+
+/** 仅取围栏字符；开闭配对用 fenceRunOf / isFenceClose。 */
 export function fenceMarkerOf(line: string): string | null {
-  const m = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-  return m ? m[1]![0]! : null
+  return fenceRunOf(line)?.[0] ?? null
+}
+
+/** 同符且不短于开栏，尾部只容空白或兼容的行尾块 id；带语言等 info 的行不是闭栏。 */
+export function isFenceClose(line: string, openRun: string): boolean {
+  const m = FENCE_RUN_RE.exec(line)
+  if (!m || !m[1]!.startsWith(openRun)) return false
+  const tail = line.slice(m[0].length)
+  return /^[ \t]*$/.test(tail) || (/^[ \t]/.test(tail) && standaloneBlockIdOf(tail) !== null)
+}
+
+/** 已切分块的首行：去掉嵌套引用/列表前缀后取开栏串。 */
+export function fenceRunOfBlockStart(line: string): string | null {
+  return hasRun(line) ? fenceRunOf(line.slice(lineContainerPrefixLength(line))) : null
 }
 
 /** 围栏代码块区间（行索引闭区间） */
 export interface FenceBlock {
   /** 开围栏行 */
   start: number
-  /** 闭围栏行（未闭合围栏 = 文件末行） */
+  /** 闭围栏行（未闭合围栏 = 所属容器或文件末行） */
   end: number
   /** 围栏字符（` 或 ~） */
   char: string
+  /** 末行是否为闭栏；退出容器或到达文件末尾不等于闭合。 */
+  closed: boolean
 }
 
-/** 全文围栏代码块区间扫描：开闭围栏字符须一致（``` 只被 ``` 闭合）；
- *  未闭合围栏延伸到文件末行（其后内容都属围栏内部） */
-export function scanFenceBlocks(lines: readonly string[]): FenceBlock[] {
+function hasRun(line: string): boolean {
+  return line.includes('```') || line.includes('~~~')
+}
+
+/** 容器可提前终止围栏；跨行代码的闭反引号也可能在标记后若干行。
+ *  普通正文与顶层围栏一次行扫描；仅在存在歧义时借助项目语法树。
+ *  查重、定位、渲染额外收集行尾仍在代码内的行（literal）。 */
+function scanCodeLines(lines: readonly string[], from: number, literal?: Set<number>): FenceBlock[] {
   const out: FenceBlock[] = []
-  let char: string | null = null
-  let start = -1
-  for (let i = 0; i < lines.length; i++) {
-    const marker = fenceMarkerOf(lines[i]!)
-    if (char !== null) {
-      if (marker === char) {
-        out.push({ start, end: i, char })
-        char = null
+  let tick = false
+  let candidate = false
+  for (let i = from; i < lines.length; i++) {
+    const line = lines[i]!
+    if (hasRun(line)) {
+      if (/^[ \t>+*\d-]/.test(line)) return parseCodeLines(lines, from, literal)
+      const run = fenceRunOf(line)
+      if (run !== null) {
+        const start = i++
+        while (i < lines.length && !isFenceClose(lines[i]!, run)) i++
+        out.push({ start, end: Math.min(i, lines.length - 1), char: run[0]!, closed: i < lines.length })
+        tick = candidate = false
+        continue
       }
-    } else if (marker !== null) {
-      char = marker
-      start = i
+    }
+    if (!literal) continue
+    if (line === '') {
+      tick = candidate = false
+    } else {
+      if (line.includes('`')) {
+        if (candidate) return parseCodeLines(lines, from, literal)
+        tick = true
+      }
+      if (tick && line.includes('^')) candidate = true
     }
   }
-  if (char !== null) {
-    out.push({ start, end: lines.length - 1, char })
-  }
   return out
+}
+
+/** Lezer 不接受闭栏行的兼容 ` ^id` 后缀，仅在解析副本上去掉。 */
+function withoutFenceId(line: string): string {
+  if (!hasRun(line)) return line
+  const marker = BLOCK_ID_LINE_RE.exec(line)
+  if (!marker) return line
+  const prefix = line.slice(0, marker.index).trimEnd()
+  return prefix.endsWith('```') || prefix.endsWith('~~~') ? prefix : line
+}
+
+function parseCodeLines(lines: readonly string[], from: number, literal?: Set<number>): FenceBlock[] {
+  const body = lines.slice(from).map(withoutFenceId)
+  // 语法树按源码顺序遍历互不嵌套的代码节点，行号游标只前进。
+  let row = 0
+  let offset = 0
+  const lineAt = (pos: number): number => {
+    while (row < body.length - 1 && offset + body[row]!.length < pos) {
+      offset += body[row++]!.length + 1
+    }
+    return from + row
+  }
+  const out: FenceBlock[] = []
+  const text = body.join('\n')
+  markdownTreeParser.parse(text).iterate({
+    enter(ref) {
+      if (ref.name !== 'FencedCode' && !(literal && ref.name === 'InlineCode')) return
+      const start = lineAt(ref.from)
+      const end = lineAt(ref.to)
+      if (ref.name === 'InlineCode') {
+        // 结束行上的行尾标记在闭反引号之后，其余行的行尾都在代码里。
+        for (let i = start; i < end; i++) literal!.add(i)
+      } else {
+        const last = ref.node.lastChild
+        const closed = last?.name === 'CodeMark' && last.from !== ref.from
+        out.push({ start, end, char: text[ref.from]!, closed })
+      }
+      return false
+    },
+  })
+  return out
+}
+
+/** 从正文起点扫描；未闭合围栏延伸到容器或文件末行。 */
+export function scanFenceBlocks(lines: readonly string[], from = 0): FenceBlock[] {
+  return scanCodeLines(lines, from)
+}
+
+/** 按文档顺序一次枚举块；围栏直接跳至块尾，不为每个段落重扫全文。 */
+export function* scanBlockRanges(
+  lines: readonly string[],
+  from = 0,
+): Generator<{ start: number; end: number; unclosed?: boolean }> {
+  const fences = scanFenceBlocks(lines, from)
+  let next = 0
+  let paragraph = -1
+  for (let i = from; i < lines.length; i++) {
+    const fence = fences[next]
+    if (fence?.start !== i && lines[i]!.trim() !== '') {
+      if (paragraph < 0) paragraph = i
+      continue
+    }
+    if (paragraph >= 0) {
+      yield { start: paragraph, end: i - 1 }
+      paragraph = -1
+    }
+    if (fence?.start === i) {
+      yield { start: i, end: fence.end, unclosed: !fence.closed }
+      i = fence.end
+      next++
+    }
+  }
+  if (paragraph >= 0) yield { start: paragraph, end: lines.length - 1 }
 }
 
 /** 行所属块（行索引闭区间）：围栏内部（含开闭围栏行与**围栏内的空行**，
@@ -109,52 +223,89 @@ export function scanFenceBlocks(lines: readonly string[]): FenceBlock[] {
 export function blockRangeOfLine(
   lines: readonly string[],
   lineIndex: number,
+  from = 0,
 ): { start: number; end: number } | null {
-  if (lineIndex < 0 || lineIndex >= lines.length) {
-    return null
-  }
-  for (const fence of scanFenceBlocks(lines)) {
-    if (lineIndex >= fence.start && lineIndex <= fence.end) {
-      return { start: fence.start, end: fence.end }
-    }
-  }
-  if (lines[lineIndex]!.trim() === '') {
-    return null
-  }
-  let start = lineIndex
-  let end = lineIndex
-  while (start > 0 && lines[start - 1]!.trim() !== '' && fenceMarkerOf(lines[start - 1]!) === null) {
-    start -= 1
-  }
-  while (end + 1 < lines.length && lines[end + 1]!.trim() !== '' && fenceMarkerOf(lines[end + 1]!) === null) {
-    end += 1
-  }
-  return { start, end }
+  const range = findBlock(lines, lineIndex, from)
+  return range ? { start: range.start, end: range.end } : null
 }
 
-/** 全文已有块 id 集合（id 自动生成的查重域，双形态）：围栏内部不计；闭
- *  围栏行行尾标记是围栏块自身的 id，计入；围栏外独立行 `^id` 计入；开围栏
- *  行的 ^ 属 info string，不计 */
-export function collectBlockIds(lines: readonly string[]): Set<string> {
-  const ids = new Set<string>()
-  let fenceChar: string | null = null
-  for (const line of lines) {
-    const marker = fenceMarkerOf(line)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        fenceChar = null // 闭围栏：其行尾标记是围栏块自身的 id（下落检查）
-      } else {
-        continue // 围栏内部（非闭围栏行）的 ^id 是代码内容，不视为块标记
-      }
-    } else if (marker !== null) {
-      fenceChar = marker
-      continue // 开围栏行的 ^ 属 info string
-    }
-    const id = blockIdOfLine(line) ?? standaloneBlockIdOf(line)
-    if (id !== null) {
-      ids.add(id)
-    }
+/** 补写/复用标记必须排除未闭合围栏，不能剥掉容器前缀后猜闭栏。 */
+export function referableBlockOfLine(
+  lines: readonly string[],
+  lineIndex: number,
+  from = 0,
+): { start: number; end: number } | null {
+  const range = findBlock(lines, lineIndex, from)
+  return range && !range.unclosed ? { start: range.start, end: range.end } : null
+}
+
+function findBlock(
+  lines: readonly string[],
+  lineIndex: number,
+  from: number,
+): { start: number; end: number; unclosed?: boolean } | null {
+  if (lineIndex < from || lineIndex >= lines.length) {
+    return null
   }
+  for (const range of scanBlockRanges(lines, from)) {
+    if (range.start > lineIndex) return null
+    if (range.end >= lineIndex) return range
+  }
+  return null
+}
+
+function insideCode(tree: Tree, pos: number): boolean {
+  for (let node: SyntaxNode | null = tree.resolve(pos, 1); node; node = node.parent) {
+    if (node.name === 'FencedCode' || node.name === 'InlineCode') return true
+  }
+  return false
+}
+
+/** 可见标记扫描：行号和行内起点均为 0-based，右端恒为行尾。
+ *  Live 可传入同一 LF 全文的增量树（含头区），仅对真实候选查询代码祖先。
+ *  未装配树、头区代码跨界或兼容闭栏改变代码边界时，按正文规则惰性扫描一次。 */
+export function* scanBlockIdMarks(
+  lines: readonly string[],
+  from = 0,
+  tree?: Tree,
+): Generator<{ line: number; id: string; start: number; standalone: boolean }> {
+  const literal = new Set<number>()
+  let fences: FenceBlock[] | undefined
+  let next = 0
+  let offset = 0
+  for (let i = 0; tree && i < from; i++) {
+    const line = lines[i]!
+    offset += line.length + 1
+    // YAML 里的伪开栏可能吞掉正文，全文树与仅解析正文时不等价。
+    if (hasRun(line) || line.includes('`')) tree = undefined
+  }
+  for (let i = from; i < lines.length; i++) {
+    const line = lines[i]!
+    const lineStart = offset
+    offset += line.length + 1
+    if (!line.includes('^')) continue
+    // 缩进独立行也匹配行尾正则，须优先按整行处理。
+    const standalone = STANDALONE_BLOCK_ID_RE.exec(line)
+    const match = standalone ?? BLOCK_ID_LINE_RE.exec(line)
+    if (!match) continue
+    if (tree && withoutFenceId(line) !== line) tree = undefined
+    if (tree) {
+      if (insideCode(tree, lineStart + line.lastIndexOf('^'))) continue
+    } else {
+      fences ??= scanCodeLines(lines, from, literal)
+      while (next < fences.length && fences[next]!.end < i) next++
+      const fence = fences[next]
+      if (fence && fence.start <= i && (!fence.closed || i < fence.end)) continue
+      if (literal.has(i)) continue
+    }
+    yield { line: i, id: match[1]!, start: match.index, standalone: standalone !== null }
+  }
+}
+
+/** 全文已有块 id 集合（id 自动生成的查重域，双形态）。 */
+export function collectBlockIds(lines: readonly string[], from = 0): Set<string> {
+  const ids = new Set<string>()
+  for (const mark of scanBlockIdMarks(lines, from)) ids.add(mark.id)
   return ids
 }
 

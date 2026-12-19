@@ -310,6 +310,9 @@ interface RootIndexState {
    *  rel 集合（派生数据不持久化，与 backlinks 同点位重建）——文件集合变化
    *  后只重抽受影响来源，不全库重扫 */
   shortnameDeps: Map<string, Set<string>>
+  /** 清单中可遮蔽省略 .md 链接的普通文件，及两层边表对这些路径的依赖。 */
+  exactFiles: Map<string, string>
+  exactDeps: Set<string>
   /** 清单 Markdown basename 倒排（fold(basename) → rels；代次缓存——
    *  catalogGen 变化时重建，补查端口零 IO 查询的载体） */
   catalogNameIndex: { gen: number; index: Map<string, string[]> } | null
@@ -390,6 +393,8 @@ export function vaultIdentityToFsPath(identity: string, isWindowsHost: boolean):
 
 export class VaultIndexService {
   private readonly roots = new Map<string, RootIndexState>()
+  /** 显式路径候选只依赖来源路径与边文本；换边即失效，不随快照持久化。 */
+  private readonly explicitPaths = new WeakMap<VaultEdge, readonly string[]>()
   /** 按深度降序的根键列表（最具体根优先匹配） */
   private rootOrder: string[] = []
   private readonly listeners = new Set<() => void>()
@@ -799,6 +804,8 @@ export class VaultIndexService {
       catalogTimers: new Map(),
       catalogPendingEvents: new Map(),
       shortnameDeps: new Map(),
+      exactFiles: new Map(),
+      exactDeps: new Set(),
       catalogNameIndex: null,
       pendingShortnameRejudge: null,
     }
@@ -1239,49 +1246,87 @@ export class VaultIndexService {
     return rel.slice(rel.lastIndexOf('/') + 1)
   }
 
-  /** 派生索引重建（反链桶 + 短名依赖反查表——与边表变更同点位调用；
-   *  反查表为派生数据不持久化，重建与 buildBacklinkIndex 同阶成本） */
-  private refreshDerived(state: RootIndexState): void {
+  /** 复用抽取器的解码、越界判定与候选顺序。只缓存本根显式路径；
+   *  外部/跨根绝对目标仍由各自的登记、核验通道维护。 */
+  private explicitMarkdownPaths(state: RootIndexState, edge: VaultEdge): readonly string[] {
+    const paths: string[] = []
+    reresolveVaultEdgeTarget(edge, {
+      docDir: this.dirname(this.absOf(state, edge.source)),
+      rootDir: state.fsPath,
+      isWindowsHost: this.opts.isWindowsHost,
+    }, (candidate) => {
+      const rel = this.relOf(state, candidate)
+      if (rel !== null && this.rootOf(candidate) === state) paths.push(this.foldKey(rel))
+      return null // 收集全部候选（精确文件在前，补 .md 在后）
+    })
+    if (!paths.length || !/\.md$/i.test(paths[paths.length - 1]!)) paths.length = 0
+    this.explicitPaths.set(edge, paths)
+    return paths
+  }
+
+  /** 在原有反链与短名依赖表重建中裁决显式边，只查内存。
+   *  changedRel：单文件变化只复核相关边；null 仅新边；全量换表、批更名时省略。 */
+  private refreshDerived(state: RootIndexState, changedRel?: string | null): void {
+    state.exactDeps.clear()
+    state.shortnameDeps.clear()
     if (!state.model) {
       state.backlinks = null
-      state.shortnameDeps = new Map()
       return
     }
-    state.backlinks = buildBacklinkIndex(state.model.edges)
-    const deps = new Map<string, Set<string>>()
-    // shortnameDepKeyOf 只消费 isWindowsHost（docDir/rootDir 不参与判定）
+    const { files, edges } = state.model
+    const changedKey = changedRel ? this.foldKey(changedRel) : changedRel
     const depCtx = { docDir: state.fsPath, rootDir: state.fsPath, isWindowsHost: this.opts.isWindowsHost }
-    // 短名依赖按「合成最终边集」构建（评审 F2）：覆盖层在场的来源其基线
-    // 边被整体替代——依赖表若只扫基线，dirty 来源的短名边不触发重判；
-    // 合成口径与 queryBacklinks 一致（overlay 条目 = 该来源的最终出链）
-    const overlayEntries = state.overlay.entriesOf()
-    const edgesBySource = new Map<string, typeof state.model.edges>()
-    for (const e of state.model.edges) {
-      const list = edgesBySource.get(e.source)
-      if (list) {
-        list.push(e)
-      } else {
-        edgesBySource.set(e.source, [e])
+    const overlays = state.overlay.entriesOf()
+    let folded: Map<string, string> | undefined
+    const modelPath = (key: string): string | undefined => {
+      if (files.has(key)) return key
+      if (!this.opts.isWindowsHost) return undefined
+      if (!folded) {
+        folded = new Map()
+        for (const rel of files.keys()) folded.set(this.foldKey(rel), rel)
+      }
+      return folded.get(key)
+    }
+    const reconcile = (edge: VaultEdge, overlaySource?: string): VaultEdge => {
+      const name = shortnameDepKeyOf(edge, depCtx)
+      if (name !== null) {
+        // 查询时覆盖层优先；依赖取并集，避免退役覆盖层后露出过期的盘面短名。
+        const key = this.foldKey(name)
+        let deps = state.shortnameDeps.get(key)
+        if (!deps) state.shortnameDeps.set(key, (deps = new Set()))
+        deps.add(edge.source)
+        return edge
+      }
+      const cached = this.explicitPaths.get(edge)
+      const paths = cached ?? this.explicitMarkdownPaths(state, edge)
+      if (!paths.length) return edge
+      if (paths.length > 1) state.exactDeps.add(paths[0]!)
+      if (cached && (changedKey === null || (changedKey !== undefined && !paths.includes(changedKey)))) return edge
+      let resolvedTarget: string | null = null
+      for (const key of paths) {
+        const rel = state.exactFiles.get(key) ?? modelPath(key)
+          ?? (overlaySource && this.foldKey(overlaySource) === key ? overlaySource : undefined)
+        if (rel !== undefined) {
+          resolvedTarget = this.identityOf(state, rel)
+          break
+        }
+      }
+      if (edge.resolvedTarget === resolvedTarget) return edge
+      const next = { ...edge, resolvedTarget }
+      this.explicitPaths.set(next, paths)
+      return next
+    }
+    // 关闭未保存文档时会重新显露盘面边；两层独立更新，覆盖内容不进快照。
+    for (let i = 0; i < edges.length; i++) {
+      edges[i] = reconcile(edges[i]!)
+    }
+    for (const [source, entry] of overlays) {
+      const next = entry.edges.map((edge) => reconcile(edge, source))
+      if (next.some((edge, i) => edge !== entry.edges[i])) {
+        state.overlay.reapply(source, entry.contentVersion, next)
       }
     }
-    for (const [rel, entry] of overlayEntries) {
-      edgesBySource.set(rel, entry.edges)
-    }
-    for (const edges of edgesBySource.values()) {
-      for (const e of edges) {
-        const key = shortnameDepKeyOf(e, depCtx)
-        if (key === null) {
-          continue
-        }
-        const folded = this.foldKey(key)
-        let set = deps.get(folded)
-        if (!set) {
-          deps.set(folded, (set = new Set()))
-        }
-        set.add(e.source)
-      }
-    }
-    state.shortnameDeps = deps
+    state.backlinks = buildBacklinkIndex(edges)
   }
 
   /** 清单 Markdown basename 倒排（代次缓存：catalogGen 变化时重建——
@@ -1328,13 +1373,13 @@ export class VaultIndexService {
 
   /** #556 T3 跳转/悬停侧短名补查查询（R6 容量红线：catalog 倒排零 IO、
    *  禁止点击时全库 fs 扫描；R1 与索引抽取共用 shortnameLookupFor 数据面）：
-   *  按来源 fsPath 定位所属根分区后查询。根未登记、索引无数据或清单不可
-   *  用时返回 null——消费方不注入补查（不猜目标、行为与无补查语义一致）。
+   *  按来源 fsPath 定位所属根分区。根未登记或清单尚未发布时返回 null；
+   *  清单发布后即可查询，不等待正文扫描与反链表就绪。
    *  多候选与清单不完整如实透传，分态映射（ambiguous/pending）由消费方经
    *  shared/vaultLink 的 shortnameLookupResolution 单一事实源完成。 */
   shortnameLookup(sourceFsPath: string, basename: string): VaultLinkShortnameLookupResult | null {
     const state = this.rootOf(sourceFsPath)
-    if (!state || !state.hasData || !state.model) {
+    if (!state?.catalog) {
       return null
     }
     return this.shortnameLookupFor(state)(basename)
@@ -1697,7 +1742,10 @@ export class VaultIndexService {
    *  排除复检（applyUnsaved 同口径）：排除变更后 pending 与在途定时器可
    *  残留，两条通道不得复活已排除来源的覆盖层条目（#198 排除语义）。
    *  返回是否采信。 */
-  private recomputeUnsaved(state: RootIndexState, key: string, worldReapply: boolean): boolean {
+  private recomputeUnsaved(
+    state: RootIndexState, key: string, worldReapply: boolean,
+    batchResolvers?: ReturnType<VaultIndexService['makeModelResolvers']>,
+  ): boolean {
     const pending = state.unsaved.get(key)
     if (!pending || !state.hasData) {
       return false
@@ -1707,7 +1755,7 @@ export class VaultIndexService {
       return false
     }
     const text = normalizeLf(pending.text)
-    const { resolve, resolveAbsolute } = this.makeModelResolvers(state)
+    const { resolve, resolveAbsolute } = batchResolvers ?? this.makeModelResolvers(state)
     const edges = extractVaultEdges(rel, text, {
       docDir: this.dirname(key),
       rootDir: state.fsPath,
@@ -1735,7 +1783,7 @@ export class VaultIndexService {
       // 无该边）的依赖登记只存在于覆盖层，不重建则完整性恢复/文件集合变化
       // 的全域重判找不到该来源，pending 边永久滞留（重判的 basename 反查
       // 依赖表是唯一入口）
-      this.refreshDerived(state)
+      if (!batchResolvers) this.refreshDerived(state, null)
       // 评审 F6：覆盖层重算的 retarget 同款补发（与 rescanFile 基线通道一致）
       this.publishVanishedTargets(state, prevOverlayEdges, edges)
     }
@@ -2064,7 +2112,7 @@ export class VaultIndexService {
     })
     const prevEdges = state.model.edges.filter((e) => e.source === rel)
     state.model.edges = state.model.edges.filter((e) => e.source !== rel).concat(edges)
-    this.refreshDerived(state)
+    this.refreshDerived(state, prevEntry ? null : rel)
     // 评审 F6：重抽使该来源部分边的解析身份消失（短名 retarget、相对候选
     // 抢占）——订阅旧身份的挂载悬停/嵌入须收到失效才能重发解析；新身份
     // 的 changed 已由目标登记/重扫发布，旧身份无文件变化、只有解析语义
@@ -2072,7 +2120,7 @@ export class VaultIndexService {
     this.publishVanishedTargets(state, prevEdges, edges)
     // #377 T02：md 增量重扫同步维护清单条目（磁盘 stat——未保存编辑不参
     // 与；changed 广播由下方既有发布承担，不双发）
-    this.applyCatalogUpsert(state, rel, 'markdown', stat.mtimeMs, stat.size, false)
+    this.applyCatalogUpsert(state, rel, 'markdown', stat.mtimeMs, stat.size, 'silent')
     if (!prevEntry || prevEntry.mtimeMs !== stat.mtimeMs || prevEntry.size !== stat.size) {
       this.publishTargetChange(state, rel, 'changed', { mtimeMs: stat.mtimeMs, size: stat.size })
     }
@@ -2082,6 +2130,32 @@ export class VaultIndexService {
       await this.rejudgeShortnameByBasenames(state, [this.basenameOfRel(rel)])
     }
     this.notify()
+  }
+
+  /** 清单中精确文件的增删也能改变省略扩展名的目标；无依赖者不触碰边表。 */
+  private changeExactFile(state: RootIndexState, rel: string, present: boolean, batch: boolean): void {
+    const ext = this.ops.extname(rel).toLowerCase()
+    if (ext !== '' && ext !== '.excalidraw') return
+    const key = this.foldKey(rel)
+    if (present) {
+      state.exactFiles.set(key, rel)
+    } else {
+      state.exactFiles.delete(key)
+      if (state.model?.files.get(rel)?.kind === 'asset') state.model.files.delete(rel)
+    }
+    if (!batch && state.exactDeps.has(key)) {
+      this.refreshDerived(state, rel)
+      this.scheduleCommit(state)
+    }
+  }
+
+  private rebuildExactFiles(state: RootIndexState): void {
+    state.exactFiles.clear()
+    for (const rel of state.catalog?.keys() ?? []) {
+      const ext = this.ops.extname(rel).toLowerCase()
+      if (ext === '' || ext === '.excalidraw') state.exactFiles.set(this.foldKey(rel), rel)
+    }
+    if (state.exactDeps.size > 0) this.refreshDerived(state)
   }
 
   /** 路径消失或已变成目录，都能确认旧文件已删除。 */
@@ -2101,7 +2175,7 @@ export class VaultIndexService {
     if (hadModel) {
       state.model!.files.delete(rel)
       state.model!.edges = state.model!.edges.filter((e) => e.source !== rel)
-      this.refreshDerived(state)
+      this.refreshDerived(state, rel)
     }
     // #377 T02：清单条目随基线退场（调用方语义为删除正证据路径）
     const hadCatalog = this.removeCatalogEntry(state, rel)
@@ -2137,6 +2211,7 @@ export class VaultIndexService {
         return false
       }
       state.catalog = new Map(parsed.entries.map((e) => [e.relPath, e]))
+      this.rebuildExactFiles(state)
       state.catalogComplete = parsed.complete
       state.catalogGen++
       return true
@@ -2204,6 +2279,7 @@ export class VaultIndexService {
         return
       }
       state.catalog = entries
+      this.rebuildExactFiles(state)
       state.catalogComplete = listed.failedDirs.length === 0
       state.catalogGen++
       // 发布时复位 catalogScanning：整体覆盖已发生
@@ -2458,7 +2534,7 @@ export class VaultIndexService {
    * 清单条目登记（增量路径共用体）：无变化不动（不空转代次）；新条目只建
    * 目标代次不广播（避免启动风暴——与 fullScan 同口径）；已有条目元数据
    * 变化发布 changed（#201 变化通道随清单扩展到非 md 目标自动接通）。
-   * publishChange=false 供已自行广播的调用方（rescanFile 的 md 路径）复用
+   * silent 供已自行广播的调用方（rescanFile 的 md 路径）复用；batch 延后派生表重建。
    * 登记逻辑而不双发。返回是否实际变更——调用方聚合后统一 notify（#200
    * 「批末一次广播」契约：批量 rename 不按文件数广播）。清单未建（null）
    * 时空操作——全量枚举稍后覆盖。
@@ -2469,7 +2545,7 @@ export class VaultIndexService {
     category: VaultFileCategory,
     mtimeMs: number,
     size: number,
-    publishChange = true,
+    mode: 'normal' | 'silent' | 'batch' = 'normal',
   ): boolean {
     const catalog = state.catalog
     if (!catalog) {
@@ -2488,11 +2564,12 @@ export class VaultIndexService {
       return false
     }
     catalog.set(rel, { relPath: rel, category, mtimeMs, size })
+    if (!prev) this.changeExactFile(state, rel, true, mode === 'batch')
     state.catalogGen++
     if (prev === undefined) {
       this.ensureGeneration(this.absOf(state, rel))
     } else if (
-      publishChange &&
+      mode !== 'silent' &&
       (prev.mtimeMs !== mtimeMs || prev.size !== size)
     ) {
       this.publishTargetChange(state, rel, 'changed', mtimeMs > 0 ? { mtimeMs, size } : null)
@@ -2506,7 +2583,7 @@ export class VaultIndexService {
    *  各自已有发布点，避免双发）。返回是否实际移除（调用方聚合 notify）。
    *  F15：清单枚举进行中不直写（同 applyCatalogUpsert）——扫描收尾的
    *  整体覆盖会吞掉本移除；转 pending 由重放按 missing 正证据重新判定。 */
-  private removeCatalogEntry(state: RootIndexState, rel: string): boolean {
+  private removeCatalogEntry(state: RootIndexState, rel: string, batch = false): boolean {
     const catalog = state.catalog
     if (!catalog || !catalog.has(rel)) {
       return false
@@ -2516,6 +2593,7 @@ export class VaultIndexService {
       return false
     }
     catalog.delete(rel)
+    this.changeExactFile(state, rel, false, batch)
     state.catalogGen++
     this.scheduleCatalogCommit(state)
     return true
@@ -3104,7 +3182,7 @@ export class VaultIndexService {
             touchedRoots.add(state)
           }
           // #377 T02：清单条目随旧路径退场（missing 正证据；发布 deleted）
-          if (this.removeCatalogEntry(state, rel)) {
+          if (this.removeCatalogEntry(state, rel, true)) {
             touchedRoots.add(state)
           }
           this.publishTargetChange(state, rel, 'deleted', null)
@@ -3122,6 +3200,7 @@ export class VaultIndexService {
     }
 
     // ---- 新侧：.md 两遍登记 / asset 无条件登记 ----
+    const registeredByRoot = new Map<RootIndexState, Set<string>>()
     for (const [state, fsPaths] of newByRoot) {
       if (!state.model || this.disposed) {
         continue
@@ -3162,7 +3241,7 @@ export class VaultIndexService {
           // #377 T02：md 新位置入清单（磁盘 stat；排除域不入清单；changed
           // 由批末统一发布，此处静默登记不双发）
           if (!this.excludeMatcher.test(rel)) {
-            this.applyCatalogUpsert(state, rel, 'markdown', stat.mtimeMs, stat.size, false)
+            this.applyCatalogUpsert(state, rel, 'markdown', stat.mtimeMs, stat.size, 'silent')
           }
           registered.add(rel)
         } else {
@@ -3200,9 +3279,9 @@ export class VaultIndexService {
         if (!this.excludeMatcher.test(rel) && stat.type !== 'dir') {
           const category = classifyVaultFileCategory(rel)
           if (isCommonVaultFileCategory(category)) {
-            this.applyCatalogUpsert(state, rel, category, stat.mtimeMs, stat.size)
+            this.applyCatalogUpsert(state, rel, category, stat.mtimeMs, stat.size, 'batch')
           } else {
-            this.applyCatalogUpsert(state, rel, category, 0, 0)
+            this.applyCatalogUpsert(state, rel, category, 0, 0, 'batch')
           }
         }
         registered.add(rel)
@@ -3248,40 +3327,7 @@ export class VaultIndexService {
           )
         }
       }
-      // 遍 3（#269 目标归位重抽依赖者）：引用者的 will edit 落盘早于 rename
-      // 应用，其 watcher 重扫若先于本批登记（泵与 did 通道在事件循环上竞态），
-      // 断链边入基线后无事件重抽——新目标桶恒空，连续 rename 静默漏改写。
-      // 按批内新登记位置找出「断链重解析恰好接通」的来源重扫（其盘面已是
-      // 改写后文本，重抽即接通、桶随归位重建）。本批被移动文件不重扫——
-      // 遍 2 已按完整新清单抽边，重扫是纯冗余。
-      if (registered.size > 0) {
-        const registeredFold = new Set([...registered].map((r) => this.foldKey(this.identityOf(state, r))))
-        const resolver = this.makeModelResolvers(state)
-        const dependents = new Set<string>()
-        for (const e of state.model.edges) {
-          if (e.resolvedTarget !== null || registered.has(e.source)) {
-            continue
-          }
-          const hit = reresolveVaultEdgeTarget(e, {
-            docDir: this.dirname(this.absOf(state, e.source)),
-            rootDir: state.fsPath,
-            isWindowsHost: this.opts.isWindowsHost,
-          }, resolver.resolve, {
-            lookupShortname: this.shortnameLookupFor(state),
-            resolveAbsolute: resolver.resolveAbsolute,
-          })
-          if (hit !== null && registeredFold.has(this.foldKey(hit))) {
-            dependents.add(e.source)
-          }
-        }
-        let rescanned = 0
-        for (const rel of dependents) {
-          await this.rescanFile(state, this.absOf(state, rel))
-          if ((++rescanned) % this.rescanBatchFiles === 0) {
-            await this.scan.yieldToEventLoop()
-          }
-        }
-      }
+      registeredByRoot.set(state, registered)
       if (touched) {
         touchedRoots.add(state)
         for (const load of mdLoads) {
@@ -3300,7 +3346,7 @@ export class VaultIndexService {
     for (const move of moves) {
       for (const p of [move.oldFsPath, move.newFsPath]) {
         if (/\.md$/i.test(p)) {
-          affectedBasenames.add(this.basenameOfRel(normalizeSeparators(this.ops.resolve(p))))
+          affectedBasenames.add(this.foldKey(this.basenameOfRel(normalizeSeparators(this.ops.resolve(p)))))
         }
       }
     }
@@ -3308,16 +3354,37 @@ export class VaultIndexService {
       if (!state.model) {
         continue
       }
+      // 遍 3：will 改写已先落盘的来源可直接按边文本重判（#269）。短名还要
+      // 处理成员变化引发的歧义和抢占；显式 Markdown 路径统一交给 refreshDerived。
+      // 每根共享一次解析器和一次派生表重建，避免按引用者读盘、反复遍历全库。
+      const batchResolvers = this.makeModelResolvers(state)
+      const registered = registeredByRoot.get(state) ?? new Set<string>()
+      const introduced = new Set([...registered].map((rel) => this.foldKey(this.identityOf(state, rel))))
+      const lookupShortname = this.shortnameLookupFor(state)
+      const ctx = { docDir: state.fsPath, rootDir: state.fsPath, isWindowsHost: this.opts.isWindowsHost }
+      const vanished: VaultEdge[] = []
+      for (const [i, edge] of state.model.edges.entries()) {
+        if (registered.has(edge.source) || this.explicitPaths.get(edge)?.length) continue
+        const name = shortnameDepKeyOf(edge, ctx)
+        const affected = name !== null && affectedBasenames.has(this.foldKey(name))
+        if (!affected && (edge.resolvedTarget !== null || !introduced.size)) continue
+        const hit = reresolveVaultEdgeTarget(edge, {
+          ...ctx, docDir: this.dirname(this.absOf(state, edge.source)),
+        }, batchResolvers.resolve, { lookupShortname, resolveAbsolute: batchResolvers.resolveAbsolute })
+        if (hit === edge.resolvedTarget || (!affected && (hit === null || !introduced.has(this.foldKey(hit))))) continue
+        if (edge.resolvedTarget !== null) vanished.push(edge)
+        state.model.edges[i] = { ...edge, resolvedTarget: hit }
+      }
       // #269 慢时序兜底：覆盖层冲刷早于本批新路径登记（大批量/慢盘下 did
       // 登记 > 500ms 防抖）时，断链边按当时世界落层且无后续冲刷时机——
       // 批末按完整新清单重算现存未保存条目（同版本世界重算，reapply）
       for (const key of state.unsaved.keys()) {
-        this.recomputeUnsaved(state, key, true)
+        this.recomputeUnsaved(state, key, true, batchResolvers)
       }
       this.refreshDerived(state)
+      this.publishVanishedTargets(state, vanished, [])
       this.notify()
       this.scheduleCommit(state)
-      await this.rejudgeShortnameByBasenames(state, affectedBasenames)
     }
   }
 
@@ -3745,21 +3812,17 @@ export class VaultIndexService {
     return { status: 'ready', items, updating: state.scanning }
   }
 
-  /** 根定位：最具体（最长前缀）根；归一比较（Windows 折叠——根键随宿主
-   *  URI 形态，查询路径可能携带链接文本形态的大写盘符，#562 起精确快路径
-   *  miss 后折叠慢路径兜底；POSIX fold 恒等，精确语义保持） */
+  /** 最具体根优先。Windows 逐根先精确再折叠，不能让精确匹配的父根
+   *  抢走仅大小写漂移的子根路径；POSIX 只做精确比较。 */
   private rootOf(fsPath: string): RootIndexState | undefined {
     const key = this.normKey(fsPath)
+    let folded: string | undefined
     for (const rootKey of this.rootOrder) {
       if (key === rootKey || key.startsWith(`${rootKey}/`)) {
         return this.roots.get(rootKey)
       }
-    }
-    if (!this.opts.isWindowsHost) {
-      return undefined
-    }
-    const folded = this.foldKey(key)
-    for (const rootKey of this.rootOrder) {
+      if (!this.opts.isWindowsHost) continue
+      folded ??= this.foldKey(key)
       const foldRoot = this.foldKey(rootKey)
       if (folded === foldRoot || folded.startsWith(`${foldRoot}/`)) {
         return this.roots.get(rootKey)

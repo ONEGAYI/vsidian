@@ -2,7 +2,8 @@
 // 多根边界 / 生命周期。端口全注入（fake 内存文件系统），不依赖 vscode。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { VaultIndexService, normalizeSeparators, vaultIdentityToFsPath, type VaultIndexScanPort, type VaultIndexStoragePort, type VaultTargetChangeEvent } from '../../src/host/vaultIndexService'
-import { rootKeyOf } from '../../src/shared/vaultIndexSnapshot'
+import { loadSnapshot, rootKeyOf } from '../../src/shared/vaultIndexSnapshot'
+import { shortnameLookupResolution } from '../../src/shared/vaultLink'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -3299,6 +3300,189 @@ describe('VaultIndexService：新目录 watcher 补扫（#684 条目 39）', () 
   })
 })
 
+describe('VaultIndexService：显式相对链接的增量重判', () => {
+  const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
+  const source = 'C:/vault/notes/p2-ref-b.md'
+  const target = 'C:/vault/p2-批目标.md'
+  const text = '[[../p2-批目标]] 和 [链接](../P2-批目标.md#标题) 和 ![[../p2-批目标]]'
+
+  it('批量更名混合精确文件与 Markdown，未保存引用者也只在批末重建一次派生表', async () => {
+    const docs: Record<string, string> = {}
+    const moves = Array.from({ length: 20 }, (_, i) => {
+      const suffix = i % 2 ? '.md' : ''
+      const oldFsPath = 'C:/vault/old' + i + suffix
+      const newFsPath = 'C:/vault/new' + i + suffix
+      docs[oldFsPath] = 'T'
+      // 一部分短名在盘面被 dirty 覆盖隐藏，关文档后仍须可用。
+      docs['C:/vault/notes/ref' + i + '.md'] = i % 4 === 1
+        ? '[[old' + i + ']] [[new' + i + ']]'
+        : '[[../old' + i + ']] [[../new' + i + ']]'
+      return { oldFsPath, newFsPath }
+    })
+    const { service, fs, scan } = makeService(makeFs(docs))
+    await service.initialize([root])
+    for (let i = 0; i < moves.length; i++) {
+      const { oldFsPath, newFsPath } = moves[i]!
+      if (i < 10) service.applyUnsaved('C:/vault/notes/ref' + i + '.md', 2, '未保存 [[../new' + i + ']]')
+      fs.files.delete(oldFsPath)
+      fs.stats.delete(oldFsPath)
+      fs.files.set(newFsPath, 'T')
+      fs.stats.set(newFsPath, { mtimeMs: 3000, size: 1 })
+    }
+    await vi.advanceTimersByTimeAsync(700)
+    const refresh = vi.spyOn(service as unknown as { refreshDerived(): void }, 'refreshDerived')
+    const read = vi.spyOn(scan, 'readFileText')
+    await service.refreshRenamedBatch(moves)
+    for (const [i, { newFsPath }] of moves.entries()) {
+      const ref = 'C:/vault/notes/ref' + i + '.md'
+      expect(service.resolvedOutlinkTargetsOf(ref)).toEqual([newFsPath])
+      service.documentClosed(ref)
+      expect(service.resolvedOutlinkTargetsOf(ref)).toEqual([newFsPath])
+    }
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledTimes(10) // 仅本批移动的 Markdown 正文
+  })
+
+  it('覆盖层显式相对自引用不依赖基线已登记', async () => {
+    const { service } = makeService(makeFs())
+    await service.initialize([root])
+    service.applyUnsaved(source, 1, '[[./p2-ref-b]]')
+    await vi.advanceTimersByTimeAsync(700)
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([source])
+  })
+
+  it.each(['来源先到', '来源后到', '无扩展文件后到', '初始扫描'])('%s：精确文件优先于补 .md，更名不可误改', async (order) => {
+    const bare = 'C:/vault/foo'
+    const md = bare + '.md'
+    const documents = {
+      [source]: '[[../foo]] [url](../foo) ![[../foo]] [[../foo.md]]',
+      [bare]: 'bare',
+      [md]: '# Markdown',
+    }
+    const { service, fs, scan } = makeService(makeFs(order === '初始扫描' ? documents : {}))
+    await service.initialize([root])
+    const paths = order === '来源先到' ? [source, bare, md] : order === '来源后到' ? [bare, md, source]
+      : order === '无扩展文件后到' ? [source, md, bare] : []
+    for (const path of paths) {
+      fs.files.set(path, documents[path]!)
+      fs.stats.set(path, { mtimeMs: 2000, size: documents[path]!.length })
+      scan.emit(path, 'create')
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([bare, bare, bare, md])
+    expect(service.renameCandidatesOf(md).incoming.flatMap((group) => group.edges.map((e) => e.target))).toEqual(['../foo.md'])
+    fs.files.delete(bare)
+    fs.stats.delete(bare)
+    scan.emit(bare, 'delete')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([md, md, md, md])
+  })
+
+  it('核验新增及删除同根绝对目标，绝对边同步接通和撤销', async () => {
+    const { service, fs } = makeService(makeFs({ [source]: '[[C:/vault/Test.md]] [a](C:/vault/Test.md)' }))
+    const path = 'C:/vault/Test.md'
+    await service.initialize([root])
+    fs.files.set(path, '# T')
+    fs.stats.set(path, { mtimeMs: 2000, size: 3 })
+    await service.verifyNow()
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([path, path])
+    fs.files.delete(path)
+    fs.stats.delete(path)
+    await service.verifyNow()
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+  })
+
+  it('批量更名撤销被覆盖的盘面相对边，关闭未保存文档后不再指向旧位置', async () => {
+    const { service, fs, scan } = makeService(makeFs({ [source]: text, [target]: '# T' }))
+    await service.initialize([root])
+    service.applyUnsaved(source, 2, '已去掉引用')
+    await vi.advanceTimersByTimeAsync(700)
+    const moved = 'C:/vault/new.md'
+    fs.files.delete(target)
+    fs.stats.delete(target)
+    fs.files.set(moved, '# T')
+    fs.stats.set(moved, { mtimeMs: 3000, size: 3 })
+    scan.emit(target, 'delete')
+    scan.emit(moved, 'create')
+    await service.refreshRenamedBatch([{ oldFsPath: target, newFsPath: moved }])
+    await vi.advanceTimersByTimeAsync(1000)
+    service.documentClosed(source)
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+    expect(service.renameCandidatesOf(target).incoming).toEqual([])
+  })
+
+  it('清单变化重判被覆盖的盘面短名，关闭覆盖层后可直接使用基线', async () => {
+    const { service, fs } = makeService(makeFs({ [source]: '[[p2-批目标]] [[p2-批目标.md]]' }))
+    await service.initialize([root])
+    service.applyUnsaved(source, 2, '已去掉引用')
+    await vi.advanceTimersByTimeAsync(700)
+    fs.files.set(target, '# T')
+    fs.stats.set(target, { mtimeMs: 3000, size: 3 })
+    await service.verifyNow()
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+    service.documentClosed(source)
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([target, target])
+    service.applyUnsaved(source, 3, '已去掉引用')
+    await vi.advanceTimersByTimeAsync(700)
+    fs.files.delete(target)
+    fs.stats.delete(target)
+    await service.verifyNow()
+    service.documentClosed(source)
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+  })
+
+  it.each(['目标先到', '目标后到'])('%s：rename 候选与出链一致，其他目录同名文件不参与', async (order) => {
+    const other = 'C:/vault/other/p2-批目标.md'
+    const { service, fs, scan } = makeService(makeFs({ 'C:/vault/other/ref.md': '[[./p2-批目标]]' }))
+    await service.initialize([root])
+    const read = vi.spyOn(scan, 'readFileText')
+    const listed = vi.spyOn(scan, 'listMarkdownFiles')
+    for (const path of order === '目标先到' ? [target, source] : [source, target]) {
+      const content = path === source ? text : '# T'
+      fs.files.set(path, content)
+      fs.stats.set(path, { mtimeMs: 2000, size: content.length })
+      scan.emit(path, 'create')
+    }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(service.renameCandidatesOf(target).incoming.map((g) => normalizeSeparators(g.fsPath))).toEqual([source])
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([target, target, target])
+    expect(service.renameCandidatesOf(other).incoming).toEqual([])
+    expect(read.mock.calls.map(([p]) => normalizeSeparators(p)).sort()).toEqual([source, target].sort())
+    expect(listed).not.toHaveBeenCalled()
+  })
+
+  it('目标删除时清除解析身份，重新创建后接通；未保存覆盖与被遮住的基线各自更新', async () => {
+    const dirtyOnly = 'C:/vault/notes/dirty.md'
+    const { service, fs, scan, storage } = makeService(makeFs({ [source]: text, [target]: '# T', [dirtyOnly]: '# S' }))
+    await service.initialize([root])
+    service.applyUnsaved(source, 2, '未保存，已去掉链接')
+    service.applyUnsaved(dirtyOnly, 2, '未保存 [[../p2-批目标]]')
+    await vi.advanceTimersByTimeAsync(700)
+    expect(service.overlayEdgesOf(dirtyOnly, 2)).toEqual([target])
+    fs.files.delete(target)
+    fs.stats.delete(target)
+    scan.emit(target, 'delete')
+    await vi.advanceTimersByTimeAsync(2500) // watcher 与快照提交均已冲刷
+    expect(service.overlayEdgesOf(dirtyOnly, 2)).toEqual([null])
+    expect(service.renameCandidatesOf(target).incoming).toEqual([])
+    const deleted = await loadSnapshot(storage, STORE_BASE)
+    expect(deleted?.model.edges.map((e) => e.resolvedTarget)).toEqual([null, null, null])
+    fs.files.set(target, '# T')
+    fs.stats.set(target, { mtimeMs: 3000, size: 3 })
+    scan.emit(target, 'create')
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(service.overlayEdgesOf(dirtyOnly, 2)).toEqual([target])
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+    expect(service.renameCandidatesOf(target).incoming.map((g) => normalizeSeparators(g.fsPath))).toEqual([dirtyOnly])
+    const restored = await loadSnapshot(storage, STORE_BASE)
+    expect(restored?.model.edges.map((e) => e.resolvedTarget)).toEqual([target, target, target])
+    service.documentClosed(source)
+    service.documentClosed(dirtyOnly)
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([target, target, target])
+    expect(service.resolvedOutlinkTargetsOf(dirtyOnly)).toEqual([])
+  })
+})
+
 describe('VaultIndexService：#556 T2 短名补查与目标身份（索引接线）', () => {
   it('连续变更工作区根时，旧清单写回结束不能让新扫描丢掉短名目标的创建事件', async () => {
     const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
@@ -4090,6 +4274,66 @@ describe('VaultIndexService：#556 T2 快照 v2 恢复迁移（轻量重建绝�
 })
 
 describe('VaultIndexService：#556 T3 跳转侧补查查询与跨根反链合并', () => {
+  it.each([true, false])('嵌套根大小写漂移：冷启动和就绪后均按最具体根查短名（Windows=%s）', async (isWindowsHost) => {
+    const parent = isWindowsHost ? 'C:/vault' : '/vault'
+    const child = parent + '/team'
+    const inParent = { candidates: [parent + '/Test.md'], complete: true }
+    const inChild = { candidates: [child + '/Test.md'], complete: true }
+    const { service, scan } = makeService(makeFs({
+      [parent + '/Test.md']: '# Parent',
+      [child + '/Test.md']: '# Child',
+    }), { isWindowsHost })
+    const gate = makeGate4Test()
+    const read = scan.readFileText.bind(scan)
+    scan.readFileText = async (path) => {
+      await gate.promise
+      return read(path)
+    }
+    const init = service.initialize([parent, child].map((fsPath) => ({
+      fsPath, uri: isWindowsHost ? 'file:///' + fsPath : 'file://' + fsPath,
+    })))
+    const lookup = (dir: string) => service.shortnameLookup(parent + '/' + dir + '/B.md', 'Test.md')
+    await vi.advanceTimersByTimeAsync(0)
+    const parentState = service.maintenanceInfo().roots[0]
+    const cold = [lookup('team'), lookup('TEAM'), lookup('TEAM-other')]
+    gate.resolve()
+    await init
+    const ready = [lookup('team'), lookup('TEAM'), lookup('TEAM-other')]
+    service.dispose()
+    expect(parentState).toMatchObject({ hasData: false, catalogComplete: true })
+    expect(cold).toEqual([null, isWindowsHost ? null : inParent, inParent])
+    expect(ready).toEqual([inChild, isWindowsHost ? inChild : inParent, inParent])
+  })
+
+  it.each([true, false])('冷启动正文读取挂起时短名按已发布清单裁决（完整=%s），更名仍未就绪', async (complete) => {
+    const source = 'C:/vault/项目/来源.md'
+    const target = 'C:/vault/目标笔记.md'
+    const { service, scan } = makeService(makeFs({ [source]: '[[目标笔记]]', [target]: '# 目标', 'C:/vault/私密/x.md': '' }))
+    if (!complete) scan.inaccessibleDirs.add('C:/vault/私密')
+    const gate = makeGate4Test()
+    const read = scan.readFileText.bind(scan)
+    scan.readFileText = async (path) => {
+      await gate.promise
+      return read(path)
+    }
+    const init = service.initialize([{ fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }])
+    try {
+      expect(service.shortnameLookup(source, '目标笔记.md')).toBeNull() // 已登记根，尚未发布清单
+      await vi.advanceTimersByTimeAsync(0)
+      expect(service.maintenanceInfo().roots[0]).toMatchObject({
+        hasData: false, scanning: true, catalogScanning: false, catalogComplete: complete,
+      })
+      expect(service.renameCandidatesOf(target).status).toBe('not-ready')
+      const found = service.shortnameLookup(source, '目标笔记.md')
+      expect(found).toEqual({ candidates: [target], complete })
+      expect(shortnameLookupResolution(found!)).toEqual(complete ? { kind: 'target', fsPath: target } : { kind: 'pending' })
+    } finally {
+      gate.resolve()
+      await init
+      service.dispose()
+    }
+  })
+
   it('shortnameLookup：按来源根分区查 catalog 倒排；索引未建/来源无根返回 null（不作 fs 补查）', async () => {
     const fs = makeFs({
       'C:/vault/项目/来源.md': '# 源\n',

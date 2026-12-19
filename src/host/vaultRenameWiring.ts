@@ -36,8 +36,8 @@
 //   工具改名同语义）
 //
 // 文本获取：已打开文档优先（TextDocument.getText 含未保存内容——区间
-// 验证与替换对齐当前文本，漂移即文档级跳过）；未打开文档 openTextDocument
-// 只装载不显示。LF 偏移计划经 lfOffsetToLineCol 转宿主 Position。
+// 验证与替换对齐当前文本，漂移即文档级跳过）；未打开文档直接读盘。
+// LF 偏移计划经 lfOffsetToLineCol 转宿主 Position。
 import * as path from 'node:path'
 import * as vscode from 'vscode'
 import { t } from '../shared/i18n'
@@ -48,8 +48,10 @@ import {
   planVaultRenameRewrites,
   renameNoticeKeyOf,
   type RenameDocInput,
+  type RenameDocPlan,
   type RenameExpandPort,
   type RenameMoveEntry,
+  type RenamePlanContext,
   type RenameShortnameLookupPort,
 } from '../shared/vaultRename'
 import { normalizeSeparators, type VaultIndexService } from './vaultIndexService'
@@ -65,8 +67,7 @@ export interface RenameRefLogEntry {
    *  在 did 后独立应用） */
   plannedEdits: number
   plannedFiles: number
-  /** 跳过项（edge-stale，含 fsPath；#556 T4 起 cross-root 越界改为绝对
-   *  路径改写、不再是跳过原因） */
+  /** 跳过项：内容漂移（edge-stale）或宿主写入失败（apply-failed） */
   skipped: Array<{ fsPath: string; reason: string }>
   /** 索引未就绪而被整体放弃的移动数（目录按目录计、文件按条计） */
   indexNotReady: number
@@ -101,15 +102,18 @@ interface PendingMovedOutgoing {
   edgeRootFsPath: string
 }
 
+/** 文件移动后 watcher/核验可能先于 did 移除旧反链。暂存 will 查到的边和
+ *  已打开文档的版本，不在挂起批次中额外缓存整篇正文。 */
+type PendingRef = Omit<RenameDocInput, 'text'> & Pick<RenameSnapshot, 'document' | 'version'>
+
 /** will 阶段的整批暂存（did 阶段按批次键取回，合并出链与 dirty 引用者
  *  部分后统一落日志与通知）。 */
 interface PendingRenameBatch {
   log: RenameRefLogEntry
   /** 展开后的逐文件映射（did 索引刷新输入） */
   expandedMoves: RenameMoveEntry[]
-  /** dirty 引用者（fsPath 归一键）：will edit 实测会回滚其未保存内容
-   *  （1.86 边界，见模块头），改写延迟到 did 通道独立 applyEdit */
-  dirtyRefs: string[]
+  /** dirty 或跨根批的引用者，延迟到 did 通道独立 applyEdit */
+  dirtyRefs: PendingRef[]
   /** 被移动文档出链（did 阶段按新路径文本统一规划） */
   outgoing: PendingMovedOutgoing[]
   /** will 阶段经 docsByKey 读文本的引用者（面板打开与 URI 大小写漂移窄径
@@ -148,6 +152,20 @@ function normalizeLf(text: string): string {
   return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
 }
 
+interface RenameSnapshot {
+  host: string
+  text: string
+  document?: vscode.TextDocument
+  version?: number
+}
+
+type CapturedDoc = RenameDocInput & RenameSnapshot
+
+function openDocumentOf(fsPath: string): vscode.TextDocument | undefined {
+  const key = normKeyOf(fsPath)
+  return vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && normKeyOf(d.uri.fsPath) === key)
+}
+
 /** 文档当前文本：已打开（含未保存 buffer）优先直取；否则**直接读盘**
  *  （fs.readFile 字节级，不装载文档模型）。不得改回 openTextDocument
  *  装载：VSCode bulk edit（will additional edits / did applyEdit）对
@@ -159,34 +177,95 @@ function normalizeLf(text: string): string {
  *  读盘失败返回 null（调用方按 edge-stale 跳过）。 */
 async function textOf(
   uri: vscode.Uri,
-): Promise<{ host: string; lf: string } | null> {
-  const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())
+): Promise<RenameSnapshot | null> {
+  const open = openDocumentOf(uri.fsPath)
   if (open) {
     const host = open.getText()
-    return { host, lf: normalizeLf(host) }
+    return { host, text: normalizeLf(host), document: open, version: open.version }
   }
+  const host = await readDiskText(uri)
+  return host === null ? null : { host, text: normalizeLf(host) }
+}
+
+async function readDiskText(uri: vscode.Uri): Promise<string | null> {
   try {
     const bytes = await vscode.workspace.fs.readFile(uri)
-    const host = Buffer.from(bytes).toString('utf8')
-    return { host, lf: normalizeLf(host) }
+    // 与 vaultIndexWiring.readFileText 同口径：编码标记不占首行正文列。
+    const text = Buffer.from(bytes).toString('utf8')
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
   } catch {
     return null
   }
 }
 
-/** 把计划文档的 edits 填入 WorkspaceEdit（LF 偏移 → 宿主 Position） */
-function fillEdit(
-  edit: vscode.WorkspaceEdit,
-  docPlan: { fsPath: string; edits: readonly { start: number; end: number; replacement: string }[] },
-  hostTexts: ReadonlyMap<string, string>,
-): void {
-  const uri = vscode.Uri.file(docPlan.fsPath)
-  const host = hostTexts.get(docPlan.fsPath) ?? ''
-  for (const e of docPlan.edits) {
-    const from = lfOffsetToLineCol(host, e.start)
-    const to = lfOffsetToLineCol(host, e.end)
-    edit.replace(uri, new vscode.Range(from.line, from.character, to.line, to.character), e.replacement)
+type CapturedPlan = RenameDocPlan & { snapshot: RenameSnapshot }
+
+/** 存在性探测和索引刷新期间外部进程仍可改盘。只复读确有替换的未打开文档，
+ *  分组限流避免大批移动同时读入所有文件；同一批的跳过项保持输入顺序。 */
+async function prepareEdits(
+  vaultIndex: VaultIndexService,
+  context: RenamePlanContext,
+  docs: readonly CapturedDoc[],
+  log: RenameRefLogEntry,
+): Promise<CapturedPlan[]> {
+  const { isWindowsHost, rootFsPaths, moves } = context
+  const targetExists = await buildRenameTargetExistsPort(vaultIndex, isWindowsHost, rootFsPaths, moves, docs)
+  const plan = planVaultRenameRewrites({
+    ...context, targetExists, shortnameLookup: renameShortnamePortOf(vaultIndex),
+  }, docs)
+  log.skipped.push(...plan.skipped.map(({ fsPath, reason }) => ({ fsPath, reason })))
+  const snapshots = new Map(docs.map((d) => [d.fsPath, d]))
+  const plans = plan.docs.map((p) => ({ ...p, snapshot: snapshots.get(p.fsPath)! }))
+  const closed = plans.filter((p) => !p.snapshot.document)
+  const stale = new Set<string>()
+  const batchSize = 8
+  for (let i = 0; i < closed.length; i += batchSize) {
+    await Promise.all(closed.slice(i, i + batchSize).map(async ({ fsPath, snapshot }) => {
+      if (await readDiskText(vscode.Uri.file(fsPath)) !== snapshot.host) {
+        stale.add(fsPath)
+      }
+    }))
   }
+  return plans.filter(({ fsPath }) => {
+    if (!stale.has(fsPath)) return true
+    log.skipped.push({ fsPath, reason: 'edge-stale' })
+    return false
+  })
+}
+
+/** 三条写回路径在最后一次异步读盘之后同步复核打开文档、填入 WorkspaceEdit；
+ *  直到交给宿主不再让出事件循环。重开时版本可复用，因此同时核对实例；
+ *  直读盘后若宿主才装载模型，仅在它仍干净且全文与复核过的盘面一致时采用。 */
+function fillCurrentEdits(
+  edit: vscode.WorkspaceEdit,
+  plans: readonly CapturedPlan[],
+  log: RenameRefLogEntry,
+): readonly RenameDocPlan[] {
+  const openByPath = new Map<string, vscode.TextDocument>()
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.uri.scheme === 'file') openByPath.set(normKeyOf(doc.uri.fsPath), doc)
+  }
+  const current = plans.filter(({ fsPath, snapshot: { document, version, host } }) => {
+    const open = openByPath.get(normKeyOf(fsPath))
+    const changed = document
+      ? open !== document || document.version !== version || document.getText() !== host
+      : open && (open.isDirty || open.getText() !== host)
+    if (changed) {
+      log.skipped.push({ fsPath, reason: 'edge-stale' })
+      return false
+    }
+    return true
+  })
+  for (const docPlan of current) {
+    const { host } = docPlan.snapshot
+    const uri = openByPath.get(normKeyOf(docPlan.fsPath))?.uri ?? vscode.Uri.file(docPlan.fsPath)
+    for (const e of docPlan.edits) {
+      const from = lfOffsetToLineCol(host, e.start)
+      const to = lfOffsetToLineCol(host, e.end)
+      edit.replace(uri, new vscode.Range(from.line, from.character, to.line, to.character), e.replacement)
+    }
+  }
+  return current
 }
 
 /** 展开端口（will 与 did 保底共用）：stat 判目录、递归列举（排除子树
@@ -325,8 +404,8 @@ async function buildWillRenameEdit(
   const batchCrossRoot = moves.some((m) => folderOf(m.newFsPath) !== folderOf(m.oldFsPath))
   /** 引用者文档合并表（键 = fsPath@edgeRoot 归一）：同文档指向批内多个
    *  目标的边并集——一次规划、同文档多目标一次 WorkspaceEdit */
-  const docsByKey = new Map<string, RenameDocInput & { hostText: string }>()
-  const dirtyRefs: string[] = []
+  const docsByKey = new Map<string, CapturedDoc>()
+  const dirtyRefs = new Map<string, PendingRef>()
   const outgoingStash: PendingMovedOutgoing[] = []
   const rewrittenDocs: string[] = []
   let hasCandidates = false
@@ -372,15 +451,21 @@ async function buildWillRenameEdit(
         continue
       }
       const mergeKey = `${normKeyOf(group.fsPath)}@${normKeyOf(group.edgeRootFsPath)}`
-      const merged = docsByKey.get(mergeKey)
+      const merged = docsByKey.get(mergeKey) ?? dirtyRefs.get(mergeKey)
       if (merged) {
         merged.edges = [...merged.edges, ...group.edges]
         continue
       }
       const uri = vscode.Uri.file(group.fsPath)
-      const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())
+      const openDoc = openDocumentOf(group.fsPath)
       if (batchCrossRoot || openDoc?.isDirty) {
-        dirtyRefs.push(normKeyOf(group.fsPath))
+        dirtyRefs.set(mergeKey, {
+          fsPath: group.fsPath,
+          edgeRootFsPath: group.edgeRootFsPath,
+          edges: [...group.edges],
+          document: openDoc,
+          version: openDoc?.version,
+        })
         continue
       }
       const text = await textOf(uri)
@@ -390,48 +475,29 @@ async function buildWillRenameEdit(
       }
       docsByKey.set(mergeKey, {
         fsPath: group.fsPath,
-        text: text.lf,
+        ...text,
         edges: [...group.edges],
         edgeRootFsPath: candidates.rootFsPath!,
-        hostText: text.host,
       })
       rewrittenDocs.push(group.fsPath)
     }
   }
 
   if (hasCandidates && docsByKey.size > 0) {
-    const docs = [...docsByKey.values()].map(({ hostText, ...doc }) => {
-      void hostText
-      return doc
-    })
-    const hostTexts = new Map<string, string>(
-      [...docsByKey.values()].map((d) => [d.fsPath, d.hostText]),
-    )
-    const plan = planVaultRenameRewrites(
-      {
-        rootFsPaths,
-        isWindowsHost,
-        moves,
-        shortnameLookup: renameShortnamePortOf(vaultIndex),
-        targetExists: await buildRenameTargetExistsPort(vaultIndex, isWindowsHost, rootFsPaths, moves, [...docsByKey.values()]),
-      },
-      docs,
-    )
-    for (const docPlan of plan.docs) {
-      fillEdit(edit, docPlan, hostTexts)
-    }
-    log.plannedEdits = plan.docs.reduce((sum, d) => sum + d.edits.length, 0)
-    log.plannedFiles = plan.docs.length
-    log.skipped.push(...plan.skipped.map((s) => ({ fsPath: s.fsPath, reason: s.reason })))
+    const docs = [...docsByKey.values()]
+    const prepared = await prepareEdits(vaultIndex, { rootFsPaths, isWindowsHost, moves }, docs, log)
+    const plans = fillCurrentEdits(edit, prepared, log)
+    log.plannedEdits = plans.reduce((sum, d) => sum + d.edits.length, 0)
+    log.plannedFiles = plans.length
   }
   // 暂存至 did：rename 实际发生后合并出链与 dirty 引用者部分，统一落日志
   // 与通知（will 后用户取消 rename 时 did 不到来，暂存悬挂由上限淘汰）
   if (log.plannedEdits > 0 || log.skipped.length > 0 || log.indexNotReady > 0 ||
-    dirtyRefs.length > 0 || outgoingStash.length > 0) {
+    dirtyRefs.size > 0 || outgoingStash.length > 0) {
     stashBatch(batchKeyOf(files), {
       log: { ...log, moves: rawMoves },
       expandedMoves: moves,
-      dirtyRefs,
+      dirtyRefs: [...dirtyRefs.values()],
       outgoing: outgoingStash,
       rewrittenDocs,
     })
@@ -469,43 +535,19 @@ async function applyAfterRenameBatch(
     expandedMoves = expand.moves
   }
 
-  // dirty 引用者的候选与文本采集须先于 refreshRenamedBatch：批末的覆盖层
-  // 世界重算（#269 慢时序兜底）会按新世界（旧目标已删）把 dirty 引用者的
-  // 边重算成断链——之后再查旧路径 incoming 将失去该来源，叠加改写被静默
-  // 跳过（连续 rename 以另一形态回归漏改，集成 #269 第二段钉住）。did 时刻
-  // 基于当前 buffer（含未保存内容）采集——常规 applyEdit 对 dirty 文档按
-  // buffer 叠加（不回滚未保存内容）；边数据查旧路径桶（引用者基线边按旧
-  // 目标聚合，不受本批刷新影响）；整批合并一次规划、一次 applyEdit
-  const dirtyDocsByKey = new Map<string, RenameDocInput & { hostText: string }>()
-  if (pending && pending.dirtyRefs.length > 0) {
-    for (const move of expandedMoves) {
-      const candidates = vaultIndex.renameCandidatesOf(move.oldFsPath)
-      if (candidates.status !== 'ready') {
+  // 使用 will 暂存的旧目标关系，不能在 did 重查可能已被清空的旧桶（#269）。
+  // 采集当前文本时先检查跨事件的漂移，刷新和存在性探测后再做最终复核。
+  const dirtyDocs: CapturedDoc[] = []
+  if (pending) {
+    for (const { fsPath, edges, edgeRootFsPath, document, version } of pending.dirtyRefs) {
+      const text = await textOf(vscode.Uri.file(fsPath))
+      if (!text || (document
+        ? text.document !== document || text.version !== version
+        : text.document?.isDirty)) {
+        pending.log.skipped.push({ fsPath, reason: 'edge-stale' })
         continue
       }
-      for (const group of candidates.incoming) {
-        if (!pending.dirtyRefs.includes(normKeyOf(group.fsPath))) {
-          continue
-        }
-        const mergeKey = `${normKeyOf(group.fsPath)}@${normKeyOf(group.edgeRootFsPath)}`
-        const merged = dirtyDocsByKey.get(mergeKey)
-        if (merged) {
-          merged.edges = [...merged.edges, ...group.edges]
-          continue
-        }
-        const text = await textOf(vscode.Uri.file(group.fsPath))
-        if (text === null) {
-          pending.log.skipped.push({ fsPath: group.fsPath, reason: 'edge-stale' })
-          continue
-        }
-        dirtyDocsByKey.set(mergeKey, {
-          fsPath: group.fsPath,
-          text: text.lf,
-          edges: [...group.edges],
-          edgeRootFsPath: group.edgeRootFsPath,
-          hostText: text.host,
-        })
-      }
+      dirtyDocs.push({ fsPath, edges, edgeRootFsPath, ...text })
     }
   }
 
@@ -518,6 +560,27 @@ async function applyAfterRenameBatch(
     return
   }
   const log = pending.log
+  const applyDocs = async (docs: CapturedDoc[]): Promise<void> => {
+    const prepared = await prepareEdits(vaultIndex, { rootFsPaths, isWindowsHost, moves: expandedMoves }, docs, log)
+    const edit = new vscode.WorkspaceEdit()
+    const plans = fillCurrentEdits(edit, prepared, log)
+    if (plans.length === 0) return
+    // 纯文本 WorkspaceEdit 整批成败；任一批被拒不应阻断另一批或丢失通知。
+    let applied: boolean
+    try {
+      applied = await vscode.workspace.applyEdit(edit)
+    } catch {
+      applied = false
+    }
+    if (!applied) {
+      for (const { fsPath } of plans) {
+        log.skipped.push({ fsPath, reason: 'apply-failed' })
+      }
+      return
+    }
+    log.plannedEdits += plans.reduce((sum, d) => sum + d.edits.length, 0)
+    log.plannedFiles += plans.length
+  }
 
   try {
     // 被移动 Markdown 自身的出链：用 will 暂存的旧目录解析边规划（rename
@@ -525,8 +588,7 @@ async function applyAfterRenameBatch(
     // rename 前一致，窗口内被改则区间验证按 stale 跳过）。整批一次规划、
     // 一次 applyEdit（同文档多目标/多文档同批各一个撤销单元）
     if (pending.outgoing.length > 0) {
-      const docs: RenameDocInput[] = []
-      const hostTexts = new Map<string, string>()
+      const docs: CapturedDoc[] = []
       for (const item of pending.outgoing) {
         const text = await textOf(vscode.Uri.file(item.newFsPath))
         if (text === null) {
@@ -535,73 +597,22 @@ async function applyAfterRenameBatch(
         }
         docs.push({
           fsPath: item.newFsPath,
-          text: text.lf,
+          ...text,
           edges: item.edges,
           edgeRootFsPath: item.edgeRootFsPath,
         })
-        hostTexts.set(item.newFsPath, text.host)
         didRewrittenDocs.push(item.newFsPath)
       }
       if (docs.length > 0) {
-        const plan = planVaultRenameRewrites(
-          {
-            rootFsPaths,
-            isWindowsHost,
-            moves: expandedMoves,
-            shortnameLookup: renameShortnamePortOf(vaultIndex),
-            targetExists: await buildRenameTargetExistsPort(vaultIndex, isWindowsHost, rootFsPaths, expandedMoves, docs),
-          },
-          docs,
-        )
-        if (plan.docs.length > 0) {
-          const edit = new vscode.WorkspaceEdit()
-          for (const docPlan of plan.docs) {
-            fillEdit(edit, docPlan, hostTexts)
-          }
-          const applied = await vscode.workspace.applyEdit(edit)
-          if (applied) {
-            log.plannedEdits += plan.docs.reduce((sum, d) => sum + d.edits.length, 0)
-            log.plannedFiles += plan.docs.length
-          }
-        }
-        log.skipped.push(...plan.skipped.map((s) => ({ fsPath: s.fsPath, reason: s.reason })))
+        await applyDocs(docs)
       }
     }
 
     // dirty 引用者的延迟改写（候选与文本已先于索引刷新采集，见函数前段；
-    // 边记录与采集之间 buffer 再变由区间验证按 stale 跳过；采集→应用的
-    // 窗口漂移无防线，属既有接受的风险类——窗口含 refresh 时长）：
+    // 边记录到采集由区间验证保护，采集到应用由快照复核保护）：
     // 整批合并一次规划、一次 applyEdit
-    if (dirtyDocsByKey.size > 0) {
-      const docs = [...dirtyDocsByKey.values()].map(({ hostText, ...doc }) => {
-        void hostText
-        return doc
-      })
-      const hostTexts = new Map<string, string>(
-        [...dirtyDocsByKey.values()].map((d) => [d.fsPath, d.hostText]),
-      )
-      const plan = planVaultRenameRewrites(
-        {
-          rootFsPaths,
-          isWindowsHost,
-          moves: expandedMoves,
-          shortnameLookup: renameShortnamePortOf(vaultIndex),
-          targetExists: await buildRenameTargetExistsPort(vaultIndex, isWindowsHost, rootFsPaths, expandedMoves, [...dirtyDocsByKey.values()]),
-        },
-        docs,
-      )
-      if (plan.docs.length > 0) {
-        const dirtyEdit = new vscode.WorkspaceEdit()
-        for (const docPlan of plan.docs) {
-          fillEdit(dirtyEdit, docPlan, hostTexts)
-        }
-        const applied = await vscode.workspace.applyEdit(dirtyEdit)
-        if (applied) {
-          log.plannedEdits += plan.docs.reduce((sum, d) => sum + d.edits.length, 0)
-          log.plannedFiles += plan.docs.length
-        }
-      }
-      log.skipped.push(...plan.skipped.map((s) => ({ fsPath: s.fsPath, reason: s.reason })))
+    if (dirtyDocs.length > 0) {
+      await applyDocs(dirtyDocs)
     }
 
     // 合并反馈（无候选静默；未更新/部分跳过/已更新三态区分 + 未更新项详情）
@@ -772,10 +783,9 @@ async function buildRenameTargetExistsPort(
   }
 }
 
-/** 跳过原因的文案键（通知详情用；#556 T4 起仅剩 edge-stale 一种） */
+/** 跳过原因的文案键（通知详情用） */
 function skipReasonKeyOf(reason: string): string {
-  void reason
-  return 'host.renameRefsSkipEdgeStale'
+  return reason === 'apply-failed' ? 'host.renameRefsSkipApplyFailed' : 'host.renameRefsSkipEdgeStale'
 }
 
 function notifyOf(log: RenameRefLogEntry): void {

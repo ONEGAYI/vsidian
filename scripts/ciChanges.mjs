@@ -13,7 +13,8 @@ function jobsFor(file) {
   if (file === 'CHANGELOG.md' || file === 'CHANGELOG-HISTORY.md') return [docs, 'run-style-contract']
   if (file === 'CHANGELOG-API.md' || file.startsWith('docs/addons/')) return [docs, 'run-addon-api-contract']
   if (file.startsWith('skills/')) return checks
-  if (file.endsWith('.md') || file.endsWith('.txt')) return [docs]
+  // fixtures.mjs 直接读取此笔记，按下方集成测试域分配任务。
+  if (file !== 'test/integration/viewport-mermaid.md' && (file.endsWith('.md') || file.endsWith('.txt'))) return [docs]
   if (file === '.agents/skills/file-tree/tree.json' || file.startsWith('docs/images/') || file.startsWith('docs/perf/data/')) return [docs]
 
   if (file.startsWith('test/unit/')) return checks

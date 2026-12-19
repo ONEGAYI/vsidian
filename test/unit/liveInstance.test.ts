@@ -57,6 +57,31 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+describe('图片落盘回包只能替换粘贴时的目标', () => {
+  it.each(['选区', '文本', '会话', '文档 URI', 'IME'])('等待宿主时%s变化：保留当前输入且释放在途请求', (change) => {
+    const sent: WebviewToHost[] = []
+    const { instance } = mountInstance(sent, 'a', 'hello')
+    try {
+      const view = instance.view!
+      view.dispatch({ selection: { anchor: 5 } })
+      expect(instance.pasteImageFromTest({ mime: 'image/png', dataBase64: 'AAAA' })).toBe(true)
+      expect(instance.hasHibernateInput()).toBe(true)
+      if (change === '选区') view.dispatch({ selection: { anchor: 1, head: 4 } })
+      if (change === '文本') instance.handleDocChanged({ kind: 'doc.changed', version: 2, origin: 'external',
+        changes: [{ offset: 0, length: 1, text: 'H' }] })
+      if (change === '会话') instance.setSession('b', 'file:///a.md')
+      if (change === '文档 URI') instance.setSession('a', 'file:///b.md')
+      if (change === 'IME') view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+      const { doc, selection } = view.state
+      instance.handleImagePasteResult({ kind: 'image.paste.result', reqId: 1, ok: true, markdown: '![a](a.png)' })
+      expect(view.state.doc.toString()).toBe(doc.toString())
+      expect(view.state.selection.eq(selection)).toBe(true)
+      expect(editRequests(sent)).toHaveLength(0)
+      if (change !== 'IME') expect(instance.hasHibernateInput()).toBe(false)
+    } finally { instance.destroy() }
+  })
+})
+
 describe('Live 实例上下文：两实例并存互不影响（#279 验收 2）', () => {
   it('编辑意图只派发给所属实例的目标会话，另一实例文本不动', () => {
     const sentA: WebviewToHost[] = []

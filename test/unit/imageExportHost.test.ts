@@ -4,7 +4,11 @@
 // 超限 / read-failed / cancelled / 成功）——图表导出的 validate 与执行壳
 // 分层先例在此补齐图片侧（此前零覆盖）。
 // @vitest-environment node
+import { link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { URI } from 'vscode-uri'
 
 const { statMock, readFileMock, writeFileMock, showSaveDialogMock, errorMessageMock } = vi.hoisted(() => ({
   statMock: vi.fn(),
@@ -14,33 +18,24 @@ const { statMock, readFileMock, writeFileMock, showSaveDialogMock, errorMessageM
   errorMessageMock: vi.fn(),
 }))
 
-vi.mock('vscode', () => ({
-  Uri: {
-    file: (p: string) => ({ scheme: 'file', fsPath: p, path: p.replace(/\\/g, '/') }),
-    parse: (s: string) => {
-      const mk = (path: string) => ({
-        scheme: 'file',
-        path,
-        fsPath: path,
-        with: ({ path: next }: { path: string }) => mk(next),
-      })
-      return mk(decodeURIComponent(s.replace(/^file:\/*/, '').replace(/\\/g, '/')))
+vi.mock('vscode', async () => {
+  const { URI, Utils } = await import('vscode-uri')
+  return {
+    Uri: {
+      file: (p: string) => ({ scheme: 'file', fsPath: p, path: p.replace(/\\/g, '/') }),
+      parse: URI.parse,
+      joinPath: Utils.joinPath,
     },
-    joinPath: (base: { path: string }, seg: string) => ({
-      scheme: 'file',
-      path: `${base.path.replace(/\/$/, '')}/${seg}`,
-      fsPath: `${base.path.replace(/\/$/, '')}/${seg}`,
-    }),
-  },
-  workspace: {
-    fs: { stat: statMock, readFile: readFileMock, writeFile: writeFileMock },
-  },
-  window: {
-    showSaveDialog: showSaveDialogMock,
-    showErrorMessage: errorMessageMock,
-  },
-  FileType: { File: 1, Directory: 2 },
-}))
+    workspace: {
+      fs: { stat: statMock, readFile: readFileMock, writeFile: writeFileMock },
+    },
+    window: {
+      showSaveDialog: showSaveDialogMock,
+      showErrorMessage: errorMessageMock,
+    },
+    FileType: { File: 1, Directory: 2 },
+  }
+})
 
 import {
   IMAGE_EXPORT_LIMITS,
@@ -58,12 +53,16 @@ const PAYLOAD = {
 } as const
 type Outcome = { ok: boolean; reason?: string }
 
-async function run(payload: unknown = PAYLOAD, resolveFile?: (id: string) => Promise<string | undefined>): Promise<Outcome> {
+async function run(
+  payload: unknown = PAYLOAD,
+  resolveFile?: (id: string) => Promise<string | undefined>,
+  dir?: string,
+): Promise<Outcome> {
   const outcomes: Outcome[] = []
   await runImageExport(
     payload as never,
-    LINK_CTX as never,
-    DOC_URI,
+    dir ? { docDir: dir, rootDir: dir, isWindowsHost: process.platform === 'win32' } : LINK_CTX,
+    dir ? URI.file(join(dir, 'note.md')).toString() : DOC_URI,
     (o) => {
       outcomes.push(o)
     },
@@ -116,6 +115,55 @@ describe('imageExportFilters', () => {
 })
 
 describe('runImageExport 分支矩阵', () => {
+  it.each([
+    ['正文', 'photo.v1.png', 'photo.v1-1.png'],
+    ['文件栏', 'photo.v1.png', 'photo.v1-1.png'],
+    ['正文', `${'a'.repeat(251)}.svg`, 'image-1.svg'],
+  ])('%s 同目录另存默认避开原图、保留扩展名和过滤器', async (entry, fileName, copyName) => {
+    const dir = join(tmpdir(), 'vsidian-export-default')
+    statMock.mockResolvedValue({ type: 1, size: 1 })
+    readFileMock.mockResolvedValue(Uint8Array.of(1))
+    showSaveDialogMock.mockResolvedValue(undefined)
+    const msg = { ...PAYLOAD, src: fileName, fileName, ...(entry === '文件栏' ? { workspaceFileId: 'picture-row' } : {}) }
+    expect(await run(msg, async () => join(dir, fileName), dir)).toEqual({ ok: false, reason: 'cancelled' })
+    const dialog = showSaveDialogMock.mock.calls[0]![0]
+    expect(dialog.defaultUri.fsPath).toBe(URI.file(join(dir, copyName)).fsPath)
+    expect(dialog.filters).toEqual(imageExportFilters(fileName))
+  })
+
+  it('不同文件系统提供者即使路径同名也按所选 URI 另存', async () => {
+    const original = 'D:/ws/notes/pic.png'
+    const target = { scheme: 'vscode-remote', authority: 'ssh-remote+other', fsPath: original }
+    const bytes = Uint8Array.of(1, 2)
+    statMock.mockResolvedValue({ type: 1, size: bytes.length })
+    readFileMock.mockResolvedValue(bytes)
+    showSaveDialogMock.mockResolvedValue(target)
+    expect(await run({ ...PAYLOAD, workspaceFileId: 'picture-row' }, async () => original)).toEqual({ ok: true })
+    expect(writeFileMock).toHaveBeenCalledExactlyOnceWith(target, bytes)
+  })
+
+  it.each(['photo.png', 'alias.png'])('正文另存选中 %s 时不能把对话框打开前的旧字节写回原图', async name => {
+    const dir = await mkdtemp(join(tmpdir(), 'vsidian-image-export-'))
+    const original = join(dir, 'photo.png')
+    try {
+      await writeFile(original, 'v1')
+      if (name !== 'photo.png') await link(original, join(dir, name))
+      statMock.mockResolvedValue({ type: 1, size: 2 })
+      readFileMock.mockImplementationOnce(uri => readFile(uri.fsPath))
+      showSaveDialogMock.mockImplementationOnce(async () => {
+        await writeFile(original, 'v2')
+        return URI.file(join(dir, name))
+      })
+      const outcome = await run({ ...PAYLOAD, src: 'photo.png', fileName: 'photo.png' }, undefined, dir)
+      expect(await readFile(original, 'utf8')).toBe('v2')
+      expect(writeFileMock).not.toHaveBeenCalled()
+      expect(outcome).toEqual({ ok: false, reason: 'invalid' })
+      expect(errorMessageMock).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('以文件栏条目定位本地原图，而不是使用 HTTPS 显示 URL', async () => {
     const original = 'D:/other/image #.png'
     const copy = { scheme: 'file', fsPath: 'D:/copy.png' }
@@ -189,7 +237,7 @@ describe('runImageExport 分支矩阵', () => {
     const bytes = new Uint8Array([1, 2, 3])
     statMock.mockResolvedValue({ type: 1, size: 100 })
     readFileMock.mockResolvedValue(bytes)
-    showSaveDialogMock.mockResolvedValue({ scheme: 'file', path: 'D:/out/pic a.png' })
+    showSaveDialogMock.mockResolvedValue(URI.file('D:/out/pic a.png'))
     expect(await run()).toEqual({ ok: true })
     expect(writeFileMock).toHaveBeenCalledTimes(1)
     expect(writeFileMock.mock.calls[0]![1]).toBe(bytes)
@@ -200,7 +248,7 @@ describe('runImageExport 分支矩阵', () => {
   it('写盘失败 → writeFailed', async () => {
     statMock.mockResolvedValue({ type: 1, size: 100 })
     readFileMock.mockResolvedValue(new Uint8Array([1]))
-    showSaveDialogMock.mockResolvedValue({ scheme: 'file', path: 'D:/out/x.png' })
+    showSaveDialogMock.mockResolvedValue(URI.file('D:/out/x.png'))
     writeFileMock.mockRejectedValue(new Error('EPERM'))
     expect(await run()).toEqual({ ok: false, reason: 'writeFailed' })
   })
@@ -209,7 +257,7 @@ describe('runImageExport 分支矩阵', () => {
     statMock.mockResolvedValue({ type: 1, size: 100 })
     readFileMock.mockResolvedValue(new Uint8Array([1]))
     writeFileMock.mockResolvedValue(undefined)
-    showSaveDialogMock.mockResolvedValue({ scheme: 'file', path: 'D:/out/x.png' })
+    showSaveDialogMock.mockResolvedValue(URI.file('D:/out/x.png'))
     const outcomes: Outcome[] = []
     await runImageExport(PAYLOAD, LINK_CTX as never, 'file:///img.md', (o) => {
       outcomes.push(o)
@@ -224,7 +272,7 @@ describe('runImageExport 分支矩阵', () => {
     // 多 decode 一次（修复前）会定位到 a b.png——错文件或 not-found
     statMock.mockResolvedValue({ type: 1, size: 100 })
     readFileMock.mockResolvedValue(new Uint8Array([9]))
-    showSaveDialogMock.mockResolvedValue({ scheme: 'file', path: 'D:/o/x' })
+    showSaveDialogMock.mockResolvedValue(URI.file('D:/o/x'))
     await run({ ...PAYLOAD, src: 'assets/a%2520b.png', fileName: 'a%20b.png' })
     const arg = statMock.mock.calls[0]![0] as { fsPath: string }
     expect(arg.fsPath.endsWith('a%20b.png')).toBe(true)

@@ -30,18 +30,21 @@
 // ` ^id` 与独立行 `^id` 双形态判定与 webview 复制块链接入口同源
 import {
   ATX_HEADING_RE,
-  blockIdOfLine,
   blockRangeOfLine,
-  fenceMarkerOf,
-  standaloneBlockIdOf,
+  scanBlockIdMarks,
+  scanFenceBlocks,
 } from '../shared/blockId'
+import { frontmatterRange } from '../shared/markdownDoc'
 // 标题比较键单一事实源已提炼至 shared（#379 T04：联想候选的同名风险标记
 // 与跳转定位共用同一规范化口径，不建第二套）；re-export 保持既有导入面
 export { normalizeHeadingText } from '../shared/wikilinkHeading'
 import { normalizeHeadingText } from '../shared/wikilinkHeading'
 
-/** 围栏行标记（``` 或 ~~~，≥3 个）：返回围栏字符，非围栏行返回 null。
- *  #162 起实现提炼至 shared/blockId（本模块 import 同源实现） */
+/** YAML 中的标题、围栏和块标记不是正文；定位仍使用原文偏移。 */
+function bodyOffset(text: string): number {
+  const fm = frontmatterRange(text)
+  return fm ? Math.min(fm.end + 1, text.length) : 0
+}
 
 /**
  * 目标文档内定位标题：返回首个匹配标题行的 [offset, end)（行首到行尾，
@@ -53,34 +56,43 @@ export function findHeadingOffset(
   text: string,
   heading: string,
 ): { offset: number; end: number } | null {
+  return locateHeading(text, heading, false)
+}
+
+/** 跳转只取标题行；悬停继续同一趟扫描，记录章节内最后一个非空行的行尾。 */
+function locateHeading(
+  text: string,
+  heading: string,
+  includeSection: boolean,
+): { offset: number; end: number } | null {
   const want = normalizeHeadingText(heading)
   if (want === '') {
     return null
   }
-  let offset = 0
-  let fenceChar: string | null = null
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-    const marker = fenceMarkerOf(line)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        fenceChar = null // 闭围栏
-      }
-    } else if (marker !== null) {
-      fenceChar = marker // 开围栏：其后内容直到闭围栏都不是标题
-    } else {
-      const m = ATX_HEADING_RE.exec(line)
-      if (m && normalizeHeadingText(m[2]!) === want) {
-        return { offset, end: offset + line.length }
-      }
+  let offset = bodyOffset(text)
+  const lines = text.slice(offset).split(/\r?\n/)
+  const fences = scanFenceBlocks(lines)
+  let nextFence = 0
+  let hit: { offset: number; end: number } | null = null
+  let level = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const fence = fences[nextFence]
+    const m = fence && i >= fence.start ? null : ATX_HEADING_RE.exec(line)
+    if (i === fence?.end) nextFence++
+    if (hit !== null) {
+      if (m && m[1]!.length <= level) break
+      if (line.trim() !== '') hit.end = offset + line.length
+    } else if (m && normalizeHeadingText(m[2]!) === want) {
+      hit = { offset, end: offset + line.length }
+      if (!includeSection) return hit
+      level = m[1]!.length
     }
-    offset += rawLine.length + 1
+    offset += line.length
+    offset += text[offset] === '\r' ? 2 : 1
   }
-  return null
+  return hit
 }
-
-/** 块 id 行尾标记（` ^id` 形态与全字匹配语义）：#162 起实现提炼至
- *  shared/blockId 的 BLOCK_ID_LINE_RE（本模块经 blockIdOfLine 同源使用） */
 
 /**
  * 目标文档内定位块（#159；#163 验收反馈增集独立行形态）：扫描行尾 ` ^id`
@@ -123,7 +135,7 @@ interface BlockAnchorScan {
   lines: string[]
   lineStarts: number[]
   /** 归属行（blockRangeOfLine 的输入行）：行尾形态=命中行自身（块内任意
-   *  行），独立行形态=跨空行回溯到的上方非空行，闭围栏行标记=开围栏行 */
+   *  行，含闭围栏行），独立行形态=跨空行回溯到的上方非空行 */
   anchorLine: number
 }
 
@@ -133,53 +145,27 @@ interface BlockAnchorScan {
  * 由调用方经 blockRangeOfLine 统一判定（前后扩展到空行/围栏边界）。
  */
 function locateBlockAnchor(text: string, blockId: string): BlockAnchorScan | null {
-  if (blockId === '') {
+  if (blockId === '' || !text.includes('^')) {
     return null
   }
   // 行信息缓存：剥 \r 后文本 + 宿主系行首 offset（\r 计入前文累计）
   const lines: string[] = []
   const lineStarts: number[] = []
-  let offset = 0
-  for (const rawLine of text.split('\n')) {
+  let offset = bodyOffset(text)
+  for (const rawLine of text.slice(offset).split('\n')) {
     lines.push(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine)
     lineStarts.push(offset)
     offset += rawLine.length + 1
   }
-  let fenceChar: string | null = null
-  let fenceHead = -1 // 开围栏行 idx（闭围栏行命中时的块首）
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    const marker = fenceMarkerOf(line)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        // 闭围栏行：Obsidian 允许行尾 ` ^id` 标记整个围栏代码块
-        if (blockIdOfLine(line) === blockId) {
-          return { lines, lineStarts, anchorLine: fenceHead }
-        }
-        fenceChar = null
-      }
-      continue // 围栏内部（非闭围栏行）的 ^id 是代码内容，不视为块标记
+  for (const mark of scanBlockIdMarks(lines)) {
+    if (mark.id !== blockId) continue
+    let anchorLine = mark.line
+    if (mark.standalone) {
+      // 独立行跨空行回溯到上方块；忽略文件头悬挂的标记。
+      do { anchorLine-- } while (anchorLine >= 0 && lines[anchorLine]!.trim() === '')
+      if (anchorLine < 0) continue
     }
-    if (marker !== null) {
-      fenceChar = marker
-      fenceHead = i
-      continue // 开围栏行的 ^ 属 info string
-    }
-    if (blockIdOfLine(line) === blockId) {
-      return { lines, lineStarts, anchorLine: i }
-    }
-    if (standaloneBlockIdOf(line) === blockId) {
-      // 独立行标记归属上方块：跨空行回溯第一个非空行，其所属块即目标
-      // （紧贴时空行数为 0；上方是闭围栏行时 blockRangeOfLine 返回整围栏）
-      let above = i - 1
-      while (above >= 0 && lines[above]!.trim() === '') {
-        above--
-      }
-      if (above < 0) {
-        continue // 文件头悬挂：上方无块，不是有效块标记
-      }
-      return { lines, lineStarts, anchorLine: above }
-    }
+    return { lines, lineStarts, anchorLine }
   }
   return null
 }
@@ -222,73 +208,6 @@ export function findHeadingSectionRange(
   text: string,
   heading: string,
 ): { start: number; end: number } | null {
-  const want = normalizeHeadingText(heading)
-  if (want === '') {
-    return null
-  }
-  const lines: string[] = []
-  const lineStarts: number[] = []
-  let offset = 0
-  for (const rawLine of text.split('\n')) {
-    lines.push(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine)
-    lineStarts.push(offset)
-    offset += rawLine.length + 1
-  }
-  // 第一阶段：定位目标标题行（与 findHeadingOffset 同口径；围栏跟踪状态
-  // 延续到第二阶段——章节内的围栏由同一状态机覆盖）
-  let fenceChar: string | null = null
-  let head = -1
-  let level = 0
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    const marker = fenceMarkerOf(line)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        fenceChar = null // 闭围栏
-      }
-    } else if (marker !== null) {
-      fenceChar = marker // 开围栏：其后内容直到闭围栏都不是标题
-    } else {
-      const m = ATX_HEADING_RE.exec(line)
-      if (m && normalizeHeadingText(m[2]!) === want) {
-        head = i
-        level = m[1]!.length
-        break
-      }
-    }
-  }
-  if (head < 0) {
-    return null
-  }
-  // 第二阶段：向后扫描到下一个同级或更高级标题行前（更深层的子标题
-  // 属于本章节不终止）
-  let endLine = lines.length - 1
-  for (let i = head + 1; i < lines.length; i++) {
-    const line = lines[i]!
-    const marker = fenceMarkerOf(line)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        fenceChar = null
-      }
-      continue
-    }
-    if (marker !== null) {
-      fenceChar = marker
-      continue
-    }
-    const m = ATX_HEADING_RE.exec(line)
-    if (m && m[1]!.length <= level) {
-      endLine = i - 1
-      break
-    }
-  }
-  // 尾随空行收缩：章节内容止于最后非空行行尾（空行是块间缝隙，与
-  // ReadingBlock「end 不含块尾换行」坐标契约对齐）
-  while (endLine > head && lines[endLine]!.trim() === '') {
-    endLine--
-  }
-  return {
-    start: lineStarts[head]!,
-    end: lineStarts[endLine]! + lines[endLine]!.length,
-  }
+  const hit = locateHeading(text, heading, true)
+  return hit ? { start: hit.offset, end: hit.end } : null
 }

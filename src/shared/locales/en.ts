@@ -85,6 +85,8 @@ export const en = {
   'contextMenu.pastePlain': 'Paste as plain text',
   'toast.pasteImageOnly': 'An image cannot be pasted as plain text. Use {paste} to paste the image.',
   'toast.pasteTextOnly': 'Text pasted without the image. Use {paste} to paste the image.',
+  'toast.imagePasteChanged': 'The paste location changed. Image paste canceled.',
+  'toast.imagePasteSaved': 'The paste location changed. Image saved, but the link was not inserted: {markdown}',
   'styleRef.category.toast': 'Toast notifications',
   'styleRef.category.wikilinkSuggest': 'Wikilink suggestions',
   'styleRef.category.inputSuggestions': 'Input suggestions',
@@ -777,14 +779,15 @@ export const en = {
   // absolute paths (no longer a skip reason); the only skip reason left is
   // edge-stale (content changed)
   'host.renameRefsUpdated': 'Renamed "{file}". References updated: {count}; files updated: {files}.',
-  'host.renameRefsPartiallyUpdated': 'Renamed "{file}". References updated: {count}; skipped: {skipped} (content changed).',
-  'host.renameRefsSkippedAll': 'Renamed "{file}"; references were NOT updated: {skipped} skipped (content changed).',
+  'host.renameRefsPartiallyUpdated': 'Renamed "{file}". References updated: {count}; items skipped: {skipped}.',
+  'host.renameRefsSkippedAll': 'Renamed "{file}", but no references were updated. Items skipped: {skipped}.',
   'host.renameRefsIndexNotReady': 'Renamed "{file}", but the reference index is not ready yet, so references were left unchanged (rebuild the index later from the settings page if needed).',
   // ---- #200 batch/folder moves: skipped-item detail line and reasons ----
   'host.renameRefsSkippedDetail': 'Not updated: {items}',
   'host.renameRefsSkipItem': '{file} ({reason})',
   'host.renameRefsSkipMore': ' … ({count} total)',
   'host.renameRefsSkipEdgeStale': 'content changed',
+  'host.renameRefsSkipApplyFailed': 'VS Code could not apply the edit',
   'host.renameRefsListSeparator': ', ',
   /** 运行时设置定义注册（测试钩子/懒注册）的拒绝原因 */
   'host.invalidSettingDefinition': 'Invalid setting definition: {definition}',

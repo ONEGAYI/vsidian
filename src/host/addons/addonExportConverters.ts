@@ -154,7 +154,7 @@ export class AddonExportConverterService {
     return languages
   }
 
-  /** 没有选择加入的组件时，PDF 沿用逐篇捕获与预览字节复用路径。 */
+  /** 没有选择加入的组件时，PDF 跳过图形预检，符合条件的预览仍可复用。 */
   hasPreflight(): boolean {
     for (const entry of this.entries) if (entry.addonId && entry.declaration.preflight) return true
     return false
