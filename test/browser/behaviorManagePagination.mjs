@@ -59,6 +59,14 @@ async function loadPage(browser, viewStore) {
           })
           return
         }
+        if (message.kind === 'addons.behaviorsSetOrder') {
+          // 与宿主一致：onChanged 先推送普通广播，随后才有带号保存应答。
+          const state = { kind: 'addons.behaviors', behaviors: window.__behaviors,
+            state: { version: 1, order: message.order, disabled: window.__disabled } }
+          post(state)
+          post({ ...state, orderRequestId: message.orderRequestId, notice: { kind: 'saved' } })
+          return
+        }
         // #474 视图持久：拉取应答当前存储值；写入更新存储（真实宿主落
         // globalState，此处内存等价——往返语义一致）
         if (message.kind === 'addons.behaviorsViewGet') {
@@ -116,6 +124,16 @@ try {
     window.sentMessages.filter((m) => m.kind === 'addons.behaviorsViewSet'))
   assert.deepEqual(setViewMessages, [{ kind: 'addons.behaviorsViewSet', view: { page: 2, query: null } }],
     '翻页应上送视图持久（页码整表写）')
+  const handle = page.locator(`.vsidian-addons-behaviors-row[data-behavior-key="${ADDON}#behavior-20"] button[draggable]`)
+  await handle.focus()
+  for (const [key, target] of [['ArrowUp', 1], ['ArrowDown', 2]]) {
+    await page.keyboard.press(key)
+    await indicator.getByText(`第 ${target} / 3 页`).waitFor()
+    assert.equal(await handle.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return el === document.activeElement && box.top >= 0 && box.bottom <= innerHeight
+    }), true, '跨页后同一把手可见且保持焦点，不需重新聚焦即可继续调序')
+  }
   await lastPageButton.click()
   await page.locator('.vsidian-addons-behaviors-pager-indicator').getByText('第 3 / 3 页').waitFor()
   assert.equal(await page.locator('.vsidian-addons-behaviors-row').count(), 5, '末页应呈现余量 5 行')

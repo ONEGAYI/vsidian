@@ -797,6 +797,39 @@ describe('#474 定位（D12–D15）', () => {
 })
 
 describe('#474 跨页调序视图跟随（D10）', () => {
+  it.each([false, true])('普通广播先于调序确认：跨页保留把手焦点，主动切走不抢回（切走：%s）', (leave) => {
+    const harness = setupPagedHarness(45)
+    document.body.append(harness.parent)
+    try {
+      harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-addons-behaviors-pager-button')[2]!.click()
+      const rows = behaviorRows(harness)
+      const grip = rows[0]!.querySelector<HTMLButtonElement>('button[draggable=true]')!
+      grip.focus()
+      grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+      const orderRequestId = lastOrderId(harness)
+      if (leave) rows[1]!.querySelector('input')!.focus()
+      const behaviors = manyBehaviors(45)
+      const order = behaviors.map(entry => `${entry.addonId}#${entry.id}`)
+      ;[order[19], order[20]] = [order[20]!, order[19]!]
+      harness.dispatch(behaviorsPayload({ behaviors, state: { order } }))
+      harness.dispatch(behaviorsPayload({ behaviors, state: { order }, orderRequestId, notice: { kind: 'saved' } }))
+      const current = behaviorRows(harness)
+      if (leave) {
+        expect(document.activeElement).toBe(current[1]!.querySelector('input'))
+        expect(current[1]!.dataset.behaviorKey).toBe(`${ADDON_A}#behavior-21`)
+      } else {
+        expect(current[19]!.dataset.behaviorKey).toBe(`${ADDON_A}#behavior-20`)
+        expect(document.activeElement).toBe(current[19]!.querySelector('button[draggable=true]'))
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+        expect(lastOrderId(harness)).not.toBe(orderRequestId)
+        ;[order[18], order[19]] = [order[19]!, order[18]!]
+        expect(harness.sent).toContainEqual({ kind: 'addons.behaviorsSetOrder', order, orderRequestId: lastOrderId(harness) })
+      }
+    } finally {
+      harness.parent.remove()
+    }
+  })
+
   it('筛选后拖到另一命中行：取消不提交，落下只移动源项，保留隐藏行的相对次序', () => {
     const harness = makeView()
     openBehaviorsPage(harness)

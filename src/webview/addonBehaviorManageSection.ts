@@ -111,7 +111,7 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
   private sessionRestored = false
   /** 挂起定位（mount 带 focusEntry 但载荷未齐时缓存；消费一次后清除） */
   private pendingFocus: string | undefined
-  /** 调序视图跟随（D10）：只跟随本次调序成功确认的行。 */
+  /** 调序视图跟随（D10）：第一帧匹配的顺序广播即跟随，避免跨页丢焦点。 */
   private followKey: string | undefined
   private fullOrder: readonly string[] = []
   private readonly reorder = new SettingsReorder((order, orderRequestId) => {
@@ -208,7 +208,11 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     if (message.kind === 'addons.behaviors') {
       this.behaviorsState = message
       this.fullOrder = orderedAddonBehaviorKeys(message.behaviors.map(entry => `${entry.addonId}#${entry.id}`), message.state)
-      this.followKey = this.reorder.reconcile(this.fullOrder, message.orderRequestId, message.notice?.kind === 'save-failed')
+      const moved = this.reorder.reconcile(this.fullOrder, message.orderRequestId, message.notice?.kind === 'save-failed')
+      // 等待写入期间用户可能已切到其他控件。此时保留用户所在页和焦点。
+      const active = document.activeElement
+      this.followKey = this.parent && moved && (active === document.body ||
+        active?.getAttribute(REBUILD_FOCUS_ATTR) === `move:${moved}`) ? moved : undefined
       this.render()
       return
     }

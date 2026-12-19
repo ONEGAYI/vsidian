@@ -339,11 +339,16 @@ export class SettingsReorder {
       this.inFlight = this.queued = undefined
       return
     }
-    if (orderRequestId !== this.inFlight.id) return
+    const matches = keys.every((key, i) => key === expected[i])
+    // 宿主落库先广播新顺序，再回传带号结果。首帧重建就要跟随跨页行，
+    // 否则原把手会被移出 DOM；普通广播只供视图跟随，不结算队列。
+    if (orderRequestId !== this.inFlight.id) {
+      return orderRequestId === undefined && !failed && matches ? this.inFlight.moved : undefined
+    }
     const moved = this.inFlight.moved
     const next = this.queued
     this.inFlight = this.queued = undefined
-    if (failed || !keys.every((key, i) => key === expected[i])) return
+    if (failed || !matches) return
     if (next && next.order.some((key, i) => key !== keys[i])) this.submit(next)
     return moved
   }
