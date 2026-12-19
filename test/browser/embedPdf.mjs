@@ -124,9 +124,34 @@ try {
   cs = await cards()
   const quote = cs.find((c) => c.host === 'reading' && c.inner.includes('#page=3'))
   assert.ok(quote && quote.pdf?.phase === 'content', '引用内嵌入卡绘制态')
+  assert.equal(quote.pdf.page, 3, '引用内卡初始定位第 3 页')
   const quoteIndex = cs.indexOf(quote)
   px = await pixelsWhen(quoteIndex, 3)
   assert.ok(px && px.center[2] > 180 && px.center[1] < 100, `引用内卡第 3 页中心应为蓝色（实测 ${px?.center}）`)
+
+  // #684：页塔按宽度切换挂载窗口。只改卡片宽度，不滚动或重新定位；
+  // 第 3 页不能被浏览器对占位元素的滚动补偿推到窗口外。
+  const quoteScroll = page.locator('.vsidian-view-reading blockquote .vsidian-embed-card-scroll')
+  const positions = await quoteScroll.evaluate(async el => {
+    // 第一帧交给 ResizeObserver 重排，第二帧读回浏览器补偿后的实际滚动位置。
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const samples = []
+    for (const width of ['', '358px', '']) {
+      el.style.width = width
+      await frame()
+      await frame()
+      const slot = el.querySelector('.vsidian-hover-pdf-page[data-page="3"]')
+      samples.push({ width: el.clientWidth, top: el.scrollTop, height: slot?.offsetHeight })
+    }
+    return samples
+  })
+  assert.ok(positions[1].width < positions[0].width && positions[2].width === positions[0].width &&
+    positions[1].height < positions[0].height && positions[2].height > positions[1].height,
+    '缩窄和恢复都必须触发 PDF 重排：' + JSON.stringify(positions))
+  assert.ok(positions.every(p => p.height > 0 && Math.abs(p.top - 2 * p.height) <= 1),
+    '等高样本缩窄再恢复应始终停在第 3 页页首：' + JSON.stringify(positions))
+  assert.equal((await cards())[quoteIndex].pdf.page, 3, '重排后页码仍为 3')
+
   const tableCard = cs.find((c) => c.host === 'reading' && c.inner === '资料.pdf' && cs.indexOf(c) !== 0)
   assert.ok(tableCard && tableCard.pdf?.phase === 'content', '表格格内嵌入卡绘制态')
   const tableIndex = cs.indexOf(tableCard)

@@ -7127,6 +7127,8 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 /* 内容容器：承接页塔与页码信息行（PDF 形态下 Reading 容器由渲染层隐藏） */
 #app > .vsidian-hover-popup .vsidian-hover-pdf,
 #app .vsidian-embed-card .vsidian-hover-pdf {
+  /* 页塔自行按页高恢复位置；浏览器若再锚定占位块，换窗时会逐窗滚向末页。 */
+  overflow-anchor: none;
   padding: 8px;
 }
 

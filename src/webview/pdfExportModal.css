@@ -315,6 +315,7 @@ body {
 /* ---- T07（#627）预览：PDF 阅读视图样式（PdfHoverView #337 同结构——
  * main.css 作用域选择器的模态挂载点副本：结构规则一致，仅作用域不同） ---- */
 .vsidian-pdfexport-preview-scroll .vsidian-hover-pdf {
+  overflow-anchor: none;
   padding: 8px;
 }
 
