@@ -1043,12 +1043,17 @@ try {
     await typePanel.evaluate(el => el.closest('.vsidian-settings-main').scrollTop = 0)
     await page.screenshot({ path: path.join(artifacts, `typography-${theme}.jpg`), quality: 80 })
     await page.setViewportSize({ width: 390, height: 800 })
+    // 输入框靠近主区底边时上翻菜单会挡住行标题；外点选主区之外的设置搜索框。
+    await chooseFont.evaluate(el => el.scrollIntoView({ block: 'end' }))
     await chooseFont.click()
     await options.first().waitFor()
     const menuBounds = await typePanel.locator('.vsidian-searchable-menu').boundingBox()
     assert.ok(menuBounds.width > 0 && menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 390)
-    await typePanel.locator('.vsidian-type-font .vsidian-settings-item-title').first().click()
+    await search.click()
+    assert.ok(await search.evaluate(el => el === document.activeElement))
     assert.equal(await fontSearch.isVisible(), false)
+    assert.equal(await field('font.family').inputValue(), 'Georgia, serif')
+    assert.equal(await page.evaluate(() => window.savedSettings['appearance.font.family']), 'Georgia, serif')
     // 全幅组头负边距使用卡片的左右内边距；交互控件须在面板内，卡片整体不得溢出。
     const narrow = await typePanel.evaluate(el => {
       const card = el.closest('.vsidian-settings-section-content')
