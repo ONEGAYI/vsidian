@@ -61,6 +61,12 @@ try {
         window.sentMessages.push(message)
         setTimeout(() => {
           if (message.kind === 'settings.set') Object.assign(window.savedSettings, message.values)
+          if (message.kind === 'settings.fonts.get') {
+            window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+              kind: 'settings.fonts', families: window.fontFixture,
+            } }))
+            return
+          }
           // 样式参考按需数据应答：仅在 webview 显式发起 styleRef.get 后由 stub 按同源 JSON 回发
           if (message.kind === 'styleRef.get') {
             window.styleRefRequests += 1
@@ -669,7 +675,7 @@ try {
     const primaryTabs = page.locator('.vsidian-settings-primary-tab')
     const refTabs = page.locator('.vsidian-style-ref-tab')
     const visibleSecondary = page.locator('.vsidian-style-ref-tab:visible')
-    assert.deepEqual(await primaryTabs.allTextContents(), [zhCn['appearance.tabThemes'], zhCn['cssSnippets.title']])
+    assert.deepEqual(await primaryTabs.allTextContents(), [zhCn['appearance.tabThemes'], zhCn['appearance.typography'], zhCn['cssSnippets.title']])
     assert.deepEqual(await visibleSecondary.allTextContents(), [zhCn['appearance.tabEditor'], zhCn['appearance.tabDiagrams']])
     const primaryPaint = () => primaryTabs.evaluateAll(buttons => buttons.map(button => {
       const card = document.querySelector('.vsidian-settings-section-content:not([hidden])')
@@ -683,7 +689,7 @@ try {
     }))
     const activePrimary = { aboveCard: true, insideCard: false, underline: '2px', color: 'rgb(38, 135, 212)', background: 'rgba(0, 0, 0, 0)' }
     const inactivePrimary = { ...activePrimary, color: 'rgba(0, 0, 0, 0)' }
-    assert.deepEqual(await primaryPaint(), [activePrimary, inactivePrimary])
+    assert.deepEqual(await primaryPaint(), [activePrimary, inactivePrimary, inactivePrimary])
     assert.equal(await page.locator('.vsidian-settings-section-content:visible .vsidian-style-ref-tab').count(), 2)
     assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'true')
     // 默认首签「编辑器主题」绘制层与交互：组头 palette 图标、主题字样、切换持久化回显
@@ -905,8 +911,167 @@ try {
     await presetResult.click()
     assert.equal(await refTabs.nth(1).getAttribute('aria-selected'), 'true')
     assert.equal(await defaultRadio.isVisible(), true, '搜索定位应进入图表主题页签')
+    // 标准设置回显与自定义预览共用当前值：拖动中只预览，释放保存。
     await primaryTabs.first().press('ArrowRight')
-    assert.deepEqual(await primaryPaint(), [inactivePrimary, activePrimary])
+    assert.deepEqual(await primaryPaint(), [inactivePrimary, activePrimary, inactivePrimary])
+    assert.equal(await visibleSecondary.count(), 0)
+    const typePanel = page.locator('.vsidian-appearance-typography')
+    const field = name => typePanel.locator(`[data-setting-key="appearance.${name}"]`)
+    const sample = typePanel.locator('.vsidian-type-sample')
+    assert.equal(await typePanel.locator('h3 select').count(), 3)
+    assert.equal(await field('font.size').getAttribute('aria-valuetext'), zhCn['typography.auto'])
+    await field('font.family').fill('Georgia, serif')
+    await field('font.family').press('Tab')
+    await page.waitForFunction(() => window.savedSettings['appearance.font.family'] === 'Georgia, serif')
+    const fontsRequested = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'settings.fonts.get').length)
+    assert.equal(await fontsRequested(), 0)
+    const fontButton = key => field(key).locator('..').getByRole('button')
+    const chooseFont = fontButton('font.family')
+    assert.equal(await typePanel.locator('.vsidian-type-font input[type=text]').count(), 3)
+    const fontSearch = typePanel.getByRole('combobox', { name: zhCn['typography.searchFonts'] })
+    const options = typePanel.getByRole('listbox').getByRole('option')
+    const typeface = () => sample.evaluate(el => getComputedStyle(el).fontFamily)
+    assert.equal(await chooseFont.isVisible(), true, '手动输入旁有字体下拉入口')
+    await page.evaluate(() => { window.fontFixture = [] })
+    await chooseFont.click()
+    await typePanel.getByText(zhCn['typography.fontsUnavailable'], { exact: true }).waitFor()
+    await fontSearch.press('Escape')
+    assert.equal(await field('font.family').inputValue(), 'Georgia, serif')
+    await page.evaluate(() => {
+      window.fontFixture = [['Arial'], ['Georgia'], ['Microsoft YaHei', '微软雅黑'], ['Calibri'],
+        ['Courier New'], ['Consolas'], ['Cambria'], ['Cascadia Mono'], ['Times New Roman']]
+    })
+    await chooseFont.click()
+    await fontSearch.fill('微软雅黑')
+    await typePanel.getByRole('listbox').getByRole('option', { name: /Microsoft YaHei/ }).waitFor()
+    assert.equal(await options.count(), 1)
+    await fontSearch.fill('yaHEI')
+    assert.equal(await options.count(), 1)
+    await fontSearch.fill('')
+    await typePanel.getByRole('option', { name: 'Consolas' }).hover()
+    assert.equal(await typeface(), 'Consolas, serif')
+    assert.equal(await field('font.family').inputValue(), 'Georgia, serif')
+    await fontSearch.fill('unavailable family')
+    assert.equal(await options.count(), 0)
+    await fontSearch.fill('C')
+    await fontSearch.press('ArrowDown')
+    const selectedFont = await typePanel.locator('[role=option][aria-selected=true]').evaluate(el => {
+      const preview = el.querySelector('.vsidian-font-preview')
+      return { name: preview.dataset.family, width: preview.getBoundingClientRect().width,
+        family: getComputedStyle(preview).fontFamily, bg: getComputedStyle(el).backgroundColor }
+    })
+    assert.ok(selectedFont.width > 0 && selectedFont.family.includes(selectedFont.name))
+    assert.notEqual(selectedFont.bg, 'rgba(0, 0, 0, 0)')
+    assert.ok((await typeface()).includes(selectedFont.name))
+    await page.screenshot({ path: path.join(artifacts, `font-picker-${theme}.jpg`), quality: 82 })
+    await fontSearch.press('Escape')
+    assert.equal(await typeface(), 'Georgia, serif')
+    assert.equal(await page.evaluate(() => window.savedSettings['appearance.font.family']), 'Georgia, serif')
+    await field('font.family').press('ArrowDown')
+    await fontSearch.fill('arial')
+    await fontSearch.press('Enter')
+    assert.equal(await field('font.family').inputValue(), 'Arial, serif', errors.join('; '))
+    await page.waitForFunction(() => window.savedSettings['appearance.font.family'] === 'Arial, serif')
+    assert.equal(await typeface(), 'Arial, serif')
+    await chooseFont.click()
+    await fontSearch.fill('Georgia')
+    await options.first().click()
+    await page.waitForFunction(() => window.savedSettings['appearance.font.family'] === 'Georgia, serif')
+    assert.equal(await fontsRequested(), 2, '空结果可重试，成功后在当前页面复用')
+    const sampleFamily = selector => sample.locator(selector).evaluate(el => getComputedStyle(el).fontFamily)
+    for (const [key, selector, manual, chosen, fallback] of [
+      ['font.headingFamily', 'strong', 'Cambria', 'Arial', 'serif'],
+      ['font.codeFamily', 'code', 'Courier', 'Consolas', 'monospace'],
+    ]) {
+      const manualText = manual + ', ' + fallback
+      await field(key).fill(manualText)
+      assert.equal(await sampleFamily(selector), manualText)
+      await field(key).press('Enter')
+      await page.waitForFunction(([k, v]) => window.savedSettings['appearance.' + k] === v, [key, manualText])
+      await fontButton(key).click()
+      await fontSearch.fill(chosen.toLowerCase())
+      assert.equal(await sampleFamily(selector), chosen + ', ' + fallback)
+      assert.equal(await typeface(), 'Georgia, serif')
+      await fontSearch.press('Escape')
+      assert.equal(await sampleFamily(selector), manualText)
+      await field(key).press('ArrowDown')
+      await fontSearch.fill(chosen)
+      await fontSearch.press('Enter')
+      await page.waitForFunction(([k, v]) => window.savedSettings['appearance.' + k] === v, [key, chosen + ', ' + fallback])
+    }
+    assert.equal(await fontsRequested(), 2, '三行复用一次成功的字体请求')
+    assert.equal(await sampleFamily('strong'), 'Arial, serif')
+    assert.equal(await sampleFamily('code'), 'Consolas, monospace')
+    const drag = await field('font.size').evaluate(el => {
+      el.value = '18'
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      const preview = () => getComputedStyle(document.querySelector('.vsidian-type-sample')).fontSize
+      const before = preview()
+      // 前一项的异步回显可能落在拖动中间，不能将滑条和样张冲回旧值。
+      window.dispatchEvent(new MessageEvent('message', { source: window,
+        data: { kind: 'settings.changed', values: window.savedSettings } }))
+      return { before, after: preview(), value: el.value }
+    })
+    assert.deepEqual(drag, { before: '18px', after: '18px', value: '18' })
+    assert.equal(await page.evaluate(() => window.savedSettings['appearance.font.size']), undefined)
+    await field('font.size').dispatchEvent('change')
+    await field('spacing.lineHeight').press('ArrowRight')
+    await page.waitForFunction(() => window.savedSettings['appearance.spacing.lineHeight'] === 1.05)
+    await field('spacing.lineHeight').fill('1.65')
+    await field('spacing.letterSpacing').press('ArrowRight')
+    await page.waitForFunction(() => window.savedSettings['appearance.spacing.letterSpacing'] === 0)
+    await field('spacing.letterSpacing').press('ArrowRight')
+    await field('spacing.priority').selectOption('fallback')
+    await field('colors.primary').fill('#126789')
+    await field('colors.primary').press('Tab')
+    await page.waitForFunction(() => window.savedSettings['appearance.colors.primary'] === '#126789')
+    const pickers = typePanel.locator('input[type=color]')
+    assert.equal(await pickers.first().inputValue(), '#126789')
+    await pickers.last().fill('#854392')
+    await page.waitForFunction(() => window.savedSettings['appearance.colors.secondary'] === '#854392')
+    assert.equal(await field('colors.secondary').inputValue(), '#854392')
+    assert.equal(await sample.locator('strong').evaluate(el => getComputedStyle(el).color), 'rgb(18, 103, 137)')
+    assert.equal(await sample.evaluate(el => getComputedStyle(el).letterSpacing), '0.1px')
+    assert.equal(await page.evaluate(() => window.savedSettings['appearance.spacing.priority']), 'fallback')
+    await page.setViewportSize({ width: 1100, height: 1200 })
+    await typePanel.evaluate(el => el.closest('.vsidian-settings-main').scrollTop = 0)
+    await page.screenshot({ path: path.join(artifacts, `typography-${theme}.jpg`), quality: 80 })
+    await page.setViewportSize({ width: 390, height: 800 })
+    await chooseFont.click()
+    await options.first().waitFor()
+    const menuBounds = await typePanel.locator('.vsidian-searchable-menu').boundingBox()
+    assert.ok(menuBounds.width > 0 && menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 390)
+    await typePanel.locator('.vsidian-type-font .vsidian-settings-item-title').first().click()
+    assert.equal(await fontSearch.isVisible(), false)
+    // 全幅组头负边距使用卡片的左右内边距；交互控件须在面板内，卡片整体不得溢出。
+    const narrow = await typePanel.evaluate(el => {
+      const card = el.closest('.vsidian-settings-section-content')
+      const box = el.getBoundingClientRect()
+      return {
+        overflow: card.scrollWidth - card.clientWidth,
+        clipped: [...el.querySelectorAll('input,select,button')].filter(control => {
+          const rect = control.getBoundingClientRect()
+          return rect.left < box.left || rect.right > box.right
+        }).map(control => control.outerHTML),
+      }
+    })
+    assert.deepEqual(narrow, { overflow: 0, clipped: [] })
+    await page.setViewportSize({ width: 1100, height: 720 })
+    await search.fill(zhCn['typography.secondary'])
+    await page.locator('.vsidian-settings-result').getByText(zhCn['typography.secondary'], { exact: true }).first().click()
+    assert.equal(await primaryTabs.nth(1).getAttribute('aria-selected'), 'true')
+    assert.equal(await field('colors.secondary').inputValue(), '#854392')
+    assert.equal(await field('font.headingFamily').inputValue(), 'Arial, serif')
+    assert.equal(await field('font.codeFamily').inputValue(), 'Consolas, monospace')
+    await typePanel.getByRole('button', { name: zhCn['typography.reset'] }).click()
+    await page.waitForFunction(() => window.savedSettings['appearance.colors.primary'] === '')
+    assert.equal(await field('colors.primary').inputValue(), '')
+    assert.equal(await field('font.headingFamily').inputValue(), '')
+    assert.equal(await field('font.codeFamily').inputValue(), '')
+    assert.equal(await field('font.size').getAttribute('aria-valuetext'), zhCn['typography.auto'])
+    assert.equal(await field('spacing.priority').inputValue(), 'override')
+    await primaryTabs.nth(1).press('ArrowRight')
+    assert.deepEqual(await primaryPaint(), [inactivePrimary, inactivePrimary, activePrimary])
     assert.deepEqual(await visibleSecondary.allTextContents(), [
       zhCn['appearance.tabManage'], zhCn['styleRef.tabOverview'], zhCn['styleRef.tabDetail'],
     ])

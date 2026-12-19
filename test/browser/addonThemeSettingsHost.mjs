@@ -190,6 +190,41 @@ try {
   await preview(AQUA)
   console.log('[PASS] 内置灯牌独立渲染，旧组件灯牌经真实编辑器取图；预览未改选')
   console.log(`[PASS] #602 设置页主题目录经真宿主转发回填：aqua 候选可见可用（来源徽章 ${JSON.stringify(sample.aquaSource)}，单选共 ${sample.count} 项）`)
+  // 同一设置页上的真实系统字体目录：不能用预设清单或模拟回包代替。
+  await evalWorld('document.querySelector(\'[data-primary="typography"]\').click()')
+  await evalWorld(`document.querySelector('[data-setting-key="appearance.font.family"] + button').click()`)
+  const fontProbe = await waitFor('本机字体及样字绘制', `(() => {
+    const items = [...document.querySelectorAll('.vsidian-searchable-menu [role=option] .vsidian-font-preview')]
+    const preview = items[0]
+    if (!preview || !preview.getBoundingClientRect().height) return null
+    return { count: items.length, painted: getComputedStyle(preview).fontFamily.includes(preview.dataset.family) }
+  })()`)
+  assert.ok(fontProbe.painted)
+  console.log('[PASS] 设置页系统字体加载并按族名绘制样字，候选数', fontProbe.count)
+  // 用现有字体确认真实保存。移除菜单时触发的同步 blur 不能吞掉 Enter。
+  const choice = await evalWorld(`(() => {
+    const rows = [...document.querySelectorAll('.vsidian-searchable-menu [role=option] .vsidian-font-preview')]
+    const name = rows.find(row => row.dataset.family.includes(' '))?.dataset.family ?? rows[0].dataset.family
+    const search = document.querySelector('.vsidian-searchable-menu input')
+    search.value = name
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    const selected = document.querySelector('.vsidian-searchable-menu [aria-selected=true] .vsidian-font-preview').dataset.family
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    return selected
+  })()`)
+  await evalWorld(`(() => {
+    const nav = '.vsidian-settings-nav-items > button'
+    const title = document.querySelector('.vsidian-settings-nav-item[aria-current=page]').textContent
+    document.querySelector(nav).click()
+    ;[...document.querySelectorAll(nav)].find(b => b.textContent === title).click()
+    document.querySelector('[data-primary=typography]').click()
+  })()`)
+  const saved = await waitFor('系统字体经宿主保存后重进设置页回显',
+    'document.querySelector(\'[data-setting-key="appearance.font.family"]\').value')
+  assert.ok(saved.includes(choice))
+  const family = await evalWorld('getComputedStyle(document.querySelector(".vsidian-type-sample")).fontFamily')
+  assert.ok(family.includes(choice))
+  console.log('[PASS] 选中的字体经真实设置回执保存并重挂样张')
   writeFileSync(path.join(dir, 'done'), '')
   const code = await host
   assert.equal(code, 0, '宿主应正常退出（伴随套件无失败）')

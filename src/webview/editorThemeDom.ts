@@ -4,6 +4,7 @@ import {
   EDITOR_THEME_ATTR, EDITOR_THEME_DEFAULT, builtinEditorThemes, normalizeEditorTheme,
   type EditorThemeEntry, type EditorThemeId, type EditorThemeStyle,
 } from '../shared/editorThemes'
+import { sanitizeStoredSettings, TYPOGRAPHY_SETTINGS, type SettingsPayload } from '../shared/settings'
 
 const overrides = new WeakMap<HTMLElement, string[]>()
 
@@ -57,4 +58,56 @@ export function applyEditorThemeToDocument(value: unknown, doc: Document = docum
   const theme = resolveEditorTheme(value, entries)
   paintEditorTheme(doc.documentElement, doc.body, theme.style)
   return theme.themeRef
+}
+
+/** 设置页样张与两种编辑视图取同一组值。首档/空值不声明属性，保留原有继承链。 */
+export function typographyStyles(values: SettingsPayload) {
+  const settings = sanitizeStoredSettings(TYPOGRAPHY_SETTINGS, values)
+  const styles: Record<string, string> = {}
+  for (const def of TYPOGRAPHY_SETTINGS) {
+    const value = settings[def.key]
+    if (value === def.default || def.type === 'string' && 'enum' in def) continue
+    styles[def.key] = String(value) + (def.type === 'number' && def.unit === 'px' ? 'px' : '')
+  }
+  return {
+    family: styles['appearance.font.family'] ?? '',
+    heading: styles['appearance.font.headingFamily'] ?? '',
+    code: styles['appearance.font.codeFamily'] ?? '',
+    size: styles['appearance.font.size'] ?? '',
+    height: styles['appearance.spacing.lineHeight'] ?? '',
+    tracking: styles['appearance.spacing.letterSpacing'] ?? '',
+    primary: styles['appearance.colors.primary'] ?? '',
+    secondary: styles['appearance.colors.secondary'] ?? '',
+  }
+}
+
+/** 只写私有值与开关，层叠由 main.css 负责，不生成含用户输入的 CSS 规则。 */
+export function applyTypography(values: SettingsPayload, root = document.documentElement): boolean {
+  const styles = typographyStyles(values)
+  let changed = false
+  const apply = (name: keyof typeof styles, group: string) => {
+    const value = styles[name]
+    const variable = '--_vsidian-type-' + name
+    const attr = 'data-vsidian-type-' + name
+    const priority = values['appearance.' + group + '.priority'] === 'fallback' ? 'fallback' : 'override'
+    if (!value) {
+      if (!root.hasAttribute(attr)) return
+      root.removeAttribute(attr)
+      root.style.removeProperty(variable)
+    } else {
+      if (root.getAttribute(attr) === priority && root.style.getPropertyValue(variable) === value) return
+      root.style.setProperty(variable, value)
+      root.setAttribute(attr, priority)
+    }
+    changed = true
+  }
+  apply('family', 'font')
+  apply('heading', 'font')
+  apply('code', 'font')
+  apply('size', 'font')
+  apply('height', 'spacing')
+  apply('tracking', 'spacing')
+  apply('primary', 'colors')
+  apply('secondary', 'colors')
+  return changed
 }

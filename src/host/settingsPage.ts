@@ -25,6 +25,7 @@ import { LOCALE_MESSAGES, type LocaleCode } from '../shared/locales'
 import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
+import { systemFontFamilies } from './systemFonts'
 import type { PermissionWiring } from './permissionWiring'
 import { APPEARANCE_EDITOR_THEME_KEY, APPEARANCE_THEME_KEY, type SettingsPayload } from '../shared/settings'
 import { editorThemeHtmlAttr, normalizeEditorTheme, type EditorThemeId } from '../shared/editorThemes'
@@ -295,6 +296,17 @@ export function createSettingsPage(
             requestId: message.requestId, ok: saved.ok,
             ...(!saved.ok ? { reason: saved.reason, conflicts: saved.conflicts } : {}),
           })
+        })
+        return
+      }
+      case 'settings.fonts.get': {
+        if (!current) return
+        if (vscode.env.remoteName || vscode.env.uiKind === vscode.UIKind.Web) {
+          void current.webview.postMessage({ kind: 'settings.fonts', families: null })
+          return
+        }
+        void systemFontFamilies().catch(() => []).then(families => {
+          if (panel === current) void current.webview.postMessage({ kind: 'settings.fonts', families })
         })
         return
       }

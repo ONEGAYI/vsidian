@@ -9,6 +9,7 @@ import type { MessageKey } from '../shared/locales/en'
 import { bindLocale } from './localeDom'
 import { REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import { CalloutSourceSettings } from './calloutSourceSettings'
+import { FontFamilyPicker } from './fontFamilyPicker'
 import { isHostToWebview } from '../shared/protocol'
 import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
 import {
@@ -26,6 +27,7 @@ import {
   SHOW_LINE_NUMBERS_KEY,
   GIT_GUTTER_KEY,
   isSettingEnabled,
+  validAppearanceText,
   type SettingDefinition,
   type SettingsPayload,
   type SettingsPayloadValue,
@@ -81,6 +83,8 @@ export interface SettingsPageSection {
   entries: readonly { id: string; title: string; description?: string; searchAlias?: string }[]
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void
+  /** 标准行装配完成或收到权威回显后，更新依赖控件当前值的样张。 */
+  syncControls?(): void
   /**
    * #354 T05 侧栏大组贡献（可选）：本分页向侧栏「选项」大组之外贡献
    *  大组。视图渲染侧栏时拉取；贡献数据变化后由分页经构造注入的
@@ -100,6 +104,8 @@ export interface SettingsPageSection {
     prefixes: readonly string[]
     /** 页签内标准组挂载点；缺省仍在分页自有内容之前装配独立卡片。 */
     target?: string
+    /** 枚举控件与组头同行，不额外占一行。 */
+    headerSelectKey?: string
   }[]
   /**
    * bare 装配（2026-10-12 验收反馈，附加组件页先例）：分页内容不套
@@ -458,6 +464,9 @@ export class SettingsPageView {
   /** 当前分组；undefined = 尚未选择（回落首个分类，#96 general 组置顶） */
   private active: string | undefined
   private pending = 0
+  /** input 到 change 之间是本地预览，其他设置的异步回显不能冲掉尚未提交的值。 */
+  private readonly previewDrafts = new WeakSet<HTMLInputElement>()
+  private readonly fontPicker = new FontFamilyPicker(() => this.bridge.postMessage({ kind: 'settings.fonts.get' }))
   private saveFailed = false
   private readonly calloutSources = new CalloutSourceSettings((id, addonId) => {
     if (this.status) this.status.textContent = t('settings.saving')
@@ -647,6 +656,10 @@ export class SettingsPageView {
 
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message)) return
+    if (message.kind === 'settings.fonts') {
+      this.fontPicker.receive(message.families)
+      return
+    }
     if (message.kind === 'addonCallouts.snapshot' || message.kind === 'addons.state') {
       const changed = message.kind === 'addons.state'
         ? this.calloutSources.updateLabels(message.addons)
@@ -678,6 +691,7 @@ export class SettingsPageView {
       }
       // 同步值不重建分页，也不夺走搜索框和开关的键盘焦点。
       for (const box of this.listEl?.querySelectorAll<HTMLInputElement>('input[data-setting-key]') ?? []) {
+        if (this.previewDrafts.has(box)) continue
         const def = this.defs.find((d) => d.key === box.dataset.settingKey)!
         if (def.type === 'number') {
           // #175 滑块：值、值文本与 aria-valuetext 就地同步（铺满档显示词）。
@@ -691,6 +705,9 @@ export class SettingsPageView {
           // #161 控件分型回显：checkbox 用 checked；自由文本 text input 用
           // value（同一 data-setting-key 选择器命中两类控件）
           box.value = String(this.value(def))
+          box.setCustomValidity('')
+          const picker = box.parentElement?.querySelector<HTMLInputElement>('input[type=color]')
+          if (picker) this.syncColorPicker(picker, box.value)
         } else {
           box.checked = this.value(def) === true
         }
@@ -703,9 +720,17 @@ export class SettingsPageView {
           this.setControlDisabled(select, select.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`), !isSettingEnabled(this.defs, this.values ?? {}, def))
         }
       }
+      this.sections.find(section => section.id === this.active)?.syncControls?.()
     }
   }
   getValues(): SettingsPayload | undefined { return this.values }
+
+  saveSettings(values: SettingsPayload): void {
+    if (!this.pending) this.saveFailed = false
+    this.pending++
+    if (this.status) this.status.textContent = t('settings.saving')
+    this.bridge.postMessage({ kind: 'settings.set', values })
+  }
   private value(def: SettingDefinition): SettingsPayloadValue {
     const raw = this.values?.[def.key]
     if (def.type === 'boolean') {
@@ -1162,8 +1187,21 @@ export class SettingsPageView {
         title.append(document.createTextNode(t(group.titleKey)))
         container.append(title)
         if (!group.target) list.insertBefore(container, content)
-        this.renderDefItems(container, defs, focusEntry)
+        const header = defs.find(def => def.key === group.headerSelectKey)
+        if (header?.type === 'string' && 'enum' in header) {
+          const select = this.buildSelect(header)
+          select.dataset.settingKey = header.key
+          select.setAttribute('aria-label', t(header.titleKey))
+          title.append(select)
+          if (focusEntry === header.key) {
+            title.classList.add('vsidian-settings-item-located')
+            select.focus()
+            title.scrollIntoView?.({ block: 'nearest' })
+          }
+        }
+        this.renderDefItems(container, defs.filter(def => def !== header), focusEntry)
       }
+      section.syncControls?.()
       if (section.bare && !dispose && !content.hasChildNodes()) content.remove()
       return
     }
@@ -1267,7 +1305,9 @@ export class SettingsPageView {
   private renderDefItems(list: HTMLElement, defs: readonly SettingDefinition[], focusEntry?: string): void {
     for (const def of defs) {
       const item = element('div', SETTINGS_PAGE_CLASS_NAMES.item)
-      const label = element('label', 'vsidian-settings-item-label')
+      // 组合输入的按钮和文本框各自命名，不放进同一 label。
+      const format = def.type === 'string' && !('enum' in def) ? def.format : undefined
+      const label = element(format ? 'div' : 'label', 'vsidian-settings-item-label')
       const text = element('span', 'vsidian-settings-item-copy')
       text.append(element('span', SETTINGS_PAGE_CLASS_NAMES.itemTitle, t(def.titleKey)))
       // #93 控件分流：boolean → 复选开关；string 枚举 → 下拉（enum 顺序即
@@ -1296,7 +1336,19 @@ export class SettingsPageView {
       }
       control.dataset.settingKey = def.key
       control.setAttribute('aria-label', t(def.titleKey))
-      if (rangeReadout) {
+      if (control instanceof HTMLInputElement && (def.type === 'number' && def.minLabelKey || format)) {
+        const input = control
+        label.addEventListener('input', event => {
+          if (event.target === input || format === 'color') this.previewDrafts.add(input)
+        })
+        label.addEventListener('change', () => this.previewDrafts.delete(input), true)
+        label.addEventListener('focusout', () => this.previewDrafts.delete(input))
+      }
+      if (format === 'fontFamily' && control instanceof HTMLInputElement) {
+        label.append(text, this.fontPicker.wrap(control, () => this.sections.find(s => s.id === this.active)?.syncControls?.()))
+      } else if (format === 'color' && control instanceof HTMLInputElement) {
+        label.append(text, this.buildColorInput(def.titleKey, def.key, control))
+      } else if (rangeReadout) {
         const wrap = element('span', SETTINGS_PAGE_CLASS_NAMES.rangeWrap)
         wrap.append(control, rangeReadout)
         label.append(text, wrap)
@@ -1313,6 +1365,29 @@ export class SettingsPageView {
     }
   }
 
+  private syncColorPicker(picker: HTMLInputElement, value: string): void {
+    const hasColor = !!value && validAppearanceText('color', value)
+    if (hasColor) picker.value = value
+    picker.classList.toggle('vsidian-color-auto', !hasColor)
+  }
+
+  private buildColorInput(titleKey: string, key: string, input: HTMLInputElement): HTMLElement {
+    const wrap = element('span', 'vsidian-settings-color')
+    const picker = element('input', '')
+    picker.type = 'color'
+    picker.setAttribute('aria-label', t('typography.pick', { color: t(titleKey) }))
+    this.syncColorPicker(picker, input.value)
+    picker.addEventListener('input', () => {
+      input.value = picker.value
+      input.setCustomValidity('')
+      this.syncColorPicker(picker, input.value)
+    })
+    picker.addEventListener('change', () => this.saveSettings({ [key]: picker.value }))
+    input.addEventListener('input', () => this.syncColorPicker(picker, input.value))
+    wrap.append(picker, input)
+    return wrap
+  }
+
   /** 依赖禁用态落盘：控件 disabled + 条目灰化类（与否反之） */
   private setControlDisabled(control: HTMLInputElement | HTMLSelectElement, item: Element | null, disabled: boolean): void {
     control.disabled = disabled
@@ -1323,12 +1398,7 @@ export class SettingsPageView {
     const box = element('input', SETTINGS_PAGE_CLASS_NAMES.checkbox)
     box.type = 'checkbox'
     box.checked = this.value(def) === true
-    box.addEventListener('change', () => {
-      if (!this.pending) this.saveFailed = false
-      this.pending++
-      if (this.status) this.status.textContent = t('settings.saving')
-      this.bridge.postMessage({ kind: 'settings.set', values: { [def.key]: box.checked } })
-    })
+    box.addEventListener('change', () => this.saveSettings({ [def.key]: box.checked }))
     return box
   }
 
@@ -1358,12 +1428,7 @@ export class SettingsPageView {
       select.append(option)
     }
     select.value = current
-    select.addEventListener('change', () => {
-      if (!this.pending) this.saveFailed = false
-      this.pending++
-      if (this.status) this.status.textContent = t('settings.saving')
-      this.bridge.postMessage({ kind: 'settings.set', values: { [def.key]: select.value } })
-    })
+    select.addEventListener('change', () => this.saveSettings({ [def.key]: select.value }))
     return select
   }
 
@@ -1377,11 +1442,20 @@ export class SettingsPageView {
     input.type = 'text'
     input.value = String(this.value(def))
     input.maxLength = def.maxLength
+    if (def.format) {
+      input.placeholder = t('typography.auto')
+      input.addEventListener('input', () => input.setCustomValidity(''))
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing) input.blur()
+      })
+    }
     input.addEventListener('change', () => {
-      if (!this.pending) this.saveFailed = false
-      this.pending++
-      if (this.status) this.status.textContent = t('settings.saving')
-      this.bridge.postMessage({ kind: 'settings.set', values: { [def.key]: input.value } })
+      if (def.format && !validAppearanceText(def.format, input.value.trim())) {
+        input.setCustomValidity(t(def.format === 'color' ? 'typography.invalidColor' : 'typography.invalidFamily'))
+        input.reportValidity()
+        return
+      }
+      this.saveSettings({ [def.key]: input.value })
     })
     return input
   }
@@ -1406,17 +1480,13 @@ export class SettingsPageView {
     const readout = element('span', SETTINGS_PAGE_CLASS_NAMES.rangeValue, this.numberValueText(def, shown))
     this.syncRangeDisplay(def, input, shown, readout)
     input.addEventListener('input', () => this.syncRangeDisplay(def, input, Number(input.value), readout))
-    input.addEventListener('change', () => {
-      if (!this.pending) this.saveFailed = false
-      this.pending++
-      if (this.status) this.status.textContent = t('settings.saving')
-      this.bridge.postMessage({ kind: 'settings.set', values: { [def.key]: Number(input.value) } })
-    })
+    input.addEventListener('change', () => this.saveSettings({ [def.key]: Number(input.value) }))
     return { input, readout }
   }
 
   /** 滑块值显示文本：0 且定义有 zeroLabelKey 时取词（铺满档），否则原值 + 单位后缀 */
   private numberValueText(def: NumberSettingDefinitionLike, value: number): string {
+    if (value === def.min && def.minLabelKey) return t(def.minLabelKey)
     if (value === 0 && def.zeroLabelKey) {
       return t(def.zeroLabelKey)
     }

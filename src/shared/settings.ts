@@ -105,6 +105,7 @@ export interface StringTextSettingDefinition extends SettingDefinitionBase {
   default: string
   /** 值长度上限（正整数；default 与存量/补丁值均不得超限） */
   maxLength: number
+  format?: 'fontFamily' | 'color'
 }
 
 /**
@@ -130,6 +131,8 @@ export interface NumberSettingDefinition extends SettingDefinitionBase {
    * （schema 不特判 0），显示归渲染层经本键取词（注册表驱动，无逐项特判）。
    */
   zeroLabelKey?: MessageKey
+  /** 滑条首档保留为自动值，不作为实际尺寸。 */
+  minLabelKey?: MessageKey
   /** 可选：静态单位后缀（如 'px'） */
   unit?: string
   /** 可选：随界面语言变化的单位后缀，优先于 unit */
@@ -251,6 +254,42 @@ export function appearanceThemePatch(themeRef: string): Record<string, string> {
  */
 export const APPEARANCE_EDITOR_THEME_KEY = 'appearance.editorTheme'
 export const APPEARANCE_EDITOR_THEME_DEFAULT: EditorThemeId = EDITOR_THEME_DEFAULT
+
+const priority = (key: string, titleKey: MessageKey): StringEnumSettingDefinition => ({
+  key, titleKey, type: 'string', enum: ['override', 'fallback'], default: 'override',
+  optionLabelKeys: { override: 'typography.override', fallback: 'typography.fallback' },
+})
+
+const fontFamily = (key: string, titleKey: MessageKey, descriptionKey: MessageKey): StringTextSettingDefinition => ({
+  key, type: 'string', default: '', maxLength: 256, format: 'fontFamily', titleKey, descriptionKey,
+})
+
+/** 每条滑杆的首档是「自动」，空文本也不参与层叠。 */
+export const TYPOGRAPHY_SETTINGS: readonly SettingDefinition[] = [
+  priority('appearance.font.priority', 'typography.fontPriority'),
+  fontFamily('appearance.font.family', 'typography.family', 'typography.familyHint'),
+  fontFamily('appearance.font.headingFamily', 'typography.headingFamily', 'typography.headingHint'),
+  fontFamily('appearance.font.codeFamily', 'typography.codeFamily', 'typography.codeHint'),
+  { key: 'appearance.font.size', type: 'number', min: 9, max: 32, step: 1, default: 9,
+    titleKey: 'typography.size', minLabelKey: 'typography.auto', unit: 'px' },
+  priority('appearance.spacing.priority', 'typography.spacingPriority'),
+  { key: 'appearance.spacing.lineHeight', type: 'number', min: 1, max: 2.5, step: 0.05, default: 1,
+    titleKey: 'typography.lineHeight', minLabelKey: 'typography.auto', unit: '×' },
+  { key: 'appearance.spacing.letterSpacing', type: 'number', min: -0.1, max: 4, step: 0.1, default: -0.1,
+    titleKey: 'typography.letterSpacing', minLabelKey: 'typography.auto', unit: 'px' },
+  priority('appearance.colors.priority', 'typography.colorPriority'),
+  { key: 'appearance.colors.primary', type: 'string', default: '', maxLength: 7, format: 'color',
+    titleKey: 'typography.primary', descriptionKey: 'typography.primaryHint' },
+  { key: 'appearance.colors.secondary', type: 'string', default: '', maxLength: 7, format: 'color',
+    titleKey: 'typography.secondary', descriptionKey: 'typography.secondaryHint' },
+]
+
+/** 只接受字体名列表与实色；设置不承担 CSS 片段功能。 */
+export function validAppearanceText(format: 'fontFamily' | 'color', value: string): boolean {
+  if (!value) return true
+  if (format === 'color') return /^#[\da-f]{6}$/i.test(value)
+  return value.split(',').every(part => /^(?:[\p{L}\p{M}\p{N} _.-]+|"[^";{}\\\r\n]+"|'[^';{}\\\r\n]+')$/u.test(part.trim()))
+}
 
 export function appearanceEditorThemePatch(themeId: EditorThemeId): Record<string, string> {
   return {
@@ -776,6 +815,7 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     titleKey: 'setting.editorTheme.title',
     descriptionKey: 'setting.editorTheme.description',
   },
+  ...TYPOGRAPHY_SETTINGS,
   {
     key: SYMBOL_AUTOCOMPLETE_KEY,
     type: 'boolean',
@@ -1562,8 +1602,11 @@ function normalizeSettingValue(def: SettingDefinition, value: unknown): Settings
     return typeof value === 'number' && Number.isFinite(value) && value >= def.min && value <= def.max ? value : undefined
   }
   if (def.key === APPEARANCE_EDITOR_THEME_KEY) return isEditorThemeId(value) ? value : undefined
-  return typeof value === 'string' && ('enum' in def ? def.enum.includes(value) : value.length <= def.maxLength)
-    ? value : undefined
+  if (typeof value !== 'string') return undefined
+  if ('enum' in def) return def.enum.includes(value) ? value : undefined
+  if (value.length > def.maxLength) return undefined
+  if (!def.format) return value
+  return validAppearanceText(def.format, value.trim()) ? value.trim() : undefined
 }
 
 /** 按定义表产出默认值快照 */

@@ -2,7 +2,8 @@
 // id，由同一份分组表确定两层选中态；保留既有 data-tab 和面板类名。
 import { t } from '../shared/i18n'
 import { mountSettingsTabs } from './settingsTabs'
-import { APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
+import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
+import { typographyStyles } from './editorThemeDom'
 import type { SettingsPageSection } from './settingsPageView'
 import type { EditorThemeSelectionSection } from './editorThemeSettings'
 import { CssSnippetSettingsSection } from './cssSnippetSettings'
@@ -11,17 +12,22 @@ import type { ThemeSelectionSection } from './themeSettings'
 
 const APPEARANCE_GROUPS = [
   { id: 'themes', label: 'appearance.tabThemes', tabs: ['editorTheme', 'presets'] },
+  { id: 'typography', label: 'appearance.typography', tabs: ['typography'] },
   { id: 'css', label: 'cssSnippets.title', tabs: ['cssSnippets', 'overview', 'detail'] },
 ] as const
 type AppearanceGroup = typeof APPEARANCE_GROUPS[number]
 export type AppearanceTab = AppearanceGroup['tabs'][number]
 
-/**
- * 搜索定位路由（纯函数）：focusEntry 按条目归属映射到外观页内页签。
- */
+const typographyGroups = [
+  { id: 'font', titleKey: 'typography.font', icon: 'editing' },
+  { id: 'spacing', titleKey: 'typography.spacing', icon: 'sliders' },
+  { id: 'colors', titleKey: 'typography.colors', icon: 'palette' },
+] as const
+
 export function routeAppearanceTab(focusEntry?: string): AppearanceTab {
   if (!focusEntry) return 'editorTheme'
   if (focusEntry === APPEARANCE_EDITOR_THEME_KEY) return 'editorTheme'
+  if (typographyGroups.some(g => focusEntry.startsWith(`appearance.${g.id}.`))) return 'typography'
   if (focusEntry.startsWith('appearance.')) return 'presets'
   if (focusEntry === 'directory' || focusEntry.startsWith('snippet:')) return 'cssSnippets'
   if (focusEntry === 'overview') return 'overview'
@@ -34,12 +40,18 @@ export class AppearanceSection implements SettingsPageSection {
   readonly icon = 'palette' as const
   get title(): string { return t('appearance.title') }
   get description(): string { return t('appearance.description') }
+  readonly defsGroups = typographyGroups.map(({ id, titleKey, icon }) => ({
+    titleKey, icon, prefixes: [`appearance.${id}.`], target: `.vsidian-type-${id}`,
+    headerSelectKey: `appearance.${id}.priority`,
+  }))
+  syncControls?: () => void
 
   constructor(
     private readonly editorThemes: EditorThemeSelectionSection,
     private readonly themes: ThemeSelectionSection,
     private readonly snippets: CssSnippetSettingsSection,
     private readonly styleRef: StyleReferenceSection,
+    private readonly resetTypography?: () => void,
   ) {}
 
   /** 当前页内页签（会话内恢复）：切页签时记录；无定位时按它呈现 */
@@ -81,6 +93,58 @@ export class AppearanceSection implements SettingsPageSection {
     this.styleRef.ensureLoaded()
   }
 
+  private typographyPanel(): HTMLElement {
+    const panel = document.createElement('div')
+    panel.className = 'vsidian-appearance-typography'
+    const actions = document.createElement('div')
+    actions.className = 'vsidian-type-actions'
+    actions.textContent = t('typography.hint')
+    if (this.resetTypography) {
+      const reset = document.createElement('button')
+      reset.type = 'button'
+      reset.textContent = t('typography.reset')
+      reset.addEventListener('click', this.resetTypography)
+      actions.append(reset)
+    }
+    const sample = document.createElement('div')
+    sample.className = 'vsidian-type-sample'
+    sample.setAttribute('role', 'group')
+    sample.setAttribute('aria-label', t('typography.preview'))
+    const title = document.createElement('strong')
+    title.textContent = t('typography.sampleTitle')
+    const topic = document.createElement('b')
+    topic.textContent = t('typography.sampleTopic')
+    const heading = document.createElement('div')
+    heading.append(title, ' · ', topic)
+    const code = document.createElement('code')
+    code.textContent = t('typography.sampleCode')
+    sample.append(heading, t('typography.sampleText'), document.createElement('br'), code)
+    panel.append(actions, sample)
+    for (const { id } of typographyGroups) {
+      const section = document.createElement('div')
+      section.className = 'vsidian-type-' + id
+      panel.append(section)
+    }
+    // input 阶段仅预览；change 后由标准设置行保存，失败回显同样刷新样张。
+    this.syncControls = () => {
+      const values: SettingsPayload = {}
+      for (const input of panel.querySelectorAll<HTMLInputElement>('input[data-setting-key]')) {
+        values[input.dataset.settingKey!] = input.type === 'range' ? Number(input.value) : input.dataset.previewFont ?? input.value
+      }
+      const style = typographyStyles(values)
+      sample.style.fontFamily = style.family
+      heading.style.fontFamily = style.heading
+      code.style.fontFamily = style.code
+      sample.style.fontSize = style.size
+      sample.style.lineHeight = style.height
+      sample.style.letterSpacing = style.tracking
+      title.style.color = style.primary
+      topic.style.color = style.secondary
+    }
+    panel.addEventListener('input', this.syncControls)
+    return panel
+  }
+
   mount(parent: HTMLElement, focusEntry?: string): () => void {
     parent.replaceChildren()
     const tab = focusEntry ? routeAppearanceTab(focusEntry) : this.activeTab
@@ -97,13 +161,18 @@ export class AppearanceSection implements SettingsPageSection {
       const card = document.createElement('div')
       card.className = 'vsidian-settings-section-content'
       const label = t(group.label)
+      // 排版只有一个视图，主选项卡直接控制整张卡片，不重复显示同名次级选项卡。
+      if (group.id === 'typography') {
+        card.append(this.typographyPanel())
+        return { id: group.id, label, panel: card, tabs: group.tabs }
+      }
       const tabs = group.tabs.map(id => {
         const panel = document.createElement('div')
         panel.className = views[id].className
         panels.set(id, panel)
         return { id, label: views[id].label, panel }
       })
-      const select = mountSettingsTabs(card, 'secondary', label, tabs, id => setTab(id))
+      const select = mountSettingsTabs<AppearanceTab>(card, 'secondary', label, tabs, id => setTab(id))
       return { id: group.id, label, panel: card, tabs: group.tabs, select }
     })
     const selectPrimary = mountSettingsTabs(parent, 'primary', this.title, groups, id => {
@@ -118,7 +187,7 @@ export class AppearanceSection implements SettingsPageSection {
       selectPrimary(active.id)
       this.lastTab.set(active.id, selected)
       // 隐藏分类内的面板也要标记 hidden，避免样式查询的 :has 误锁主区滚动。
-      for (const group of groups) group.select(group === active ? selected : undefined)
+      for (const group of groups) group.select?.(group === active ? selected : undefined)
       if (selected === 'overview' || selected === 'detail') this.styleRef.ensureLoaded()
       if (this.activeTab !== selected) {
         this.activeTab = selected
@@ -134,6 +203,7 @@ export class AppearanceSection implements SettingsPageSection {
     })
     setTab(tab)
     return () => {
+      this.syncControls = undefined
       disposeEditorThemes?.()
       disposeThemes?.()
       disposeSnippets?.()
