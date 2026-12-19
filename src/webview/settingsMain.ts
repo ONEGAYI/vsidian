@@ -212,6 +212,11 @@ window.addEventListener('message', (event) => {
   if (!isTrustedHostMessageSource(event.source, event.origin)) {
     return
   }
+  // 只有管理列表消费图片，避免每个分页重复校验整批 base64。
+  if (event.data?.kind === 'addons.icons') {
+    addons.handleHostMessage(event.data)
+    return
+  }
   // #351 T02 附加组件装载指令（独立于分页视图——装载器是页面级设施，
   // 代次与释放由装载器自持；指令只在 trusted 桥消息内到达）
   if (isHostToWebview(event.data) && event.data.kind === 'addonPage.directive') {

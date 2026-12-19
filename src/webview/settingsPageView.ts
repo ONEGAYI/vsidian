@@ -7,6 +7,7 @@
 import { t, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
 import { bindLocale } from './localeDom'
+import { REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import { CalloutSourceSettings } from './calloutSourceSettings'
 import { isHostToWebview } from '../shared/protocol'
 import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
@@ -291,7 +292,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  线性化），组语义收敛到内部链接生成单一职责。 */
 export type SettingsGroupIcon =
   | 'callout'
-  | 'suggestions' | 'grip'
+  | 'suggestions' | 'grip' | 'blocks'
   | 'palette' | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
   | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
   | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport' | 'info' | 'sparkles'
@@ -316,6 +317,70 @@ export function groupIcon(kind: SettingsGroupIcon): SVGSVGElement | HTMLSpanElem
     return glyph
   }
   return icon(kind)
+}
+
+/** 每次渲染创建一份列表级拖动状态。行可以只挂载筛选/分页后的子集，
+ *  但插入位置与方向键步进始终按完整顺序计算。 */
+export function createReorderHandle(
+  keys: readonly string[],
+  commit: (order: string[], moved: string) => void,
+) {
+  let dragging: number | undefined
+  let indicator: HTMLElement | undefined
+  const clear = () => {
+    if (indicator) delete indicator.dataset.drop
+    indicator = undefined
+  }
+  const move = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= keys.length) return
+    const order = [...keys]
+    const [moved] = order.splice(from, 1)
+    order.splice(to, 0, moved)
+    commit(order, moved)
+  }
+  return (row: HTMLElement, key: string, name: string) => {
+    const index = keys.indexOf(key)
+    const handle = element('button', 'vsidian-settings-grip')
+    handle.type = 'button'
+    handle.draggable = true
+    handle.dataset.tooltip = t('settings.reorder', { name })
+    handle.setAttribute('aria-label', handle.dataset.tooltip)
+    handle.setAttribute(REBUILD_FOCUS_ATTR, 'move:' + key)
+    handle.append(groupIcon('grip'))
+    handle.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      event.preventDefault()
+      move(index, index + (event.key === 'ArrowDown' ? 1 : -1))
+    })
+    handle.addEventListener('dragstart', event => {
+      dragging = index
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-vsidian-settings-row', key)
+      }
+    })
+    handle.addEventListener('dragend', () => { dragging = undefined; clear() })
+    row.addEventListener('dragover', event => {
+      if (dragging === undefined) return
+      event.preventDefault()
+      if (indicator === row) return
+      clear()
+      if (dragging === index) return
+      indicator = row
+      row.dataset.drop = dragging < index ? 'after' : 'before'
+    })
+    row.addEventListener('dragleave', event => {
+      if (indicator === row && !row.contains(event.relatedTarget as Node | null)) clear()
+    })
+    row.addEventListener('drop', event => {
+      if (dragging === undefined) return
+      event.preventDefault()
+      clear()
+      move(dragging, index)
+      dragging = undefined
+    })
+    return handle
+  }
 }
 
 export class SettingsPageView {

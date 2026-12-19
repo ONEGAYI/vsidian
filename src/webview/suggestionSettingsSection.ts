@@ -3,7 +3,7 @@ import { currentLocaleLang, t } from '../shared/i18n'
 import { isHostToWebview, type HostToWebview } from '../shared/protocol'
 import { suggestionRows, type SuggestionChange } from '../shared/suggestionPreferences'
 import { captureSectionRebuildAnchor, REBUILD_FOCUS_ATTR, restoreSectionRebuildAnchor } from './sectionRebuildGuard'
-import { groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
+import { createReorderHandle, groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 
 /** 只提交用户本次变更。保存及失败回弹均以宿主的用途偏好为准。 */
 export class SuggestionSettingsSection implements SettingsPageSection {
@@ -43,25 +43,14 @@ export class SuggestionSettingsSection implements SettingsPageSection {
     if (!parent || !snapshot) return
     const anchor = captureSectionRebuildAnchor(parent)
     const rows = suggestionRows(snapshot.entries, snapshot.preferences)
-    const move = (from: number, to: number) => {
-      if (from === to || to < 0 || to >= rows.length) return
-      const order = rows.map(row => row.purpose)
-      order.splice(to, 0, order.splice(from, 1)[0])
-      this.send({ type: 'order', order })
-    }
+    const handleFor = createReorderHandle(rows.map(row => row.purpose), order => this.send({ type: 'order', order }))
     const group = document.createElement('div')
     group.className = 'vsidian-settings-group'
     const title = document.createElement('h3')
     title.className = 'vsidian-settings-group-title'
     title.append(groupIcon(this.icon), t('settings.suggestions.order'))
     group.append(title)
-    let dragging: number | undefined
-    let indicator: HTMLElement | undefined
-    const clear = () => {
-      if (indicator) delete indicator.dataset.drop
-      indicator = undefined
-    }
-    rows.forEach(({ purpose, providers, enabled, key }, index) => {
+    rows.forEach(({ purpose, providers, enabled, key }) => {
       const name = purpose === 'wikilink' ? t('settings.suggestions.wikilink') :
         purpose === 'callout' ? t('settings.suggestions.callout') :
           resolveAddonBehaviorName(providers.find(p => p.key === key)!.entry!.name, currentLocaleLang())
@@ -69,41 +58,7 @@ export class SuggestionSettingsSection implements SettingsPageSection {
       row.className = 'vsidian-settings-item vsidian-suggestion-row'
       row.dataset.suggestionPurpose = purpose
 
-      const handle = document.createElement('button')
-      handle.type = 'button'
-      handle.draggable = true
-      handle.dataset.tooltip = t('settings.suggestions.move', { name })
-      handle.setAttribute('aria-label', handle.dataset.tooltip)
-      handle.setAttribute(REBUILD_FOCUS_ATTR, 'move:' + purpose)
-      handle.append(groupIcon('grip'))
-      handle.addEventListener('keydown', event => {
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-        event.preventDefault()
-        move(index, index + (event.key === 'ArrowDown' ? 1 : -1))
-      })
-      handle.addEventListener('dragstart', event => {
-        dragging = index
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = 'move'
-          event.dataTransfer.setData('text/plain', name)
-        }
-      })
-      handle.addEventListener('dragend', () => { dragging = undefined; clear() })
-      row.addEventListener('dragover', event => {
-        if (dragging === undefined) return
-        event.preventDefault()
-        clear()
-        if (dragging === index) return
-        indicator = row
-        row.dataset.drop = dragging < index ? 'after' : 'before'
-      })
-      row.addEventListener('drop', event => {
-        if (dragging === undefined) return
-        event.preventDefault()
-        clear()
-        move(dragging, index)
-        dragging = undefined
-      })
+      const handle = handleFor(row, purpose, name)
 
       const label = document.createElement('span')
       label.className = 'vsidian-settings-item-title'

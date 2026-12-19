@@ -1285,6 +1285,8 @@ export type HostToWebview =
    *  draft 恒为 false——API 已发行并提供兼容承诺。设置页经 addons.get
    *  拉取；协调器状态变化后经 notifyAddonsChanged 推送 */
   | { kind: 'addons.state' } & AddonsStatePayload
+  /** 设置页组件清单图标快照；与频繁变化的启停状态分开发送。 */
+  | { kind: 'addons.icons'; icons: readonly { id: string; src: string }[] }
   /** #353 T04 附加组件基础设置区载荷（宿主权威）：设置页经
    *  addons.settingsGet 拉取；定义注册/成功保存/设置区开合后推送 */
   | { kind: 'addons.settingsState' } & AddonSettingsStatePayload
@@ -1356,6 +1358,8 @@ export type HostToWebview =
    *  取消输入 = null（webview 侧零编辑）。reqId 与
    *  callout.typeInput.request 配对（webview 侧重验执行上下文后消费） */
   | { kind: 'callout.typeInput.result'; sessionId: string; reqId: number; type: string | null }
+
+export const ADDON_ICON_MAX_BYTES = 512 * 1024
 
 /** #350 T01 附加组件状态载荷（addons.state 消息体；形态与守卫的单一
  * 事实源在 shared/addonIdentity 的 AddonStatusEntry） */
@@ -7108,6 +7112,11 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         (v.viewType === null || isString(v.viewType)) &&
         (v.label === null || isString(v.label))
       )
+    case 'addons.icons':
+      return Array.isArray(v.icons) && v.icons.every(icon =>
+        isObject(icon) && isString(icon.id) && typeof icon.src === 'string' &&
+        icon.src.length <= 4 * Math.ceil(ADDON_ICON_MAX_BYTES / 3) + 32 &&
+        /^data:image\/(?:png|jpeg|webp|gif|avif|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/.test(icon.src))
     case 'addons.state':
       // #350 T01 附加组件状态：apiVersion/非草案标记 + 列表条目形态
       // （AddonStatusEntry 单一事实源在 shared/addonIdentity）

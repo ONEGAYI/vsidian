@@ -3,7 +3,7 @@
 // - 编辑器型：生产 buildEditorCsp 原样（资源源 + nonce + wasm-unsafe-eval
 //   等全量指令），脚本/样式为探针产物（生产控制器 + 装载器原型）；
 // - 设置页型：生产 buildSettingsPageHtml 的收紧 CSP（script-src cspSource
-//   + nonce；style-src/img-src 仅 cspSource）。
+//   + nonce；style-src 仅 cspSource，img-src 另允许内嵌图片）。
 // localResourceRoots = 探针产物目录 + 两个组件安装目录的资源子目录——
 // outside/ 对照目录**不在**许可面（资源服务应拒绝其 asWebviewUri 地址）。
 // 用例输出对齐 [集成测试][START]/[PASS]/[FAIL]/[TIME]，报告判定复用
@@ -251,7 +251,7 @@ export async function run(): Promise<void> {
     // 生产 buildSettingsPageHtml 的收紧 CSP 同型（settingsPage.ts 的字面形态）
     const csp = [
       `default-src 'none'`,
-      `img-src ${webview.cspSource}`,
+      `img-src ${webview.cspSource} data:`,
       `script-src ${webview.cspSource} 'nonce-${nonce}'`,
       `style-src ${webview.cspSource}`,
     ].join('; ')

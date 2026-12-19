@@ -31,7 +31,7 @@ export type AddonPageEntryResolution =
   | { ok: false; reason: 'escape-entry' | 'escape-css' | 'escape-resource'; detail?: string }
 
 /** 相对路径词法包含性：非空、非绝对、不含 .. 段、不含协议形态 */
-function isContainedRelative(input: string): boolean {
+export function isContainedRelative(input: string): boolean {
   if (typeof input !== 'string' || input === '' || input.startsWith('/') || input.startsWith('\\')) {
     return false
   }

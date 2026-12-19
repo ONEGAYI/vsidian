@@ -15,8 +15,8 @@
 // - **积木筛选**（D4–D9）：搜索区为积木构造器（behaviorQueryBuilder——
 //   编辑器组件；求值/序列化在 shared/behaviorFilterQuery 纯函数）；行为
 //   显示名按「当前语言解析名」匹配（渲染时现算，切语言后查询含义跟随）。
-// - **调序跨页跟随**（D10）：上移/下移语义不变（全序相邻交换），交换后
-//   被移动行离开当前页时视图跟随跳页并保持可见。
+// - **调序跨页跟随**（D10）：把手拖动插入或方向键按全序移动一位，
+//   跨页时视图跟随被移动行。
 // - **持久**（D11）：页码 + 查询树跨重启用户级持久（宿主 globalState，经
 //   addons.behaviorsViewGet 拉取 / behaviorsViewSet 写入）；会话内恢复走
 //   captureState/restoreState（settings.uiState，宿主内存级）且**优先于**
@@ -48,7 +48,7 @@ import {
   type BehaviorQueryFilter,
   type BehaviorQueryRowContext,
 } from '../shared/behaviorFilterQuery'
-import { groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
+import { createReorderHandle, groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 import { captureSectionRebuildAnchor, restoreSectionRebuildAnchor, REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import { BehaviorQueryBuilder } from './behaviorQueryBuilder'
 
@@ -224,18 +224,6 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     this.bridge.postMessage(message)
   }
 
-  private button(label: string, action: () => void, cls = '', attrs: Record<string, string> = {}): HTMLButtonElement {
-    const el = document.createElement('button')
-    el.className = cls
-    el.type = 'button'
-    el.textContent = label
-    for (const [key, value] of Object.entries(attrs)) {
-      el.setAttribute(key, value)
-    }
-    el.addEventListener('click', action)
-    return el
-  }
-
   // ---- #474 视图状态流转 ----
 
   /** 查询树变化（构造器回调）：持久 + 会话 uiState 上报 + **仅列表区**重渲染
@@ -309,10 +297,15 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     // 显式定位渲染（定位在场）不恢复——定位的 scrollIntoView 与视图
     // 侧导航焦点语义优先
     const anchor = effectiveFocus === undefined ? captureSectionRebuildAnchor(parent) : undefined
+    const follow = this.followKey
     parent.replaceChildren()
     parent.append(this.renderBehaviorsArea(effectiveFocus))
     if (anchor) {
       restoreSectionRebuildAnchor(parent, anchor)
+    }
+    if (follow !== undefined) {
+      parent.querySelector<HTMLElement>(`.vsidian-addons-behaviors-row[data-behavior-key="${cssEscape(follow)}"]`)
+        ?.scrollIntoView?.({ block: 'nearest' })
     }
   }
 
@@ -494,10 +487,14 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
 
     const pagination = paginateBehaviorList(visibleKeys, this.page)
     this.page = pagination.page
+    const handleFor = createReorderHandle(fullOrder, (order, moved) => {
+      this.followKey = moved
+      this.send({ kind: 'addons.behaviorsSetOrder', order })
+    })
     pagination.pageItems.forEach((key) => {
       const behavior = byKey.get(key)
       if (behavior !== undefined) {
-        list.append(this.renderBehaviorRow(behavior, fullOrder, fullOrder.indexOf(key), rowInfo.get(key)!))
+        list.append(this.renderBehaviorRow(behavior, rowInfo.get(key)!, handleFor))
       }
     })
 
@@ -540,23 +537,16 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     return { kind: 'card' }
   }
 
-  /**
-   * 单条行为行：调序按钮（上移/下移——真实 button，Tab 可达 Enter/Space
-   * 原生激活；首末禁用）、名称、所属组件、状态徽章（单项关闭与整体停用/
-   * 故障互相区分）、单项开关（原生 checkbox）与说明/例子展开块。
-   * #474：调序仍为全序相邻交换（D10「语义不变」——被过滤行也占全序位），
-   * 交换后视图跟随被移动行（followKey，下一次回显渲染消费）。
-   */
+  /** 把手独立于开关的 label，避免单击或拖动时切换启用状态。 */
   private renderBehaviorRow(
     behavior: AddonBehaviorInfo,
-    fullOrder: readonly string[],
-    fullIndex: number,
     info: BehaviorRowRenderInfo,
+    handleFor: ReturnType<typeof createReorderHandle>,
   ): HTMLElement {
     const key = `${behavior.addonId}#${behavior.id}`
     const displayName = info.ctx.behaviorName
     const item = document.createElement('div')
-    item.className = 'vsidian-addons-behaviors-row'
+    item.className = 'vsidian-settings-item vsidian-addons-behaviors-row'
     item.dataset.behaviorKey = key
     const label = document.createElement('label')
     label.className = 'vsidian-settings-item-label'
@@ -582,25 +572,6 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
       copy.append(this.behaviorBadge('addons.behaviorsFaultedBadge', 'faulted'))
     }
 
-    // 调序按钮组（键盘可达；全序首行上移/末行下移禁用——边界不可越。
-    // #474 交换发生在展示全序 fullOrder 上（D10：过滤只影响呈现不影响序）
-    const orderControls = document.createElement('span')
-    orderControls.className = 'vsidian-addons-behaviors-order'
-    const move = (direction: 'up' | 'down', delta: number): HTMLButtonElement => {
-      const button = this.button(t(direction === 'up' ? 'addons.behaviorsMoveUpText' : 'addons.behaviorsMoveDownText'), () => {
-        const next = [...fullOrder]
-        const target = fullIndex + delta
-        ;[next[fullIndex], next[target]] = [next[target]!, next[fullIndex]!]
-        this.followKey = key
-        this.send({ kind: 'addons.behaviorsSetOrder', order: next })
-      }, 'vsidian-addons-behaviors-move', { [REBUILD_FOCUS_ATTR]: `behavior-move:${key}:${direction}` })
-      button.dataset.behaviorMove = direction
-      button.setAttribute('aria-label', t(direction === 'up' ? 'addons.behaviorsMoveUpAria' : 'addons.behaviorsMoveDownAria', { name: displayName }))
-      button.disabled = direction === 'up' ? fullIndex === 0 : fullIndex === fullOrder.length - 1
-      return button
-    }
-    orderControls.append(move('up', -1), move('down', 1))
-
     // 单项开关（勾选 = 开启，只反映用户逐项开关；上送后由宿主权威推送回显）
     const toggle = document.createElement('input')
     toggle.type = 'checkbox'
@@ -612,8 +583,8 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     toggle.addEventListener('change', () => {
       this.send({ kind: 'addons.behaviorsSetDisabled', keys: [key], disabled: !toggle.checked })
     })
-    label.append(copy, orderControls, toggle)
-    item.append(label)
+    label.append(copy, toggle)
+    item.append(handleFor(item, key, displayName), label)
 
     // 说明/例子（存在时按需展开——注册方不强制提供）
     if (behavior.description !== undefined || behavior.examples !== undefined) {
