@@ -10,7 +10,7 @@
 
 ## 五个编辑器页接口迁移
 
-五个接口已决定转正，目标为 Vsidian `1.23.0` / API `1.11.0`，尚未正式发行。本节示例使用开发版的顶层入口；设置页不提供这些能力。
+五个接口已于 Vsidian `1.23.0` / API `1.11.0` 正式转正。本节示例使用顶层入口；设置页不提供这些能力。
 
 | 稳定入口 | 兼容旧宿主时保留的清单声明（`vsidianAddon.experimental`） |
 | --- | --- |
@@ -110,8 +110,8 @@ if (preview?.ok) sdk.onDispose(preview.dispose)
 
 ## 版本兼容与移除规则
 
-- **API 版本独立于 Vsidian 本体版本**：兼容判定比较清单 `api` 范围与宿主 `ADDON_API_VERSION`（当前 `1.11.0`，随 Vsidian `1.23.0` 发行；兼容承诺自 `1.1.0` 起）。
-- **稳定能力引入速查**：`inlineMath`（1.5.0）、`blockMath`（1.6.0）、`registerMarkdownPreview`（1.7.0）、`exportConverters`（1.8.0）、`runtimeResources` / `setup.tools` / `settingsNavigation` / `settingsControls` / `renderers.references` / `renderers.execution` / `aliases` & `caseInsensitive` / `exportConverters.supportsPreflight`（1.9.0）、`setup.tools.registerDynamic` 与 Live 围栏来源跨文档版本延续（1.10.0）、`sdk.cm6` / `sdk.headingFold` / `sdk.viewIdentity` / `sdk.syntax` / `sdk.hostSettings` 转正与 `callouts.register` / `sdk.suggestions.register`（1.11.0）。
+- **API 版本独立于 Vsidian 本体版本**：兼容判定比较清单 `api` 范围与宿主 `ADDON_API_VERSION`（当前 `1.12.0`，随 Vsidian `1.25.0` 发行；兼容承诺自 `1.1.0` 起）。
+- **稳定能力引入速查**：`inlineMath`（1.5.0）、`blockMath`（1.6.0）、`registerMarkdownPreview`（1.7.0）、`exportConverters`（1.8.0）、`runtimeResources` / `setup.tools` / `settingsNavigation` / `settingsControls` / `renderers.references` / `renderers.execution` / `aliases` & `caseInsensitive` / `exportConverters.supportsPreflight`（1.9.0）、`setup.tools.registerDynamic` 与 Live 围栏来源跨文档版本延续（1.10.0）、`sdk.cm6` / `sdk.headingFold` / `sdk.viewIdentity` / `sdk.syntax` / `sdk.hostSettings` 转正与 `callouts.register` / `sdk.suggestions.register`（1.11.0）、输入联想键盘快照/会话信号/确认命令上下文/禁用候选与命令历史退出键保护（1.12.0）。
 - **实验入口**：当前版本、可用性和实际发行见[实验入口跟踪表](../api-reference.md#实验入口跟踪)。实验能力可能随版本调整，不随稳定 API 弃用期限承诺；使用前须在清单声明兼容范围。
 - **稳定移除双门槛**：在[公开参考](../api-reference.md#稳定-api-移除规则)查找具体能力首次正式公告的弃用版本、日期与替代方案。自正式公告 5 天规则的 API 版本（含）起，首次声明弃用的能力须满 5 天；此前的声明仍须满 30 天，重复公告不重新计时。无论哪种期限，移除前还须已发行至少两个后续 API 次版本。补丁、候选、执行移除的版本和本体升版不计。无法确认起点时不能移除。
 

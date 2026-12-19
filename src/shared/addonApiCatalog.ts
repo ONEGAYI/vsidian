@@ -2173,8 +2173,10 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
   },
   {
     version: '1.12.0',
-    status: 'candidate',
-    summary: '输入联想新增键盘快照与组合键订阅、会话信号、确认命令上下文、初始高亮与禁用态、搜索框网格导航；保护历史键和退出键，新增原生单元格自绘实验入口。',
+    status: 'released',
+    releasedAt: '2026-12-19',
+    summary:
+      '新增能力与兼容性修订（随 Vsidian 1.25.0 发布，#895）：输入联想新增键盘快照与组合键/控件键订阅、查询与面板分离的会话信号、确认返回自有命令的来源与真实候选上下文、初始高亮策略、禁用候选提示及搜索框网格导航；命令默认绑定逐段保护历史键与退出键（新增 history-forbidden / escape-forbidden 拒绝码）；新增实验入口 suggestionCell 1.0.0（原生单元格自绘，首次随 Vsidian 1.25.0 发行）。既有接口保持兼容。',
     experimental: [],
   },
 ]
