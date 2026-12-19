@@ -52,6 +52,9 @@ export class SettingsService {
    * （listeners）留在链外。
    */
   private overlayWriteChain: Promise<unknown> = Promise.resolve()
+  // 连续保存之间可能回放缺少上一笔新增键的旧整表。只保留上一笔已确认补丁，
+  // 不缓存完整快照；其他窗口显式写入的值（包括默认值）始终优先。
+  private lastConfirmedPatch: SettingsPayload = {}
 
   constructor(
     private readonly storage: SettingsStorage,
@@ -124,18 +127,22 @@ export class SettingsService {
       values = await this.enqueueOverlayWrite(async () => {
         const read = () => this.storage.get<Record<string, unknown>>(this.storageKey) ?? {}
         const keys = Object.keys(normalizedPatch)
-        const matches = (saved: Record<string, unknown>) => keys.every(key => saved[key] === normalizedPatch[key])
-        const before = read()
+        const previousKeys = Object.keys(this.lastConfirmedPatch)
+        const matches = (saved: Record<string, unknown>) => keys.every(key => saved[key] === normalizedPatch[key]) &&
+          previousKeys.every(key => Object.hasOwn(saved, key))
+        const before = { ...this.lastConfirmedPatch, ...read() }
         await this.storage.update(this.storageKey, { ...before, ...normalizedPatch })
         let saved = read()
         // VS Code 1.82.3 的旧整表广播可能让 update 成功后仍读到写前值。
         // 仅此时按最新 overlay 补写一次，不覆盖其他窗口对同一键的新选择。
         if (!matches(saved)) {
           if (keys.some(key => saved[key] !== before[key] && saved[key] !== normalizedPatch[key])) return
-          await this.storage.update(this.storageKey, { ...saved, ...normalizedPatch })
+          const carry = Object.fromEntries(previousKeys.map(key => [key, before[key]]))
+          await this.storage.update(this.storageKey, { ...carry, ...saved, ...normalizedPatch })
           saved = read()
           if (!matches(saved)) return
         }
+        this.lastConfirmedPatch = normalizedPatch
         return sanitizeStoredSettings(this.getDefinitions(), saved)
       })
     } catch {

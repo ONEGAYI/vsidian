@@ -276,6 +276,28 @@ describe('补丁保存（apply）', () => {
     expect(seen).toEqual([expect.objectContaining(saved)])
   })
 
+  it.each(['写前', '补写前'])('连续选主题：%s回放缺少编辑器键的旧整表，图表不能抹掉已确认的编辑器选择', async phase => {
+    const storage = makeStorage()
+    const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const older = { 'appearance.theme': 'default' }
+    const editor = { 'appearance.editorTheme': 'pub.theme/lagoon' }
+    const diagram = { 'appearance.theme': 'pub.theme/aqua' }
+    await svc.apply(older)
+    expect(await svc.apply(editor)).toMatchObject({ ok: true, values: editor })
+    const update = storage.update
+    if (phase === '写前') await update(SETTINGS_STORAGE_KEY, older)
+    else storage.update = async (key, value) => {
+      storage.update = update
+      await update(key, value)
+      await update(key, older)
+    }
+    expect(await svc.apply(diagram)).toMatchObject({ ok: true, values: { ...editor, ...diagram } })
+    expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual({ ...editor, ...diagram })
+    // 其他窗口显式选择默认主题时，有值的键不得由本窗口旧选择填回。
+    await update(SETTINGS_STORAGE_KEY, { ...diagram, 'appearance.editorTheme': 'default' })
+    expect(await svc.apply(older)).toMatchObject({ ok: true, values: { ...older, 'appearance.editorTheme': 'default' } })
+  })
+
   it('连续回读旧值只补写一次；同键已被改为其他选择时不覆盖，两者均不广播成功', async () => {
     for (const actual of ['default', 'pub.other/other']) {
       const storage = makeStorage()
