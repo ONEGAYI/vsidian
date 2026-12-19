@@ -94,7 +94,8 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     // 1.4.0 为兼容性修订；1.5.0 / 1.6.0 新增公式粘贴槽，1.7.0 新增全文嵌入预览，
     // 1.8.0 新增通用 Markdown 导出转换器，1.9.0 新增图形渲染公共服务与设置控件能力，
     // 1.10.0 新增动态安装依赖登记并放宽实时预览围栏来源生命周期，
-    // 1.11.0 含五项实验入口转正、输入联想与 Callout 类型登记，并首次正式公告 5 天移除规则。
+    // 1.11.0 含五项实验入口转正、输入联想与 Callout 类型登记，并首次正式公告 5 天移除规则；
+    // 1.12.0 扩展输入联想键盘仲裁、会话信号与命令保护键，并新增实验入口 suggestionCell 1.0.0。
     // 1.0.0 与全部实验入口维持候选状态，不登记发行日期。
     const byVersion = new Map(ADDON_API_RELEASES.map((r) => [r.version, r]))
     expect(byVersion.get('1.0.0')?.status).toBe('candidate')
@@ -123,12 +124,14 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     expect(byVersion.get('1.10.0')).toMatchObject({
       status: 'released', releasedAt: '2026-12-14', experimental: [],
     })
-    expect(byVersion.get('1.12.0')).toMatchObject({ status: 'candidate', experimental: [] })
-    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionCell')).toMatchObject({
-      version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [],
-    })
     expect(byVersion.get('1.11.0')).toMatchObject({
       status: 'released', releasedAt: '2026-12-16', removalPolicy: '5-days', experimental: [],
+    })
+    expect(byVersion.get('1.12.0')).toMatchObject({
+      status: 'released', releasedAt: '2026-12-19', experimental: [],
+    })
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionCell')).toMatchObject({
+      version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [],
     })
     for (const record of ADDON_API_RELEASES) {
       if (['released', 'deprecated', 'removed'].includes(record.status)) {

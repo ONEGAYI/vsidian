@@ -1,6 +1,6 @@
 # Vsidian 附加组件开发指南
 
-状态：**公开 API 开发指南（当前稳定 API 1.11.0，随 Vsidian 1.23.0 发行；兼容承诺自 1.1.0 起生效）**。SDK 包与独立示例仓库尚未发布（见[示例仓库准备](example-repo-plan.md)）。接口签名与逐条语义以自动生成的[公开 API 参考](api-reference.md)为准，调用者可见的版本变更见 [CHANGELOG-API.md](../../CHANGELOG-API.md)，规则依据见 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)。
+状态：**公开 API 开发指南（当前稳定 API 1.12.0，随 Vsidian 1.25.0 发行；兼容承诺自 1.1.0 起生效）**。SDK 包与独立示例仓库尚未发布（见[示例仓库准备](example-repo-plan.md)）。接口签名与逐条语义以自动生成的[公开 API 参考](api-reference.md)为准，调用者可见的版本变更见 [CHANGELOG-API.md](../../CHANGELOG-API.md)，规则依据见 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)。
 
 **API 1.11.0 迁移**：[CM6、标题折叠、视图身份、语法查询与宿主设置](guide/experimental-and-contracts.md#五个编辑器页接口迁移)已转为 SDK 顶层稳定入口。兼容旧宿主时保留旧实验声明。
 
@@ -38,7 +38,7 @@
 | 设置 | 定义、分组、读写、作用域、自定义页 | `ctx.settings.*` | 宿主 | [设置与界面](guide/settings-and-ui.md#设置定义与分组) |
 | 输入行为 | 可组合输入处理与多语言名称 | `sdk.behaviors.register` | 编辑器页 | [编辑与行为](guide/editing-behaviors-and-commands.md#输入行为链) |
 | 输入行为（禁用态） | 行为禁用态只读可见与灰态同步 | `sdk.behaviorState` | 编辑器页 / 设置页 | [编辑与行为](guide/editing-behaviors-and-commands.md#行为禁用态只读可见) |
-| 输入联想 | 条件触发、来源仲裁、组合控件与双链查询委托（API 1.11.0 起） | `sdk.suggestions?.register` | 编辑器页 | [输入联想](guide/editing-behaviors-and-commands.md#输入联想) |
+| 输入联想 | 条件触发、来源仲裁、组合控件、键盘快照与双链查询委托（API 1.11.0 / 1.12.0） | `sdk.suggestions?.register` | 编辑器页 | [输入联想](guide/editing-behaviors-and-commands.md#输入联想) |
 | Callout 类型 | 声明标识、默认颜色与图标（API 1.11.0 起） | `ctx.callouts?.register` | 宿主 `enable` | [登记 Callout 类型](guide/renderers-and-themes.md#登记-callout-类型) |
 | 渲染提供者 | 代码块接管、复制与单图导出 | `sdk.renderers.register` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#代码块渲染与单图导出) |
 | 渲染提供者（来源） | 按围栏实际来源读文件与错误定位（API 1.9.0 / 1.10.0） | `sdk.renderers.references`、`revealLine` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#从围栏所在的笔记读取文件) |
