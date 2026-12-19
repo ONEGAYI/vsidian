@@ -165,6 +165,30 @@ try {
   assert.equal(sample.aquaVisible, true, `aqua 候选应有非零布局（用户可见层，非 DOM 存在性）：${JSON.stringify(sample)}`)
   assert.equal(sample.aquaPainted, true, `aqua 候选应绘制可见（候选至文档根无 visibility:hidden/display:none/opacity:0）：${JSON.stringify(sample)}`)
   assert.equal(sample.defaultChecked, true, `干净 profile 下 default 应为选中态（preferred 未设置）：${JSON.stringify(sample)}`)
+  const preview = async value => {
+    await evalWorld(`document.querySelector('[data-diagram-sample="${value}"]').closest('label')
+      .dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))`)
+    const result = await waitFor('图表灯牌预览：' + value, `(() => {
+      const popup = document.querySelector('.vsidian-diagram-theme-preview')
+      const img = popup?.querySelector('img')
+      if (!img) return { error: popup?.textContent, selected: document.querySelector('.vsidian-theme-option input:checked')?.value }
+      const box = img.getBoundingClientRect()
+      return { ok: img.complete && img.naturalWidth > 0 && box.width > 0 && box.height > 0 && getComputedStyle(img).visibility === 'visible',
+        addon: decodeURIComponent(img.src).includes('data-theme-export="aqua"'),
+        selected: document.querySelector('.vsidian-theme-option input:checked')?.value }
+    })()`, 12000, value => value?.ok)
+    assert.equal(result.selected, 'default', '悬停不改变主题首选')
+    assert.equal(result.addon, value === AQUA, '必须是对应渲染器真实出图')
+    await evalWorld("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    await waitFor('收起预览', "!document.querySelector('.vsidian-diagram-theme-preview')")
+  }
+  await preview('default')
+  writeFileSync(path.join(dir, 'open-preview-note'), '')
+  const until = Date.now() + 30000
+  while (!existsSync(path.join(dir, 'provider-ready')) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 150))
+  assert.ok(existsSync(path.join(dir, 'provider-ready')), '组件页面渲染器未就绪')
+  await preview(AQUA)
+  console.log('[PASS] 内置灯牌独立渲染，旧组件灯牌经真实编辑器取图；预览未改选')
   console.log(`[PASS] #602 设置页主题目录经真宿主转发回填：aqua 候选可见可用（来源徽章 ${JSON.stringify(sample.aquaSource)}，单选共 ${sample.count} 项）`)
   writeFileSync(path.join(dir, 'done'), '')
   const code = await host

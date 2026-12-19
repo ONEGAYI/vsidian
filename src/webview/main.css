@@ -21,7 +21,8 @@ body {
   /* 查找面板（.vsidian-find）以此为定位包含块（#14） */
   position: relative;
   /* ---- #32 两模式共享排版基线（ADR-0004 公开变量入口）----
-     字体三件套跟随 VSCode 编辑器设置：webview 由宿主注入
+     字体三件套默认跟随 VSCode 编辑器设置，内置排版主题经 --vt-* 调整：
+     webview 由宿主注入
      --vscode-editor-font-family / -font-size 并随设置即时更新；
      --vscode-editor-line-height 宿主不注入（#32 真宿主实测），回退
      1.5（数字行高，随字号自动缩放）。live 的 .cm-scroller 与 reading
@@ -31,9 +32,9 @@ body {
      页面留白）。行号开启时的布局（用户修订 #32 旧契约）：行号列 + 固定
      间距 + 主体文字总宽 = 行号关闭时的正文宽度——列不外扩、正文向右
      内缩，间距随 VSCode UI 字号缩放（--vsidian-ln-gap）。 */
-  --vsidian-content-font-family: var(--vscode-editor-font-family, monospace);
-  --vsidian-content-font-size: var(--vscode-editor-font-size, 14px);
-  --vsidian-content-line-height: var(--vscode-editor-line-height, 1.5);
+  --vsidian-content-font-family: var(--vt-font, var(--vscode-editor-font-family, monospace));
+  --vsidian-content-font-size: var(--vt-size, var(--vscode-editor-font-size, 14px));
+  --vsidian-content-line-height: var(--vt-leading, var(--vscode-editor-line-height, 1.5));
   --vsidian-content-padding-inline: 24px;
   /* 行号列与正文的固定间距：响应 VSCode UI 字号（界面元素大小） */
   --vsidian-ln-gap: calc(var(--vscode-font-size, 13px) * 2);
@@ -3215,7 +3216,7 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
    不改变行高（行高估算不因装饰失真；标题字号仍由 #5 的标题行类承担）。
    类名与 Obsidian 选择器映射见 docs/design/obsidian-selector-map.md */
 #app .cm-editor .cm-scroller .vsidian-code-line {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   background-color: var(--vsidian-live-code-background, rgba(128, 128, 128, 0.09));
 }
 
@@ -4251,7 +4252,7 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 /* 行内格式 span（mark 按各自范围显形；类名为稳定样式入口，Obsidian 对应
    .cm-header-N/.cm-strong/.cm-emphasis/.cm-inline-code，见映射表） */
 #app .cm-editor .cm-scroller .vsidian-strong {
-  font-weight: 700;
+  font-weight: var(--vt-strong-weight, 700);
 }
 
 #app .cm-editor .cm-scroller .vsidian-emphasis {
@@ -4259,7 +4260,7 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 }
 
 #app .cm-editor .cm-scroller .vsidian-inline-code {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   background-color: var(--vsidian-live-code-background, rgba(128, 128, 128, 0.14));
   border-radius: 3px;
   padding: 0 2px;
@@ -5187,6 +5188,110 @@ img[data-vsidian-access="required"] {
 #app .vsidian-live-html-content .vsidian-reading-heading-6:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-6 { font-size: 1em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-6); }
 
+/* 排版主题：正文的字号/字体/行高仍经 #app 的公开基线；仅正文区追加
+   字重与字距，含独立挂载的悬停编辑器，不改变侧栏与浮窗控件。等宽代码不跟随正文疏排。 */
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app :is(
+  .vsidian-view-live .cm-content, .vsidian-hover-popup-live .cm-content, .vsidian-view-reading
+)) {
+  font-weight: var(--vt-weight);
+  letter-spacing: var(--vt-tracking);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app .vsidian-view-reading .vsidian-reading-block strong:not([data-vsidian-graphic-provider] *)) {
+  font-weight: var(--vt-strong-weight);
+}
+
+/* 信号的 550 与 800 在只提供常规/粗体的中文字库中可能都匹配到粗体。
+   用贴底的橙色短线区分强调，不改变字形测量与换行。 */
+:where(body[data-vsidian-editor-theme='signal'] #app :is(.vsidian-strong, .vsidian-view-reading .vsidian-reading-block strong):not([data-vsidian-graphic-provider] *)) {
+  background-image: linear-gradient(transparent calc(100% - 2px), var(--vt-marker) 0);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app :is(.vsidian-inline-code, .vsidian-code-line, .vsidian-view-reading .vsidian-reading-block code):not([data-vsidian-graphic-provider] *)) {
+  letter-spacing: normal;
+}
+
+/* 两种视图共享同一条标题级差曲线。按原规则的特异性分别追平，不给
+   新主题选择器加权；H4–H6 延续正文附近的级差，以字型与墨色区分。 */
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .cm-editor .cm-scroller .vsidian-heading-line,
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .vsidian-view-reading :is(
+  .vsidian-reading-heading-1, .vsidian-reading-heading-2, .vsidian-reading-heading-3,
+  .vsidian-reading-heading-4, .vsidian-reading-heading-5, .vsidian-reading-heading-6
+) {
+  font-family: var(--vt-display);
+  font-weight: var(--vt-display-weight);
+  letter-spacing: var(--vt-display-tracking);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .cm-editor .cm-scroller .vsidian-heading-line-1,
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .vsidian-view-reading .vsidian-reading-heading-1:where(:not([data-vsidian-graphic-provider] *)) {
+  font-size: var(--vt-h1-size);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .cm-editor .cm-scroller .vsidian-heading-line-2,
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .vsidian-view-reading .vsidian-reading-heading-2:where(:not([data-vsidian-graphic-provider] *)) {
+  font-size: var(--vt-h2-size);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .cm-editor .cm-scroller .vsidian-heading-line-3,
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app .vsidian-view-reading .vsidian-reading-heading-3:where(:not([data-vsidian-graphic-provider] *)) {
+  font-size: var(--vt-h3-size);
+}
+
+/* 章题签名画在末行下缘，不占盒高，不在文本中插入字符；零特异性
+   保留活动行背景色、折叠装订线和用户片段的控制权。 */
+:where(body[data-vsidian-editor-theme='ricepaper'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background: linear-gradient(90deg, var(--vt-accent) 0 8px, transparent 8px 11px, var(--vt-accent) 11px 14px) left bottom / 14px 7px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='gazette'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background: linear-gradient(var(--vt-ink) 0 2px, transparent 2px 4px, var(--vt-accent) 4px) left bottom / 100% 5px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='blueprint'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background:
+    repeating-linear-gradient(90deg, var(--vt-accent) 0 1px, transparent 1px 40px) left bottom / 121px 6px no-repeat,
+    repeating-linear-gradient(90deg, var(--vt-secondary) 0 1px, transparent 1px 8px) left bottom / 121px 3px no-repeat,
+    linear-gradient(var(--vt-accent), var(--vt-accent)) left bottom / 121px 1px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='herbarium'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background:
+    radial-gradient(ellipse closest-side, var(--vt-secondary) 85%, transparent) 0 100% / 10px 6px no-repeat,
+    linear-gradient(90deg, var(--vt-accent), transparent) 12px 100% / 3em 2px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='signal'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background: repeating-linear-gradient(115deg, var(--vt-accent) 0 8px, transparent 8px 12px) left bottom / 2em 6px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='sonata'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background:
+    radial-gradient(circle closest-side, var(--vt-accent) 85%, transparent) center bottom / 7px 7px no-repeat,
+    linear-gradient(90deg, transparent, var(--vt-secondary), transparent) center calc(100% - 3px) / 8em 1px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='carbon'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background: repeating-linear-gradient(90deg, var(--vt-muted) 0 .45em, transparent .45em .6em) left bottom / 100% 1px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='sorbet'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background:
+    radial-gradient(circle closest-side, var(--vt-accent) 85%, transparent) 0 100% / 8px 8px no-repeat,
+    radial-gradient(circle closest-side, var(--vt-secondary) 85%, transparent) 12px 100% / 8px 8px no-repeat,
+    radial-gradient(circle closest-side, var(--vt-accent) 85%, transparent) 24px 100% / 8px 8px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='transit'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background:
+    radial-gradient(circle closest-side, var(--vt-paper) 38%, var(--vt-secondary) 50% 83%, transparent) 32px 100% / 8px 8px no-repeat,
+    linear-gradient(90deg, var(--vt-accent) 36px, var(--vt-secondary) 36px) left calc(100% - 3px) / 80px 2px no-repeat;
+}
+
+:where(body[data-vsidian-editor-theme='letterpress'] #app :is(.vsidian-heading-line-1, .vsidian-reading-heading-1)) {
+  background: linear-gradient(178deg, transparent 36%, var(--vt-accent) 42% 57%, transparent 63%) left bottom / 3.4em 6px no-repeat;
+}
+
 /* ---- #419 阅读态标题折叠：标题内箭头与省略号占位 ----
    阅读模式消费 Live 折叠状态集（#419 翻案 #416 定案 1）：可折叠标题块
    悬停显现折叠箭头（点击折叠）；折叠态箭头常显转向右 + 标题行尾省略号
@@ -5311,7 +5416,7 @@ img[data-vsidian-access="required"] {
    不得改字号——行高不变式）无缩放，保留会造成模式切换的字号跳变。
    代码/表格的等宽字体（有意语义差异）保持不变 */
 #app .vsidian-view-reading .vsidian-reading-block pre {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   margin: 0;
   padding: 8px 12px;
   border-radius: 4px;
@@ -5326,7 +5431,7 @@ img[data-vsidian-access="required"] {
 }
 
 #app .vsidian-view-reading .vsidian-reading-block code {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   background-color: var(--vsidian-reading-code-background);
   border-radius: 3px;
   padding: 0 3px;

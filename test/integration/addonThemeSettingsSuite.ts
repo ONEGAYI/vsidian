@@ -59,7 +59,21 @@ export async function run(): Promise<void> {
   if (!ready) throw new Error('设置页 webview 未就绪')
   writeFileSync(path.join(directory, 'ready'), '')
   const done = path.join(directory, 'done')
+  let previewOpened = false
   for (let i = 0; i < 1500 && !existsSync(done); i++) {
+    if (!previewOpened && existsSync(path.join(directory, 'open-preview-note'))) {
+      previewOpened = true
+      await vscode.commands.executeCommand('vsidian-test-fixture.addon-theme.arm', true)
+      const uri = vscode.Uri.file(path.join(directory, 'preview.md'))
+      await vscode.workspace.fs.writeFile(uri, Buffer.from('# Untouched\n'))
+      await vscode.commands.executeCommand('vscode.openWith', uri, 'onegayi.vsidian.editor', {
+        viewColumn: vscode.ViewColumn.Beside, preserveFocus: true,
+      })
+    }
+    if (previewOpened && !existsSync(path.join(directory, 'provider-ready'))) {
+      const events = await vscode.commands.executeCommand<unknown[]>('vsidian-test-fixture.addon-theme.reports')
+      if (events?.length) writeFileSync(path.join(directory, 'provider-ready'), '')
+    }
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   writeFileSync(done, '')

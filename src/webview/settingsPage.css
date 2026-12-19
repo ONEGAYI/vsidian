@@ -869,35 +869,152 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   border: 1px solid var(--vscode-panel-border, #cbd0d8); border-radius: 999px;
   color: var(--vscode-descriptionForeground, #666); font-size: 11px; line-height: 16px; }
 
-/* ---- #546 T07 外观「主题」页签体：统一主题单选列表（ui-patterns §2.2
- * 组卡片 + §2.3 设置行节奏；主题变量取色，无硬编码色值） ---- */
-.vsidian-theme-options,
-.vsidian-editor-theme-options { display: flex; flex-direction: column; margin-top: 6px; }
-.vsidian-theme-option,
-.vsidian-editor-theme-option {
-  display: flex; align-items: center; gap: 8px; padding: 18px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--vsidian-settings-tint) 8%, transparent);
-  cursor: pointer;
-}
-.vsidian-theme-option:last-child,
-.vsidian-editor-theme-option:last-child { border-bottom: none; }
-/* 真 radio 键盘可达（不隐藏控件——focus-visible 焦点环走浏览器原生 accent
- * 形态，与既有 checkbox 拨动开关的可达性基线一致） */
-.vsidian-theme-option input[type='radio'],
-.vsidian-editor-theme-option input[type='radio'] {
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) input[type='radio'] {
   accent-color: var(--vscode-focusBorder);
   width: 16px; height: 16px; flex: none; margin: 0;
 }
-.vsidian-theme-option-name,
-.vsidian-editor-theme-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vsidian-theme-option-source,
-.vsidian-editor-theme-option-source { flex: none; }
-.vsidian-editor-theme-option { align-items: flex-start; }
-.vsidian-editor-theme-option input[type='radio'] { margin-top: 2px; }
-.vsidian-editor-theme-option-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
-.vsidian-editor-theme-option-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.vsidian-theme-option:has(input:disabled) { opacity: 0.55; cursor: default; }
-.vsidian-theme-option-unavailable { flex: none; color: var(--vscode-descriptionForeground); }
+
+/* 选中框与键盘焦点分开绘制。原生 radio 保留方向键与整块 label 命中。 */
+:is(.vsidian-editor-theme-options, .vsidian-theme-options) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr));
+  gap: 20px 16px;
+  margin: 20px 0 8px;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) {
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  text-align: center;
+  cursor: pointer;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) input {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  opacity: 0;
+  cursor: pointer;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) :is([data-theme-sample], [data-diagram-sample]) {
+  display: flex; align-items: baseline; justify-content: center; gap: 8px;
+  line-height: 1.2;
+  padding: 0 8px;
+  height: 76px;
+  border: 1px solid var(--vt-rule);
+  border-radius: 8px;
+  background-color: var(--vt-paper); color: var(--vt-ink);
+  font-family: var(--vt-font); font-size: var(--vt-size); font-weight: var(--vt-weight);
+  letter-spacing: var(--vt-tracking);
+  overflow: hidden;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) :is([data-theme-sample], [data-diagram-sample]) > span {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin-block: auto;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) :is([data-theme-sample], [data-diagram-sample]) > span:first-child {
+  font-family: var(--vt-display); font-weight: var(--vt-display-weight);
+  letter-spacing: var(--vt-display-tracking);
+  color: var(--vt-accent);
+  font-size: 1.25em;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) :is([data-theme-sample], [data-diagram-sample]) > svg {
+  width: 100%; height: 48px; margin-block: auto; fill: var(--vt-accent); stroke: none;
+}
+:is(.vsidian-editor-theme-option-name, .vsidian-theme-option-name),
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) small {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+:is(.vsidian-editor-theme-option-name, .vsidian-theme-option-name) { margin-top: 8px; font-size: 13px; line-height: 20px; }
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) small { color: var(--vscode-descriptionForeground); font-size: 12px; }
+:is(.vsidian-editor-theme-option, .vsidian-theme-option):hover :is([data-theme-sample], [data-diagram-sample]) {
+  border-color: var(--vscode-focusBorder);
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) input:checked + :is([data-theme-sample], [data-diagram-sample]) {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) input:checked ~ :is(.vsidian-editor-theme-option-name, .vsidian-theme-option-name) {
+  font-weight: 600;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) input:checked ~ :is(.vsidian-editor-theme-option-name, .vsidian-theme-option-name)::before {
+  content: '✓';
+  margin-right: 6px;
+  color: var(--vscode-focusBorder);
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option) input:focus-visible ~ :is(.vsidian-editor-theme-option-name, .vsidian-theme-option-name) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:is(.vsidian-editor-theme-option, .vsidian-theme-option):has(input:disabled) { opacity: .55; cursor: default; }
+.vsidian-editor-theme-preview,
+.vsidian-diagram-theme-preview {
+  position: fixed;
+  z-index: 9000;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-panel-border));
+  background-color: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 6px 24px var(--vscode-widget-shadow, rgba(0,0,0,.22));
+  overflow: hidden;
+}
+.vsidian-theme-option-source {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vsidian-theme-option-unavailable { flex: none; align-self: center; margin-top: 4px; }
+.vsidian-theme-option [data-diagram-sample] {
+  --vt-paper: var(--vscode-editor-background);
+  --vt-ink: var(--vscode-editor-foreground);
+  --vt-rule: var(--vscode-panel-border);
+  --vt-accent: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+  --vt-font: var(--vscode-font-family, sans-serif);
+  --vt-display: var(--vt-font);
+  --vt-display-weight: 600;
+  --vt-weight: 400;
+  --vt-size: 16px;
+  align-items: center;
+}
+.vsidian-theme-option [data-diagram-sample] > img {
+  width: 100%; height: 60px; object-fit: contain;
+}
+.vsidian-settings svg.vsidian-diagram-glyph path {
+  stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.7;
+}
+.vsidian-diagram-glyph .links { stroke: var(--vt-ink); fill: none; }
+.vsidian-diagram-glyph .nodes {
+  fill: color-mix(in srgb, var(--vt-accent) 13%, var(--vt-paper));
+  stroke: var(--vt-accent);
+}
+.vsidian-diagram-glyph .choice {
+  fill: color-mix(in srgb, var(--vt-accent) 36%, var(--vt-paper));
+  stroke: var(--vt-accent);
+}
+.vsidian-diagram-theme-preview {
+  background: var(--vscode-editor-background);
+  pointer-events: none;
+}
+.vsidian-diagram-theme-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+  min-height: min(96px, 100%);
+  padding: 16px;
+  object-fit: contain;
+}
+.vsidian-diagram-theme-preview p {
+  padding: 18px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
 .vsidian-theme-fallback { margin: 10px 0 0; }
 /* 搜索定位高亮（组容器级——appearance.theme 条目落点；复用 §2.4 定位
  * 档位：outline 1px focusBorder + offset 8px、圆角 3px） */

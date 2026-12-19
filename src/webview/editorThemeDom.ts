@@ -1,28 +1,60 @@
-// 内置编辑器视觉主题 DOM 根属性同步辅助（编辑器 webview 与设置页 webview 共用）：
-// 同步读写 html 与 body 上的 data-vsidian-editor-theme 属性，保持两处入口单源一致。
+// 同一份登记样式供正文、灯牌、阅读预览和离线 PDF 使用。只写私有排版变量，
+// 保留 --vscode-*、--h1-color 等入口给用户 CSS 片段覆盖。
 import {
-  EDITOR_THEME_ATTR,
-  EDITOR_THEME_DEFAULT,
-  normalizeEditorTheme,
-  type EditorThemeId,
+  EDITOR_THEME_ATTR, EDITOR_THEME_DEFAULT, builtinEditorThemes, normalizeEditorTheme,
+  type EditorThemeEntry, type EditorThemeId, type EditorThemeStyle,
 } from '../shared/editorThemes'
 
-/** 从当前文档根/body 播种已应用的内置主题（首帧由宿主 HTML 注入） */
+const overrides = new WeakMap<HTMLElement, string[]>()
+
 export function readEditorThemeFromDocument(doc: Document = document): EditorThemeId {
-  return normalizeEditorTheme(
-    doc.body?.getAttribute(EDITOR_THEME_ATTR) ?? doc.documentElement?.getAttribute(EDITOR_THEME_ATTR),
-  )
+  return normalizeEditorTheme(doc.body?.getAttribute(EDITOR_THEME_ATTR) ?? doc.documentElement?.getAttribute(EDITOR_THEME_ATTR))
 }
 
-/** 将内置主题热应用到 html 与 body；default 移除属性恢复宿主原生变量 */
-export function applyEditorThemeToDocument(value: unknown, doc: Document = document): EditorThemeId {
-  const theme = normalizeEditorTheme(value)
-  if (theme === EDITOR_THEME_DEFAULT) {
-    doc.documentElement?.removeAttribute(EDITOR_THEME_ATTR)
-    doc.body?.removeAttribute(EDITOR_THEME_ATTR)
-  } else {
-    doc.documentElement?.setAttribute(EDITOR_THEME_ATTR, theme)
-    doc.body?.setAttribute(EDITOR_THEME_ATTR, theme)
+export function darkEditorTheme(body = document.body): boolean {
+  return body.matches('.vscode-dark, .vscode-high-contrast:not(.vscode-light, .vscode-high-contrast-light)')
+}
+
+export function paintThemeTokens(target: HTMLElement, style: EditorThemeStyle, dark: boolean): void {
+  for (const key of overrides.get(target) ?? []) target.style.removeProperty(key)
+  const props: string[] = []
+  const put = (key: string, value: string | number | undefined) => {
+    if (value === undefined) return
+    const property = '--vt-' + key
+    target.style.setProperty(property, String(value))
+    props.push(property)
   }
-  return theme
+  for (const [key, value] of Object.entries((dark ? style.dark : style.light) ?? {})) put(key, value)
+  const type = style.typography
+  if (type) {
+    put('font', type.font)
+    put('display', type.display)
+    put('mono', type.mono)
+    put('weight', type.weight)
+    put('leading', type.lineHeight)
+    if (type.sizeOffset !== undefined) put('size', `calc(var(--vscode-editor-font-size, 14px) + ${type.sizeOffset}px)`)
+    if (type.tracking !== undefined) put('tracking', `${type.tracking}em`)
+  }
+  overrides.set(target, props)
+}
+
+export function paintEditorTheme(root: HTMLElement, body: HTMLElement, style: EditorThemeStyle): void {
+  for (const element of [root, body]) {
+    if (style.preset === EDITOR_THEME_DEFAULT) element.removeAttribute(EDITOR_THEME_ATTR)
+    else element.setAttribute(EDITOR_THEME_ATTR, style.preset)
+  }
+  paintThemeTokens(root, style, darkEditorTheme(body))
+}
+
+let builtins: readonly EditorThemeEntry[] | undefined
+export function resolveEditorTheme(value: unknown, entries: readonly EditorThemeEntry[]): EditorThemeEntry {
+  builtins ??= builtinEditorThemes()
+  return entries.find(entry => entry.themeRef === value) ??
+    builtins.find(entry => entry.themeRef === value) ?? builtins[0]!
+}
+
+export function applyEditorThemeToDocument(value: unknown, doc: Document = document, entries: readonly EditorThemeEntry[] = []): EditorThemeId {
+  const theme = resolveEditorTheme(value, entries)
+  paintEditorTheme(doc.documentElement, doc.body, theme.style)
+  return theme.themeRef
 }

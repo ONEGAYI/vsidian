@@ -15,6 +15,10 @@ function register() {
         themeRegistration = ctx.themes.register([{
           themeId: 'aqua', label: { 'zh-cn': '水青', en: 'Aqua' },
           rendererId: 'aqua-renderer', languages: ['mermaid'],
+        }, {
+          kind: 'editor', themeId: 'lagoon', label: 'Lagoon',
+          style: { preset: 'blueprint', light: { paper: '#e4fff9' }, dark: { paper: '#082d31' }, typography: { sizeOffset: 5 } },
+          badge: { heading: 'Ag', text: 'Lagoon' }, preview: '# Lagoon\n\n**Tidal** notes',
         }])
         if (!themeRegistration.ok) throw new Error(themeRegistration.reason)
       }

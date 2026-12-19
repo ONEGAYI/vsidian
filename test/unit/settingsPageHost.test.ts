@@ -39,7 +39,7 @@ function makePanel() {
   const webview = {
     options: { enableScripts: true, localResourceRoots: ['extension/out'] },
     cspSource: 'vscode-resource:',
-    asWebviewUri: () => 'vscode-resource:/settings',
+    asWebviewUri: (resource: string) => 'vscode-resource:/' + resource,
     onDidReceiveMessage: () => ({ dispose: () => {} }),
     postMessage: (message: unknown) => { sent.push(message); return Promise.resolve(true) },
     html: '',
@@ -115,6 +115,28 @@ describe('设置页异步回信与面板生命周期', () => {
     expect(sent).toEqual([])
   })
 
+  it.each(['default', 'pub.b/river'])('图表首选保存失败，回读 %s 时对账主题并只回失败快照', async preferred => {
+    const { panel, sent } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    let stored = { 'appearance.theme': 'default' }
+    const update = vi.fn(async () => { stored = { 'appearance.theme': preferred } })
+    const service = new SettingsService({ get: <T>() => stored as T, update }, PRODUCTION_SETTING_DEFINITIONS)
+    const refreshThemeSelection = vi.fn()
+    const page = createSettingsPage({ extensionUri: 'extension' } as never, service,
+      { getSnapshot: () => ({}) } as never, undefined, undefined, undefined, undefined, undefined, {
+        settingsResourceRoots: () => [], attachSettingsPanel: () => {}, refreshThemeSelection,
+      } as never)
+    const success = vi.fn()
+    service.onChange(success)
+    page.open()
+    page.injectMessage({ kind: 'settings.set', values: { 'appearance.theme': 'pub.a/aqua' } })
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toMatchObject({ kind: 'settings.snapshot', values: { 'appearance.theme': preferred } })
+    expect(refreshThemeSelection).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledTimes(preferred === 'default' ? 2 : 1)
+    expect(success).not.toHaveBeenCalled()
+  })
+
   it('外部保存热推给已就绪的设置页，页内保存只确认一次', async () => {
     const { panel, sent } = makePanel()
     vscodeMock.createWebviewPanel.mockReturnValue(panel)
@@ -162,6 +184,9 @@ describe('设置页异步回信与面板生命周期', () => {
     page.open()
     // mock env.language 为 en：auto 解析为 en，数据岛与 html lang 同步该语言
     expect(panel.webview.html).toContain('<html lang="en">')
+    expect(panel.webview.html).toContain('editorThemePreview.js')
+    expect(panel.webview.html).toContain('mermaid.js')
+    expect(panel.webview.html).toContain('main.css')
     expect(panel.webview.html).toContain('<script type="application/json" id="vsidian-locale">')
     expect(panel.webview.html).toContain('"lang":"en"')
   })
@@ -508,6 +533,9 @@ describe('设置页附加组件主题目录拉取（#546 T07）', () => {
     expect(handleSettingsMessage).toHaveBeenCalledTimes(1)
     expect(handleSettingsMessage.mock.calls[0]?.[0]).toBe(fresh.panel.webview)
     expect(handleSettingsMessage.mock.calls[0]?.[1]).toEqual({ kind: 'addons.themesGet' })
+    const preview = { kind: 'addons.diagramPreview', requestId: 'sample-1', themeRef: 'demo.pack/aqua' }
+    page.injectMessage(preview)
+    expect(handleSettingsMessage).toHaveBeenLastCalledWith(fresh.panel.webview, preview)
     for (const message of [
       { kind: 'addons.suggestionsGet' },
       { kind: 'addons.suggestionsUpdate', change: { type: 'toggle', purpose: 'wikilink', enabled: false } },

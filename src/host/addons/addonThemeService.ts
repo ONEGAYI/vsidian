@@ -25,10 +25,12 @@ import {
   parseAddonThemeRef,
   validateAddonThemeBatch,
   type AddonThemeCandidate,
+  type DiagramThemePresentation,
   type AddonThemeDeclaration,
   type AddonThemeRegisterOutcome,
 } from '../../shared/addonThemes'
 import { normalizeRendererLanguage } from '../../shared/addonRenderers'
+import { EditorThemeRegistry, type EditorThemeEntry } from '../../shared/editorThemes'
 import { APPEARANCE_THEME_MAX_LENGTH } from '../../shared/settings'
 
 interface SelectedThemeLanguagesV1 {
@@ -49,7 +51,8 @@ export interface AddonThemeServicePorts {
 }
 
 export class AddonThemeService {
-  private readonly byAddon = new Map<string, readonly AddonThemeCandidate[]>()
+  private readonly byAddon = new Map<string, readonly RegisteredDiagram[]>()
+  private readonly editors = new EditorThemeRegistry()
   private readonly providerIds = new Map<string, Set<string>>()
   private selectedLanguages: SelectedThemeLanguagesV1 | undefined
   private currentVersion = 0
@@ -66,25 +69,36 @@ export class AddonThemeService {
    * （版本与通知都不动）。
    */
   register(addonId: string, declarations: readonly unknown[]): AddonThemeRegisterOutcome {
-    const verdict = validateAddonThemeBatch(declarations)
+    if (!Array.isArray(declarations)) return { ok: false, reason: 'invalid-theme', dispose: () => {} }
+    const editor: unknown[] = []
+    const diagrams: unknown[] = []
+    for (const item of declarations) {
+      if (item?.kind === 'editor') editor.push(item)
+      else diagrams.push(item)
+    }
+    const verdict = validateAddonThemeBatch(diagrams)
     if (verdict !== 'ok') {
       this.ports.log('theme-register-rejected', addonId, verdict)
       return { ok: false, reason: verdict, dispose: () => {} }
     }
-    const candidates = (declarations as readonly AddonThemeDeclaration[]).map((decl) => addonThemeCandidateOf(addonId, decl))
+    const candidates = (diagrams as AddonThemeDeclaration[]).map((decl) => addonThemeCandidateOf(addonId, decl))
+    const oldEditors = this.editors.entries(addonId)
+    const registered = this.editors.forOwner(addonId).register(editor)
+    if (!registered.ok) return registered
+    const currentEditors = this.editors.entries(addonId)
     const declared = this.providerIds.get(addonId) ?? new Set<string>()
     for (const candidate of candidates) {
       declared.add(candidate.providerId)
     }
     this.providerIds.set(addonId, declared)
     const known = this.byAddon.get(addonId)
-    if (candidates.length === 0) {
+    if (!candidates.length && !currentEditors.length) {
       this.byAddon.delete(addonId)
     } else {
       this.byAddon.set(addonId, candidates)
     }
     this.refreshPreferred()
-    if (!candidateSetsEqual(known ?? [], candidates)) {
+    if (!candidateSetsEqual(known ?? [], candidates) || JSON.stringify(oldEditors) !== JSON.stringify(currentEditors)) {
       this.changed()
     }
     return { ok: true, dispose: () => {
@@ -96,6 +110,7 @@ export class AddonThemeService {
 
   /** 代次终结/停用/故障回收（重复调用无害） */
   releaseAddon(addonId: string): void {
+    this.editors.release(addonId)
     const hadProviders = this.providerIds.delete(addonId)
     if (!this.byAddon.has(addonId) && !hadProviders) {
       return
@@ -105,9 +120,13 @@ export class AddonThemeService {
     this.changed()
   }
 
-  /** 目录全集快照（wiring 求生效表与设置页载荷用） */
-  catalog(): readonly AddonThemeCandidate[] {
-    const out: AddonThemeCandidate[] = []
+  editorCatalog(): readonly EditorThemeEntry[] {
+    return this.editors.entries()
+  }
+
+  /** 图表目录快照（不将编辑器主题计入渲染提供者） */
+  catalog(): readonly RegisteredDiagram[] {
+    const out: RegisteredDiagram[] = []
     for (const themes of this.byAddon.values()) {
       out.push(...themes)
     }
@@ -157,6 +176,7 @@ export class AddonThemeService {
 
   /** 句柄 dispose：整组撤销（组件仍可再注册重建） */
   private retract(addonId: string): void {
+    this.editors.release(addonId)
     if (!this.byAddon.has(addonId)) {
       return
     }
@@ -205,12 +225,14 @@ function selectedThemeLanguagesEqual(a: SelectedThemeLanguagesV1 | undefined, b:
     a.languages.length === b.languages.length && a.languages.every((language, index) => language === b.languages[index])
 }
 
-function candidateSetsEqual(a: readonly AddonThemeCandidate[], b: readonly AddonThemeCandidate[]): boolean {
+type RegisteredDiagram = AddonThemeCandidate & DiagramThemePresentation
+
+function candidateSetsEqual(a: readonly RegisteredDiagram[], b: readonly RegisteredDiagram[]): boolean {
   if (a.length !== b.length) {
     return false
   }
-  const keyOf = (t: AddonThemeCandidate) =>
-    JSON.stringify([t.themeId, t.label, t.rendererId, [...t.languages].map((l) => l.trim()).sort()])
+  const keyOf = (t: RegisteredDiagram) =>
+    JSON.stringify([t.themeId, t.label, t.rendererId, [...t.languages].map((l) => l.trim()).sort(), t.badge, t.preview])
   const keysA = a.map(keyOf).sort()
   const keysB = b.map(keyOf).sort()
   return keysA.every((key, i) => key === keysB[i])

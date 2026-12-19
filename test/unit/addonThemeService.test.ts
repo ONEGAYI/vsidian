@@ -32,6 +32,56 @@ function declaration(opts: Partial<AddonThemeDeclaration> = {}): AddonThemeDecla
 }
 
 describe('登记与校验（普通 API 结果）', () => {
+  it('图表主题的灯牌与明暗样图独立快照，修改图案广播，危险图源不替换旧批次', () => {
+    const service = new AddonThemeService({ log: () => {} })
+    const image = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')
+    const item = { ...declaration(), badge: { path: 'M0 0H120V40Z' }, preview: { light: image, dark: image } }
+    expect(service.register('pub.pack', [item]).ok).toBe(true)
+    const version = service.version()
+    item.badge.path = 'M3 3H144V30Z'
+    expect(service.catalog()[0]).toMatchObject({ badge: { path: 'M0 0H120V40Z' }, preview: { light: image } })
+    expect(service.register('pub.pack', [item]).ok).toBe(true)
+    expect(service.version()).toBe(version + 1)
+    for (const invalid of [{ badge: { path: '<script/>' } }, { preview: { light: 'https://example.org/a.svg', dark: image } }]) {
+      expect(service.register('pub.pack', [{ ...item, ...invalid }])).toMatchObject({ ok: false, reason: 'invalid-theme' })
+    }
+    expect(service.catalog()[0]).toMatchObject(item)
+  })
+  it('同一入口登记编辑器与图表主题，分域选择、整批校验和撤销', () => {
+    const service = new AddonThemeService({ log: () => {} })
+    const note = {
+      kind: 'editor', themeId: 'dawn', label: { en: 'Dawn', zh: '黎明' },
+      badge: { heading: 'Aa', text: 'Dawn' }, preview: '# Dawn',
+      style: { preset: 'ricepaper', light: { ink: '#222222' }, typography: { weight: 500 } },
+    }
+    const first = service.register('pub.pack', [declaration(), note])
+    expect(first.ok).toBe(true)
+    expect(service.catalog().map(t => t.themeRef)).toEqual(['pub.pack/aqua'])
+    expect(service.editorCatalog().map(t => t.themeRef)).toEqual(['pub.pack/dawn'])
+    expect(service.themedProviderIds()).toEqual(new Set(['pub.pack/aqua-renderer']))
+    note.style.light.ink = 'red'
+    expect(service.editorCatalog()[0]?.style.light?.ink).toBe('#222222')
+    const version = service.version()
+    for (const invalid of [
+      note, { ...note, style: { preset: 'alien' } }, { ...note, themeId: '../x' },
+      { ...note, badge: { path: '<svg onload=alert()>' } }, { ...note, preview: 'x'.repeat(8193) },
+      { ...note, style: { preset: 'signal', typography: { font: 'url(https://example.org)' } } },
+    ]) {
+      expect(service.register('pub.pack', [invalid])).toMatchObject({ ok: false, reason: 'invalid-theme' })
+    }
+    expect(service.version()).toBe(version)
+    note.style.light.ink = '#222222'
+    expect(service.register('pub.pack', [note, note])).toMatchObject({ ok: false, reason: 'duplicate-theme' })
+    const second = service.register('pub.pack', [note])
+    first.dispose()
+    expect(service.catalog()).toHaveLength(0)
+    expect(service.editorCatalog()).toHaveLength(1)
+    second.dispose()
+    expect(service.editorCatalog()).toHaveLength(0)
+    service.register('pub.pack', [note])
+    service.releaseAddon('pub.pack')
+    expect(service.editorCatalog()).toHaveLength(0)
+  })
   it('合法声明登记进目录', () => {
     const service = new AddonThemeService({ log: () => {} })
     const result = service.register('pub.pack', [declaration()])

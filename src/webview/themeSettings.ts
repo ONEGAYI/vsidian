@@ -1,21 +1,4 @@
-// #546 T07 设置页「外观 → 主题 → 图表」：统一组件主题单选列表。
-//
-// 数据流（目录与首选权威在宿主）：
-// - 目录：装载即拉取 addons.themesGet → 宿主应答/推送 addons.themesState
-//   （目录 + 唯一首选 + 可用性；等值幂等）→ store 更新并重渲染；
-// - 选中写入：radio change → settings.set（appearanceThemePatch 单键——
-//   #535 T08 后旧 Mermaid 键投影退役）→ 宿主 settings.changed 回推 +
-//   themesState 对账（本地乐观选中先行）；
-// - 来源徽章：default 标「内置」；组件主题标组件显示名（经
-//   addons.state 的组件清单解析——同名主题按来源区分的落点）；
-// - 不可用主题：radio 禁用 + 「不可用」徽章（条目保留呈现，不隐藏）；
-//   首选组件主题不可用时列表上方回落提示 callout（保留首选的回显）。
-//
-// #535 T08：内置旧预设单选项已随内核退役删除（组件版经附加组件
-// 提供并出现在目录主题列表中）。
-//
-// 呈现形态（ui-patterns §2.2/§2.3）：h3 组头挂外观大卡片内（负边距全幅）、
-// 单选行复用设置行节奏（radio 键盘可达 + 名称 + 来源徽章 11px pill）。
+// 「外观 → 主题 → 图表」灯牌保留 appearance.theme 的单选语义。只读预览与生效选择独立。
 import { currentLocaleLang, onLocaleChanged, t } from '../shared/i18n'
 import { resolveLocalizedText } from '../shared/localizedText'
 import {
@@ -23,9 +6,13 @@ import {
   isAddonThemesStatePayload,
   parseAddonThemeRef,
   type AddonThemesStatePayload,
+  type DiagramThemePresentation,
 } from '../shared/addonThemes'
 import { appearanceThemePatch } from '../shared/settings'
 import { groupIcon } from './settingsPageView'
+import { darkEditorTheme, readEditorThemeFromDocument } from './editorThemeDom'
+import { mermaidThemeConfig } from './mermaidTheme'
+import { ThemeTiles, drawThemeBadge } from './themeTiles'
 
 /** 页面级主题目录 store（宿主推送权威；设置页与外观分页共用） */
 export class AddonThemesStore {
@@ -85,7 +72,8 @@ function themesStateEqual(a: AddonThemesStatePayload, b: AddonThemesStatePayload
     JSON.stringify([b.themes, b.preferred, b.preferredAvailable])
 }
 
-interface ThemeOption {
+interface ThemeOption extends DiagramThemePresentation {
+  languages?: readonly string[]
   /** 单选值（default / 退役裸词 / themeRef 历史形态） */
   value: string
   /** 显示名（组件主题按页面语言解析） */
@@ -111,6 +99,7 @@ export function themeOptionsOf(state: AddonThemesStatePayload | null, addonLabel
       title: resolveLocalizedText(theme.label, locale) || theme.themeId,
       source: addonLabelOf(theme.addonId) ?? theme.addonId,
       unavailable: !theme.available,
+      badge: theme.badge, preview: theme.preview, languages: theme.languages,
     }))
   if (!state.preferredAvailable && !themed.some((theme) => theme.value === state.preferred)) {
     const addonId = parseAddonThemeRef(state.preferred)?.addonId ?? state.preferred
@@ -123,12 +112,114 @@ export interface ThemeSelectionSectionPorts {
   postMessage(message: unknown): void
 }
 
-/**
- * 图表主题单选视图（mount 返回清理函数）。
- * 重渲染时机：目录/首选/可用性推送、组件显示名推送、语言切换（由
- * settingsMain 的 locale 链路调 refresh()）。
- */
+function diagramBadge(option: ThemeOption): HTMLElement {
+  const sample = document.createElement('span')
+  sample.dataset.diagramSample = option.value
+  sample.setAttribute('aria-hidden', 'true')
+  if (option.badge) {
+    drawThemeBadge(sample, option.badge)
+  } else if (option.preview && 'light' in option.preview) {
+    const image = document.createElement('img')
+    image.src = darkEditorTheme() ? option.preview.dark : option.preview.light
+    image.alt = ''
+    sample.append(image)
+  } else {
+    // 小尺寸图形只画拓扑，不在打开设置时启动 Mermaid 或组件取图。
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('viewBox', '0 0 160 48')
+    svg.classList.add('vsidian-diagram-glyph')
+    const path = (d: string, role: string) => {
+      const el = document.createElementNS(ns, 'path')
+      el.setAttribute('d', d)
+      el.classList.add(role)
+      svg.append(el)
+    }
+    if (option.value === DEFAULT_THEME_ID) {
+      path('M37 24H62 M57 20L62 24L57 28 M98 24H123 M118 20L123 24L118 28', 'links')
+      path('M8 14H37V34H8Z M123 14H152V34H123Z', 'nodes')
+      path('M80 7L98 24L80 41L62 24Z', 'choice')
+    } else {
+      path('M46 24H70V10H110 M70 24V38H110 M105 6L110 10L105 14 M105 34L110 38L105 42', 'links')
+      path('M119 2H139Q147 2 147 10T139 18H119Q111 18 111 10T119 2Z M119 30H139Q147 30 147 38T139 46H119Q111 46 111 38T119 30Z', 'nodes')
+      path('M14 13H40Q46 13 46 19V29Q46 35 40 35H14Q8 35 8 29V19Q8 13 14 13Z', 'choice')
+    }
+    sample.append(svg)
+  }
+  return sample
+}
+
 export class ThemeSelectionSection {
+  private readonly tiles = new ThemeTiles('vsidian-diagram-theme-preview')
+  private serial = 0
+  private pending?: { id: string; finish(svg?: string): void }
+  private readonly colors = new MutationObserver(() => this.refresh())
+
+  dismissPreview(): void { this.tiles.dismissPreview() }
+
+  /** 保存拒绝时目录可能完全相同，直接纠正原生 radio，不触发第二次写入。 */
+  restoreSelection(preferred: unknown): void {
+    if (typeof preferred !== 'string') return
+    for (const radio of this.hostElements[0]?.querySelectorAll<HTMLInputElement>('input[type=radio]') ?? []) {
+      if (radio.value === preferred) radio.checked = true
+    }
+  }
+
+  acceptPreview(requestId: string, svg?: string): void {
+    if (this.pending?.id === requestId) this.pending.finish(svg)
+  }
+
+  private requestSvg(themeRef: string, signal: AbortSignal): Promise<string | undefined> {
+    return new Promise(resolve => {
+      const id = String(++this.serial)
+      const finish = (svg?: string) => {
+        if (this.pending?.id !== id) return
+        window.clearTimeout(deadline)
+        this.pending = undefined
+        resolve(svg)
+      }
+      const deadline = window.setTimeout(() => finish(), 5000)
+      this.pending = { id, finish }
+      signal.addEventListener('abort', () => finish(), { once: true })
+      this.ports.postMessage({ kind: 'addons.diagramPreview', themeRef, requestId: id })
+    })
+  }
+
+  private async renderPreview(popup: HTMLElement, option: ThemeOption, signal: AbortSignal): Promise<number | undefined> {
+    // 外部 SVG 仅作 img 资源，绝不放入设置页 DOM。内置与实际编辑器使用同一 Pele 和主题配置。
+    const dark = darkEditorTheme()
+    const image = document.createElement('img')
+    image.alt = option.title
+    if (option.preview && 'light' in option.preview) {
+      image.src = dark ? option.preview.dark : option.preview.light
+    } else {
+      let svg: string | undefined
+      if (option.value === DEFAULT_THEME_ID) {
+        const url = document.getElementById('app')?.dataset.diagramPreview
+        if (!url) return
+        const { renderDiagram } = await import(url) as typeof import('./mermaidEntry')
+        if (signal.aborted) return
+        const config = mermaidThemeConfig(readEditorThemeFromDocument(), dark)
+        svg = (await renderDiagram('vsidian-theme-preview', t('appearance.diagramTheme.example'), config)).svg
+      } else if (option.preview || option.languages?.includes('mermaid')) {
+        svg = await this.requestSvg(option.value, signal)
+      }
+      if (signal.aborted) return
+      if (!svg) {
+        const message = document.createElement('p')
+        message.textContent = option.preview || option.languages?.includes('mermaid')
+          ? t('appearance.diagramTheme.noSample') : t('appearance.diagramTheme.noExport')
+        popup.append(message)
+        return message.getBoundingClientRect().height
+      }
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
+    }
+    await image.decode()
+    if (signal.aborted) return
+    popup.append(image)
+    return image.getBoundingClientRect().height
+  }
+
   private hostElements: HTMLElement[] = []
 
   constructor(
@@ -140,8 +231,9 @@ export class ThemeSelectionSection {
     onLocaleChanged(() => this.refresh())
   }
 
-  /** 语言切换后就地重渲染（显示名按新语言解析） */
+  /** 目录、宿主明暗或语言切换后重新绘制。 */
   refresh(): void {
+    this.dismissPreview()
     if (this.hostElements.length === 0) {
       return
     }
@@ -149,11 +241,13 @@ export class ThemeSelectionSection {
     if (!parent) {
       return
     }
+    const focused = parent.contains(document.activeElement)
     for (const el of this.hostElements) {
       el.remove()
     }
     this.hostElements = []
     parent.append(...this.buildContent())
+    if (focused) parent.querySelector<HTMLInputElement>('input:checked:not(:disabled)')?.focus({ preventScroll: true })
   }
 
   /** 搜索索引条目（外观分页聚合：主题设置入口 → 路由到本页签） */
@@ -165,7 +259,10 @@ export class ThemeSelectionSection {
     parent.replaceChildren()
     const content = this.buildContent(focusEntry)
     parent.append(...content)
+    this.colors.observe(document.body, { attributes: true, attributeFilter: ['class'] })
     return () => {
+      this.colors.disconnect()
+      this.dismissPreview()
       this.hostElements = []
     }
   }
@@ -210,7 +307,7 @@ export class ThemeSelectionSection {
       group.append(callout)
     }
 
-    // 单选列表（role=radiogroup + 真 radio 键盘可达）
+    // 原生 radio 保留方向键、checked、disabled 语义。
     const listbox = document.createElement('div')
     listbox.className = 'vsidian-theme-options'
     listbox.setAttribute('role', 'radiogroup')
@@ -236,9 +333,12 @@ export class ThemeSelectionSection {
       nameText.className = 'vsidian-theme-option-name'
       nameText.textContent = option.title
       const source = document.createElement('span')
-      source.className = 'vsidian-addons-source-badge vsidian-theme-option-source'
+      source.className = 'vsidian-theme-option-source'
       source.textContent = option.source
-      row.append(radio, nameText, source)
+      row.append(radio, diagramBadge(option), nameText, source)
+      this.tiles.bind(row, radio, {
+        name: option.title, render: (popup, signal) => this.renderPreview(popup, option, signal),
+      })
       if (option.unavailable) {
         const badge = document.createElement('span')
         badge.className = 'vsidian-addons-source-badge vsidian-theme-option-unavailable'

@@ -139,7 +139,8 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 - 控件：拨动开关 36×20 pill（`appearance:none` 纯 CSS，选中 focusBorder，120ms 过渡，保留 checkbox 语义）；select/text 圆角 2px（dropdown/input 变量族）；range 用 `accent-color` + 值文本 `tabular-nums`。**新控件类型先在本节登记形态再实现。**
 - 组件自绘页可选控件（#799）：原生 `details/summary` 行左侧箭头与 14px 名称负责展开，中间用 16px 线形图标配 12px 状态文字，右侧独立 36×20 开关。展开区缩进 20px，资源、权限行标题与状态并列，26px 操作按钮与版本选择器可折行；窄窗缩进减至 8px。状态图标用主题前景、提示和错误色，文字保留正文色，进度条使用焦点色。沿用 2px 焦点环，不增加嵌套卡片或公开 CSS 入口。
 - 系统工具行（#801）：每行显示执行宿主、已保存路径、状态和独立的「配置」「重新检测」，路径可用时提供「打开目录」。配置使用原生 `dialog` 顶层模态（8px 圆角、主题 widget 阴影、视口封顶）。2px 路径框旁放 26px「自动识别」，多候选用单选，安装目录版本线索和完整路径分行显示；窄窗长路径折行。保存为主按钮，Esc 取消后焦点回到原工具。见 `addonSettingsContext.mjs`。
-- 主题单选（#546）：原生 radio 保留键盘语义，16×16px、`accent-color: var(--vscode-focusBorder)`；选项行用 18px 上下留白、8px gap、前景 tint 8% 分隔线，11px pill 来源/不可用徽章沿用既有档位。组头由外观大卡片承载，不嵌套新卡片；浏览器 `addonThemes` 钉住行距、控件几何、单选/禁用及语言切换。
+- 编辑器主题与图表主题共用矩形灯牌网格（#546）。灯牌高 76px、圆角 8px、列间距 16px；名称居中放在牌下，组件主题另标来源。原生 16×16px radio 保留方向键与禁用语义，选中用 2px 焦点色外框和勾号，键盘焦点用名称下划线。不可用项灰显，图表主题另标 11px 状态徽章。组头由外观大卡片承载，不嵌套新卡片。
+- 悬停或键盘聚焦灯牌后按需展示预览（8px 圆角、9000 层、0 6px 24px 阴影）。编辑器灯牌展示主题字样或矢量图，浮窗用阅读视图排版示例笔记。图表灯牌展示简图或组件图案，浮窗按当前明暗展示样图，右侧有空位时避开同排灯牌。预览本身不改选，Esc、切页或失焦关闭。见浏览器用例 `settingsPage` 和 `addonThemes`。
 - 多行文本（#475 附加组件设置区，内部类 `vsidian-addons-setting-item > textarea`）：圆角 2px + `--vscode-input-*` 变量族对齐 select/text 档位；`width 100%` / `min-height 72px`（rows=4 语义兜底）/ `resize: vertical` 可拖高；占定义行整行（label 行下方），不进右槽。
 - 附加组件设置区定义行（#477 归型）：内部类 `vsidian-addons-setting-item` 复用本节标准设置行形态——`padding 18px 0`、行间分隔线（tint 8%）、末行无线，label 两侧布局沿用 `vsidian-settings-item-label`（copy 左、控件右）；标题行容器 `vsidian-addons-setting-title-row`（flex、gap 8px）承载标题 + 来源徽章同左列同行，描述独占行（三行挤压修复——徽章不挤占描述行）；布尔控件复用拨动开关档位类 `vsidian-settings-checkbox`（定义行、数组项、对象字段三路统一，语义仍 checkbox）；行内多段（label 行与整行控件、清除覆盖钮）纵排 gap 8px。
 
@@ -152,7 +153,7 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 - callout：圆角 8px + 左强调条 3px（focusBorder）+ `inputValidation-infoBackground`，承载说明性长文案。
 - **主选项卡**（Primary Tabs）：切换分类。容器外左对齐，文字 14px/500，间距 20px，透明底。未选用说明色，悬停或选中用正文色；选中时底部 2px `--vscode-focusBorder` 指示线，未选时预留等宽透明边线，避免切换时跳动。
 - **次级选项卡**（Secondary Tabs）：切换当前分类内的视图。沿用容器内的胶囊样式（最小高度 28px、圆角 999px、间距 6px、选中态 activeSelection 前景/背景），窄窗整枚换行。两层共用 `settingsTabs.ts` 的 `mountSettingsTabs`，各用独立的 `tablist` 和 `aria-selected`，焦点环沿用 §1.6 全局规则。[术语与示例](../domain/ui-and-export.md)
-- 外观页「主题 → 编辑器」（`editorTheme`，默认视图）和「主题 → 图表」（`presets`）保留完整组头「编辑器主题」「图表主题」，分别用 `palette`、`codeblock` 16px 字形。沿用组头负边距与 16px 原生单选行，不嵌套新卡片。「编辑器主题」单选行在名称与来源徽章下附一行 `vsidian-settings-item-description` 说明文案。图表主题的图内容配色（含组件版 Codex 的节点圆角等，#535 起内核版退役）属于用户选择的主题呈现，不用于设置控件或其他界面元素。
+- 外观页「主题 → 编辑器」（`editorTheme`，默认视图）和「主题 → 图表」（`presets`）保留完整组头「编辑器主题」「图表主题」，分别用 `palette`、`codeblock` 16px 字形。组头沿用负边距，下方用灯牌网格展示内置和组件主题。图表主题的图内容配色（含组件版 Codex 的节点圆角等，#535 起内核版退役）属于用户选择的主题呈现，不用于设置控件或其他界面元素。
 - 定位高亮（搜索/路由跳转落点）：`outline 1px focusBorder + offset 8px`、圆角 3px，类名 `vsidian-settings-item-located`。档位语义是**一次性导航反馈**：显式定位时呈现，约 1.5s 后退场，退场后不重现；定位落点唯一——容器级与条目级描边互斥，定位到具体条目只标条目行，列表级定位才描容器本身。**附加组件页的列表与条目定位**（#462 先例）：条目级高亮经定位态跨推送重渲染保持（时限内不延长寿命）；列表级容器描边仅在定位渲染当次呈现（推送重建即消）；同分页 manage 入口、「输入管理」的 behaviors 入口与其他分页的定位高亮维持既有语义（常驻至下次重渲染），迁移到本档位语义另行落档。
 - **组件设置定位**（#472、#792）：定义行和分组容器互斥使用上述 1.5 秒描边，自绘控件通过 `revealTarget` 使用同一档位。目标页反馈复用 §3 轻提示；定位及气泡在场时，组件详情底部为两行提示保留滚动余量，短窗口末行不被遮住。见 `addonSettingsContext.mjs` 绘制断言。
 

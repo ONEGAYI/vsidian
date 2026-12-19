@@ -31,11 +31,7 @@ import { GRAPHIC_PROVIDER_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR, MERMAID_
 import { mermaidErrorDetail } from '../shared/mermaidExportProtocol'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
 import { t } from '../shared/i18n'
-import {
-  buildDarkMermaidThemeVariables,
-  buildRefractionMermaidThemeVariables,
-  resolveVscodeMermaidPalette,
-} from './mermaidTheme'
+import { mermaidThemeConfig } from './mermaidTheme'
 
 /** mermaid API 面（仅本模块消费的能力；真实实现来自懒加载的全局） */
 export interface MermaidApi {
@@ -102,19 +98,7 @@ export function mermaidUri(): string | null {
 }
 
 function initializeMermaid(): void {
-  const config: Record<string, unknown> = {
-    securityLevel: 'strict',
-    startOnLoad: false,
-    theme: editorTheme === 'refraction' ? 'base' : dark ? 'dark' : 'default',
-  }
-  if (editorTheme === 'refraction') {
-    config['themeVariables'] = buildRefractionMermaidThemeVariables(dark)
-  } else if (dark) {
-    // #110：暗色分支注入对齐正文的 themeVariables（--vscode-* 色板，缺失走
-    // 兜底）；亮色分支维持现状不注入。每次 initialize 重新解析——切换主题
-    // 时 --vscode-* 计算值已随宿主更新
-    config['themeVariables'] = buildDarkMermaidThemeVariables(resolveVscodeMermaidPalette())
-  }
+  const config = mermaidThemeConfig(editorTheme, dark)
   api?.initialize(config)
   initialized = true
 }
@@ -381,10 +365,10 @@ export function setMermaidDarkTheme(next: boolean): void {
   invalidateMermaidRender()
 }
 
-/** 内置编辑器主题联动：切换 default / refraction 时重配内置 Mermaid 色板并
+/** 内置编辑器主题联动：切换时重配内置 Mermaid 色板并
  *  重绘当前文档内的内置容器（跳过附加组件拥有的容器；等值跳过）。 */
-export function setMermaidEditorTheme(next: EditorThemeId): void {
-  if (next === editorTheme) {
+export function setMermaidEditorTheme(next: EditorThemeId, paletteChanged = false): void {
+  if (next === editorTheme && !paletteChanged) {
     return
   }
   editorTheme = next

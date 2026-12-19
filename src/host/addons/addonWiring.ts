@@ -148,6 +148,8 @@ export interface AddonPageWiring {
   /** #546 T07 addons.themesState 消息载荷（主题目录 + 唯一首选与可用性；
    *  设置页拉取应答与变化推送共用） */
   getThemesState(): { kind: 'addons.themesState' } & AddonThemesStatePayload
+  /** 保存未获确认时，按当前存储值同步图表提供者和灯牌，不发送保存成功事件。 */
+  refreshThemeSelection(): void
   /** 市场搜索（@tag 查询 vsidian-addon——keywords 上架 Marketplace 后被索引为 tag） */
   openSearch(): void
   /** VSCode 扩展管理视图 */
@@ -841,6 +843,12 @@ export function createAddonWiring(
     webview: vscode.Webview
   }
   const editorPanels = new Map<string, EditorPanelRecord>()
+  // 设置页只有一个浮窗。组件脚本仍只在已有编辑器里运行，预览不写生效表。
+  let previewSerial = 0
+  let previewRequest: {
+    id: string; panel: EditorPanelRecord; addonId: string; generation: number
+    complete(svg?: string): void
+  } | undefined
   const postSuggestionPreferences = (webview: vscode.Webview) => {
     void webview.postMessage({ kind: 'addon.suggestions.state', preferences: suggestions.preferences })
       .then(undefined, err => log(`suggestions-state: ${String(err)}`))
@@ -930,7 +938,26 @@ export function createAddonWiring(
     }
   }
 
-  /** 主题目录状态推送（目录/首选/可用性变化后；面板销毁静默容忍） */
+  // 只有设置页需要预设笔记和灯牌，避免向每个文档广播整批 Markdown。
+  const availableEditorThemes = () => themeService.editorCatalog().filter(theme => rendererAvailability(theme.addonId))
+  const postEditorThemes = (webview: vscode.Webview, settings = false, entries = availableEditorThemes()): void => {
+    const themes = settings ? entries : entries.map(({ kind, addonId, themeId, themeRef, label, style }) =>
+      ({ kind, addonId, themeId, themeRef, label, style }))
+    try {
+      void webview.postMessage({ kind: 'addons.editorThemes', themes })
+        .then(undefined, error => log(`editor-themes-send: ${String(error)}`))
+    } catch (error) {
+      log(`editor-themes-send: ${String(error)}`)
+    }
+  }
+  let previousEditorThemes = availableEditorThemes()
+  const broadcastEditorThemes = (): void => {
+    const entries = availableEditorThemes()
+    if (entries.length === previousEditorThemes.length && entries.every((theme, i) => theme === previousEditorThemes[i])) return
+    previousEditorThemes = entries
+    for (const panel of editorPanels.values()) postEditorThemes(panel.webview, false, entries)
+    if (settingsPanel) postEditorThemes(settingsPanel.webview, true, entries)
+  }
   const postThemesState = (): void => {
     if (!settingsPanel) {
       return
@@ -1028,14 +1055,16 @@ export function createAddonWiring(
   // 生效表（主题提供者例外/生效注入）+ 推送设置页目录状态；组件可用性
   // 变化经 runtime.onChanged 的 refreshRendererTable 与 reconcile 覆盖
   themeService.onChanged(() => {
+    broadcastEditorThemes()
     refreshRendererTable()
     postThemesState()
   })
-  const offSettingsChangedForThemes = hostSettings.onChange(() => {
+  const refreshThemeSelection = () => {
     themeService.refreshPreferred()
     refreshRendererTable()
     postThemesState()
-  })
+  }
+  const offSettingsChangedForThemes = hostSettings.onChange(refreshThemeSelection)
 
   // ---- #541 T01 粘贴规则有效快照广播（编辑器面板全域推送） ----
 
@@ -1096,6 +1125,16 @@ export function createAddonWiring(
     if (!isWebviewToHost(message)) {
       return false
     }
+    if (message.kind === 'addonRenderers.previewResult') {
+      const pending = previewRequest
+      if (pending?.id === message.requestId && pending.panel === record) {
+        previewRequest = undefined
+        const current = record.pushed.get(pending.addonId) === pending.generation &&
+          runtime.isEditorGenerationCurrent(pending.addonId, pending.generation)
+        pending.complete(current ? message.svg : undefined)
+      }
+      return true
+    }
     if (message.kind === 'addonPage.ready') {
       // webview 重载 = 新装载器生命周期的开始：对账基线归零后全量重推
       //（同代次幂等重发；不归零会把重载误判为「已推送」而永远跳过）
@@ -1108,6 +1147,7 @@ export function createAddonWiring(
       // #541 T01：粘贴规则快照随 ready 直发（新开页面拿到当前有效快照）
       pushPasteRulesTo(record)
       pushCalloutsTo(record)
+      postEditorThemes(record.webview)
       // #546 T07：页面明暗环境随 ready 直发（webview 重载后 SDK 缓存归零）
       postThemeEnvironmentTo(record.webview)
       return true
@@ -1193,6 +1233,10 @@ export function createAddonWiring(
       return handleEditorPanelMessage(record, message, isCurrentPage)
     },
     panelDisposed: (sessionId) => {
+      if (previewRequest && previewRequest.panel === editorPanels.get(sessionId)) {
+        previewRequest.complete()
+        previewRequest = undefined
+      }
       editorPanels.delete(sessionId)
     },
     onPanelsChanged: (listener) => {
@@ -1429,8 +1473,56 @@ export function createAddonWiring(
       }
       // ---- #546 T07 主题目录拉取（设置页装载/重载回填；变化后由
       // postThemesState 主动推送，webview 幂等对账） ----
+      case 'addons.diagramPreview': {
+        if (settingsPanel?.webview !== webview) return true
+        const serial = ++previewSerial
+        previewRequest = undefined
+        const theme = themeService.catalog().find(entry => entry.themeRef === message.themeRef)
+        const version = themeService.version()
+        const complete = (svg?: string) => {
+          if (settingsPanel?.webview !== webview) return
+          void webview.postMessage({
+            kind: 'addons.diagramPreviewResult', requestId: message.requestId,
+            svg: version === themeService.version() ? svg : undefined,
+          }).then(undefined, error => log(`theme-preview: ${String(error)}`))
+        }
+        // 只接受主题身份。源码、语言和提供者始终取宿主登记，不转发页面自填的源码。
+        if (theme && rendererAvailability(theme.addonId)) {
+          const sample = theme.preview ?? (theme.languages.includes('mermaid')
+            ? { language: 'mermaid', code: t('appearance.diagramTheme.example') } : undefined)
+          if (sample && 'code' in sample) {
+            const { addonId, rendererId } = theme
+            const id = String(serial)
+            const request = async () => {
+              for (const panel of [...editorPanels.values()].reverse()) {
+                if (previewSerial !== serial || settingsPanel?.webview !== webview || version !== themeService.version()) return
+                const generation = panel.pushed.get(addonId)
+                if (generation === undefined || !runtime.isEditorGenerationCurrent(addonId, generation)) continue
+                previewRequest = { id, panel, addonId, generation, complete }
+                try {
+                  if (await panel.webview.postMessage({
+                    kind: 'addonRenderers.preview', requestId: id, addonId, rendererId, generation,
+                    language: sample.language, code: sample.code,
+                  })) return
+                } catch {
+                  // 面板关闭或页面已释放，继续寻找已装载同一代次的编辑器。
+                }
+              }
+              if (previewSerial === serial) {
+                previewRequest = undefined
+                complete()
+              }
+            }
+            void request()
+            return true
+          }
+        }
+        complete()
+        return true
+      }
       case 'addons.themesGet': {
         const record = ensureRecord()
+        postEditorThemes(record.webview, true)
         try {
           void record.webview.postMessage(buildThemesState()).then(undefined, (error) => log(`themes-state-send: ${String(error)}`))
         } catch (error) {
@@ -1494,6 +1586,7 @@ export function createAddonWiring(
     getBehaviorsViewState: () => ({ kind: 'addons.behaviorsView', view: behaviorViewService.snapshot() }),
     // #546 T07 主题目录状态现算（目录 + 首选 + 可用性）
     getThemesState: () => buildThemesState(),
+    refreshThemeSelection,
     openSearch: () => {
       // @tag 修饰符：package.json keywords 上架 Marketplace 后被索引为 tag
       //（@keyword 非法语法，整串按字面搜索恒为空，#579）；仅搜索辅助，
@@ -1522,6 +1615,7 @@ export function createAddonWiring(
       settingsPanel = { webview, ...createSettingsPanelRecord() }
     },
     settingsPanelDisposed: () => {
+      previewRequest = undefined
       releaseResources()
       settingsPanel = undefined
       runtime.settingsPanelGone()
@@ -1588,6 +1682,7 @@ export function createAddonWiring(
     }
     notifyAddonPanels()
     postThemesState()
+    broadcastEditorThemes()
   })
   // #359 T10：命令目录变化 → 设置页目录推送（快捷键分页合并展示对账）
   const postCommandCatalog = (): void => {

@@ -39,7 +39,7 @@ import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
 import { isAddonDocNavLocate, isAddonDocNavResult, type AddonDocNavLocate, type AddonDocNavResult } from './addonNavApi'
 import type { PdfExportOptions } from './pdfExportOptions'
 import type { PdfBatchResultEntry } from './pdfExportBatch'
-import { isEditorThemeId, type EditorThemeId } from './editorThemes'
+import { isEditorThemeId, isEditorThemeEntry, isEditorThemeStyle, type EditorThemeStyle, type EditorThemeEntry, type EditorThemeId } from './editorThemes'
 import { isWebPreviewImageSrc } from './webLink'
 import type { StyleContractCategory, StyleContractEntry } from './styleContract'
 import type { StyleContractEntryOverride } from './styleContractEn'
@@ -1352,6 +1352,9 @@ export type HostToWebview =
    *  经 addons.themesGet 拉取；目录/首选/可用性变化后主动推送，webview 等
    *  值跳过 */
   | { kind: 'addons.themesState' } & import('./addonThemes').AddonThemesStatePayload
+  | { kind: 'addons.editorThemes'; themes: readonly EditorThemeEntry[] }
+  | { kind: 'addonRenderers.preview'; requestId: string; addonId: string; rendererId: string; generation: number; language: string; code: string }
+  | { kind: 'addons.diagramPreviewResult'; requestId: string; svg?: string }
   /** #546 T07 页面明暗环境（宿主 → 编辑器 webview）：VSCode 实际生效主题
    *  四态的两轴投影（亮色高对比不为暗）。宿主事件驱动推送（重复值不广播）
    *  + 面板 ready 直发；webview 侧先更新缓存再分发 SDK 订阅 */
@@ -2261,6 +2264,7 @@ type WebviewMessage =
       requestId: number
       dark: boolean
       editorTheme?: EditorThemeId
+      editorThemeStyle?: EditorThemeStyle
       vars: Record<string, string>
       fontFamily?: string
       fontSize?: string
@@ -2614,6 +2618,8 @@ type WebviewMessage =
   /** #546 T07 主题目录拉取（设置页 → 宿主；宿主以 addons.themesState 应答
    *  一次；目录/首选/可用性变化时亦主动推送，webview 幂等对账） */
   | { kind: 'addons.themesGet' }
+  | { kind: 'addons.diagramPreview'; requestId: string; themeRef: string }
+  | { kind: 'addonRenderers.previewResult'; requestId: string; svg?: string }
   | { kind: 'addonCallouts.select'; id: string; addonId: string }
   | { kind: 'addonCallouts.locate'; id: string }
 
@@ -3261,7 +3267,7 @@ export interface PaintProbe {
   gitGutter?: GitGutterPaintProbe
   /** 链接前置图标在当前活动视图中的实际绘制计数（Live/Reading 同口径）。 */
   linkIcons?: LinkIconsPaintProbe
-  /** 内置编辑器视觉主题绘制层实测（default / refraction 与真实计算色）。 */
+  /** 当前内置编辑器主题 ID 与真实计算色。 */
   editorTheme?: { id: string; backgroundColor: string; color: string; heading1Color: string }
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
   minimap?: MinimapPaintProbe
@@ -5255,6 +5261,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'pdfExport.styleSnapshot.report':
       return isPositiveInt(v.requestId) && typeof v.dark === 'boolean' &&
         (v.editorTheme === undefined || isEditorThemeId(v.editorTheme)) &&
+        (v.editorThemeStyle === undefined || isEditorThemeStyle(v.editorThemeStyle)) &&
         isObject(v.vars) &&
         Object.entries(v.vars).every(([key, value]) => key.startsWith('--') && isString(value)) &&
         (v.fontFamily === undefined || isString(v.fontFamily)) &&
@@ -6022,6 +6029,11 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'rendererSource.cancel':
     case 'rendererSource.release':
       return isRendererRequest(v)
+    case 'addons.diagramPreview':
+      return typeof v.requestId === 'string' && v.requestId.length <= 128 && typeof v.themeRef === 'string' && v.themeRef.length <= 256
+    case 'addonRenderers.previewResult':
+      return typeof v.requestId === 'string' && v.requestId.length <= 128 &&
+        (v.svg === undefined || (typeof v.svg === 'string' && v.svg.length <= 524288))
     case 'addonRenderers.registered':
       // #358 T09 渲染候选上报内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersRegisteredPayload(v.payload)
@@ -7217,6 +7229,13 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addons.behaviorsView':
       // #474 行为管理视图状态（null = 无存储默认态）
       return v.view === null || isBehaviorViewPayload(v.view)
+    case 'addonRenderers.preview':
+      return isString(v.requestId) && isString(v.addonId) && isString(v.rendererId) && Number.isSafeInteger(v.generation) &&
+        isString(v.language) && typeof v.code === 'string' && v.code.length <= 8192
+    case 'addons.diagramPreviewResult':
+      return isString(v.requestId) && (v.svg === undefined || (typeof v.svg === 'string' && v.svg.length <= 524288))
+    case 'addons.editorThemes':
+      return Array.isArray(v.themes) && v.themes.every(isEditorThemeEntry)
     case 'addons.themesState':
       // #546 T07 主题目录状态（内层守卫的单一事实源在 shared/addonThemes）
       return isAddonThemesStatePayload(v)

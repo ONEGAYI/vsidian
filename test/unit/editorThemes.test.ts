@@ -1,6 +1,6 @@
-// 内置编辑器主题（「折光」）与外观按作用类型分页重构契约（TDD 先红后绿）：
+// 内置编辑器主题与外观按作用类型分页契约：
 // 1. 共享纯逻辑与设置注册：appearance.editorTheme 独立键（不碰 appearance.theme），
-//    值域 default | refraction，默认 default；
+//    保留默认、折光与十套排版主题，默认 default；
 // 2. 设置页「编辑器主题」单选与「外观」两级选项卡的路由与恢复；
 // 3. Mermaid 内置折光色板（亮暖纸 / 暗金）WCAG AA 对比度与热切换；
 // 4. 控制器运行时属性切换、样式快照捕获、PDF 导出页透传与 editorThemes.css 零特异性契约。
@@ -16,6 +16,7 @@ import {
   EDITOR_THEME_DEFAULT,
   EDITOR_THEME_IDS,
   BUILTIN_EDITOR_THEMES,
+  type EditorThemeId,
   editorThemeHtmlAttr,
   normalizeEditorTheme,
 } from '../../src/shared/editorThemes'
@@ -60,6 +61,12 @@ import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/sync
 import type { StyleReferenceDataPayload } from '../../src/shared/protocol'
 import { MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR } from '../../src/shared/mermaid'
 
+const TYPOGRAPHIC_THEMES = [
+  'ricepaper', 'gazette', 'blueprint', 'herbarium', 'signal',
+  'sonata', 'carbon', 'sorbet', 'transit', 'letterpress',
+]
+const EXPECTED_THEMES = ['default', 'refraction', ...TYPOGRAPHIC_THEMES]
+
 const FIXTURE_STYLE_DATA: StyleReferenceDataPayload = {
   version: STYLE_GUIDE_VERSION,
   variableAliases: STYLE_GUIDE_VARIABLE_ALIASES,
@@ -103,11 +110,25 @@ afterEach(() => {
 })
 
 describe('editorThemes 共享定义与设置注册', () => {
+  it('内置和组件通过同一个注册面生成可用灯牌及预览，拒绝外部伪装内置身份', async () => {
+    const { builtinEditorThemes, EditorThemeRegistry } = await import('../../src/shared/editorThemes')
+    const registry = new EditorThemeRegistry()
+    const builtin = builtinEditorThemes(key => zhCn[key])
+    expect(builtin.map(entry => entry.themeRef)).toEqual(EXPECTED_THEMES)
+    const facet = registry.forOwner('pub.pack')
+    const result = facet.register(builtin)
+    expect(result.ok).toBe(true)
+    expect(registry.entries()).toEqual(builtin.map(theme => ({
+      ...theme, themeRef: 'pub.pack/' + theme.themeId, addonId: 'pub.pack',
+    })))
+    result.dispose()
+    expect(registry.entries()).toHaveLength(0)
+  })
   it('导出稳定的主题 ID 列表、DOM 属性名与规范化函数', () => {
-    expect(EDITOR_THEME_IDS).toEqual(['default', 'refraction'])
+    expect(EDITOR_THEME_IDS).toEqual(EXPECTED_THEMES)
     expect(EDITOR_THEME_DEFAULT).toBe('default')
     expect(EDITOR_THEME_ATTR).toBe('data-vsidian-editor-theme')
-    expect(BUILTIN_EDITOR_THEMES.map((item) => item.id)).toEqual(['default', 'refraction'])
+    expect(BUILTIN_EDITOR_THEMES.map((item) => item.id)).toEqual(EXPECTED_THEMES)
     expect(normalizeEditorTheme('refraction')).toBe('refraction')
     expect(normalizeEditorTheme('default')).toBe('default')
     expect(normalizeEditorTheme('unknown')).toBe('default')
@@ -121,12 +142,22 @@ describe('editorThemes 共享定义与设置注册', () => {
     expect(def).toBeDefined()
     expect(isSettingDefinition(def)).toBe(true)
     expect(def?.type).toBe('string')
-    if (def && 'enum' in def) {
-      expect(def.enum).toEqual(['default', 'refraction'])
+    expect(def).toMatchObject({ maxLength: 256 })
+    expect(BUILTIN_EDITOR_THEMES.map(item => item.titleKey)).toEqual(EXPECTED_THEMES.map(id => `setting.editorTheme.${id}`))
+    for (const invalid of ['x', 'pub.pack/', 'pub.pack/../x', 'pub.pack/"onload=', 'a'.repeat(257)]) {
+      expect(applySettingsPatch(PRODUCTION_SETTING_DEFINITIONS, settingsDefaults(PRODUCTION_SETTING_DEFINITIONS),
+        { [APPEARANCE_EDITOR_THEME_KEY]: invalid }).ok).toBe(false)
     }
     const defaults = settingsDefaults(PRODUCTION_SETTING_DEFINITIONS)
     expect(defaults[APPEARANCE_EDITOR_THEME_KEY]).toBe('default')
     expect(defaults[APPEARANCE_THEME_KEY]).toBe('default')
+    for (const id of [...TYPOGRAPHIC_THEMES, 'pub.pack/dawn']) {
+      const patch = { [APPEARANCE_EDITOR_THEME_KEY]: id }
+      expect(applySettingsPatch(PRODUCTION_SETTING_DEFINITIONS, defaults, patch))
+        .toMatchObject({ ok: true, merged: { ...patch, [APPEARANCE_THEME_KEY]: 'default' } })
+      expect(sanitizeStoredSettings(PRODUCTION_SETTING_DEFINITIONS, patch)).toMatchObject(patch)
+      if (!id.includes('/')) expect(editorThemeHtmlAttr(id)).toBe(` ${EDITOR_THEME_ATTR}="${id}"`)
+    }
     expect(applySettingsPatch(PRODUCTION_SETTING_DEFINITIONS, defaults, { [APPEARANCE_EDITOR_THEME_KEY]: 'refraction' }))
       .toMatchObject({ ok: true, merged: { [APPEARANCE_EDITOR_THEME_KEY]: 'refraction', [APPEARANCE_THEME_KEY]: 'default' } })
     expect(applySettingsPatch(PRODUCTION_SETTING_DEFINITIONS, defaults, { [APPEARANCE_EDITOR_THEME_KEY]: 'bogus' }).ok).toBe(false)
@@ -135,14 +166,22 @@ describe('editorThemes 共享定义与设置注册', () => {
   })
 })
 
-describe('EditorThemeSelectionSection 与外观 5 页签按作用类型重构', () => {
-  it('EditorThemeSelectionSection 渲染默认与折光单选，切换写入 appearance.editorTheme，换包重渲染', () => {
+describe('EditorThemeSelectionSection 与外观两级选项卡', () => {
+  it('EditorThemeSelectionSection 渲染全部单选和排版字样，切换写入 appearance.editorTheme，换包重渲染', () => {
     const sent: unknown[] = []
     const section = new EditorThemeSelectionSection({ postMessage: (m) => sent.push(m) })
     const parent = document.createElement('div')
+    document.body.append(parent)
     const dispose = section.mount(parent)
     const radios = [...parent.querySelectorAll<HTMLInputElement>('input[type=radio]')]
-    expect(radios.map((r) => r.value)).toEqual(['default', 'refraction'])
+    expect(radios.map((r) => r.value)).toEqual(EXPECTED_THEMES)
+    expect([...parent.querySelectorAll<HTMLElement>('[data-theme-sample]')].map(el => el.dataset['themeSample']))
+      .toEqual(EXPECTED_THEMES)
+    for (const radio of radios) {
+      const tile = radio.closest('label')!
+      expect(tile.querySelector('[data-theme-sample]')!.nextElementSibling?.textContent)
+        .toContain(tile.querySelector('.vsidian-editor-theme-option-name')!.textContent)
+    }
     expect(radios[0]!.checked).toBe(true)
     expect(parent.querySelector('[role=radiogroup]')).not.toBeNull()
 
@@ -153,9 +192,28 @@ describe('EditorThemeSelectionSection 与外观 5 页签按作用类型重构', 
     section.handleHostMessage({ kind: 'settings.changed', values: { [APPEARANCE_EDITOR_THEME_KEY]: 'refraction' } })
     expect(parent.querySelector<HTMLInputElement>('input[value=refraction]')!.checked).toBe(true)
 
+    const entry = {
+      kind: 'editor', addonId: 'pub.pack', themeId: 'dawn', themeRef: 'pub.pack/dawn', label: 'Dawn',
+      style: { preset: 'herbarium', light: { paper: '#ffffff' } },
+      badge: { heading: 'Aa', text: 'Sketch' }, preview: '# Dawn',
+    }
+    const snapshot = { kind: 'addons.editorThemes', themes: [entry] }
+    section.handleHostMessage(snapshot)
+    expect(parent.querySelector('[data-theme-sample="pub.pack/dawn"]')?.textContent).toContain('Sketch')
+    parent.querySelector<HTMLInputElement>('input[value="pub.pack/dawn"]')!.click()
+    expect(sent.at(-1)).toEqual({ kind: 'settings.set', values: { [APPEARANCE_EDITOR_THEME_KEY]: 'pub.pack/dawn' } })
+    section.handleHostMessage({ kind: 'addons.editorThemes', themes: [] })
+    expect(document.body.hasAttribute(EDITOR_THEME_ATTR)).toBe(false)
+    expect(parent.querySelector('input[value="pub.pack/dawn"]:disabled')).not.toBeNull()
+    section.handleHostMessage(snapshot)
+    expect(parent.querySelector<HTMLInputElement>('input[value="pub.pack/dawn"]')!.checked).toBe(true)
+    expect(document.body.getAttribute(EDITOR_THEME_ATTR)).toBe('herbarium')
+    expect(sent).toHaveLength(2)
+
     installLocale('en', en)
     expect(parent.textContent).toContain(en['setting.editorTheme.refraction'])
     dispose()
+    parent.remove()
   })
 
   it('外观页默认进入主题 → 编辑器，五个次级选项卡保留原定位标识', () => {
@@ -275,7 +333,7 @@ describe('控制器热应用、PDF 导出透传与 editorThemes.css 契约', () 
         kind: 'pdfExport.styleSnapshot.report'
         requestId: number
         dark: boolean
-        editorTheme?: 'default' | 'refraction'
+        editorTheme?: EditorThemeId
         vars: Record<string, string>
         fontFamily?: string
         fontSize?: string
@@ -383,12 +441,18 @@ describe('控制器热应用、PDF 导出透传与 editorThemes.css 契约', () 
     }
   })
 
-  it('EditorThemeSelectionSection 支持搜索「折光」/「Refraction」并在搜索定位后聚焦组容器', () => {
+  it('EditorThemeSelectionSection 支持按中英文主题名搜索并在定位后聚焦组容器', () => {
     installLocale('zh-cn', zhCn)
     const section = new EditorThemeSelectionSection({ postMessage: vi.fn() })
     expect(section.entries[0]?.description).toContain('折光')
+    for (const spec of BUILTIN_EDITOR_THEMES.slice(2)) {
+      expect(section.entries[0]?.description).toContain(zhCn[spec.titleKey])
+    }
     installLocale('en', en)
     expect(section.entries[0]?.description).toContain('Refraction')
+    for (const spec of BUILTIN_EDITOR_THEMES.slice(2)) {
+      expect(section.entries[0]?.description).toContain(en[spec.titleKey])
+    }
 
     installLocale('zh-cn', zhCn)
     const host = document.createElement('div')

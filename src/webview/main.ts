@@ -272,6 +272,15 @@ window.addEventListener('message', (event) => {
     rendererSources.receive(event.data)
     return
   }
+  if (isHostToWebview(event.data) && event.data.kind === 'addonRenderers.preview') {
+    const { requestId, addonId, rendererId, generation, code, language } = event.data
+    const reply = (svg?: string) => postMessage({
+      kind: 'addonRenderers.previewResult', requestId,
+      svg: typeof svg === 'string' && svg.length <= 524288 ? svg : undefined,
+    })
+    void addonRenderers.previewSvg(addonId, generation, rendererId, code, language).then(reply, () => reply())
+    return
+  }
   if (isHostToWebview(event.data) && event.data.kind === 'addonRenderers.table') {
     addonRenderers.applyTable(event.data.table)
     return

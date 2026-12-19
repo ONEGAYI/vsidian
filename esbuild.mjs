@@ -144,6 +144,7 @@ const targets = [
     // Remote SSH PDF 执行端误把 ESM 产物当作经典 <script> 加载。
     entryPoints: {
       main: 'src/webview/main.ts',
+      editorThemePreview: 'src/webview/editorThemePreview.ts',
       'pdfExportPage.esm': 'src/webview/pdfExportPageMain.ts',
     },
     outdir: 'out/webview',

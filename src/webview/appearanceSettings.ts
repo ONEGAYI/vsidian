@@ -112,6 +112,8 @@ export class AppearanceSection implements SettingsPageSection {
     })
 
     const setTab = (selected: AppearanceTab): void => {
+      if (selected !== 'editorTheme') this.editorThemes.dismissPreview()
+      if (selected !== 'presets') this.themes.dismissPreview()
       const active = groups.find(group => group.tabs.some(id => id === selected))!
       selectPrimary(active.id)
       this.lastTab.set(active.id, selected)

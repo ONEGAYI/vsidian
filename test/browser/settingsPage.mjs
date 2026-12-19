@@ -5,11 +5,22 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdir, readFile } from 'node:fs/promises'
-import { artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
+import { artifactPath, build, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 import { buildSettingsMain } from './settingsBundle.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const output = await buildSettingsMain(root)
+await build({
+  entryPoints: [path.join(root, 'src/webview/editorThemePreview.ts')], bundle: true, format: 'esm',
+  outfile: artifactPath(root, 'settings/preview.js'), loader: { '.svg': 'dataurl', '.woff2': 'dataurl' },
+})
+const previewJs = await readFile(artifactPath(root, 'settings/preview.js'), 'utf8')
+// 同生产打包处理 @import 与资源路径，不能把含相对导入的 CSS 直接塞进 blob。
+await build({
+  entryPoints: [path.join(root, 'test/browser/editorThemesFixture.ts')], bundle: true,
+  outfile: artifactPath(root, 'settings/previewEditor.js'), loader: { '.svg': 'dataurl', '.woff2': 'dataurl' },
+})
+const previewCss = await readFile(artifactPath(root, 'settings/previewEditor.css'), 'utf8')
 const artifacts = artifactPath(root, 'screenshots/settingsPage')
 await mkdir(artifacts, { recursive: true })
 // 数据岛与宿主生成点同源；zhCn / en 为断言取词别名
@@ -31,11 +42,17 @@ try {
   for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width: 1100, height: 720 } })
     const errors = []
+    page.on('console', event => { if (event.type() === 'error') console.error(event.text().slice(0, 400)) })
     page.on('pageerror', (err) => errors.push(err.message))
     await page.setContent(`<html lang="zh-CN"><body class="${theme === 'dark' ? 'vscode-dark' : ''}">${islandHtml}<div id="app"></div></body></html>`)
     const palette = theme === 'light' ? ['#ffffff','#30343b','#f5f6f8','#59616d','#e0e4eb','#26313e','#ffffff','#d7dce3'] : ['#1e1e1e','#dddddd','#252526','#aaaaaa','#373d49','#ffffff','#313136','#474750']
     await page.addStyleTag({ content: `:root { --vscode-font-family: "Segoe UI", "Microsoft YaHei", sans-serif; --vscode-editor-background:${palette[0]}; --vscode-editor-foreground:${palette[1]}; --vscode-sideBar-background:${palette[2]}; --vscode-descriptionForeground:${palette[3]}; --vscode-list-activeSelectionBackground:${palette[4]}; --vscode-list-activeSelectionForeground:${palette[5]}; --vscode-input-background:${palette[6]}; --vscode-input-foreground:${palette[1]}; --vscode-panel-border:${palette[7]}; --vscode-focusBorder:#2687d4; }` })
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+    await page.evaluate(({ js, css }) => {
+      const app = document.getElementById('app')
+      app.dataset.themePreview = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }))
+      app.dataset.themeStyles = URL.createObjectURL(new Blob([css], { type: 'text/css' }))
+    }, { js: previewJs, css: previewCss })
     await page.evaluate((payloads) => {
       window.savedSettings = { 'editor.lineNumbers': true }
       window.sentMessages = []
@@ -669,7 +686,7 @@ try {
     assert.deepEqual(await primaryPaint(), [activePrimary, inactivePrimary])
     assert.equal(await page.locator('.vsidian-settings-section-content:visible .vsidian-style-ref-tab').count(), 2)
     assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'true')
-    // 默认首签「编辑器主题」绘制层与交互：default + refraction，组头 palette 图标，切换持久化回显
+    // 默认首签「编辑器主题」绘制层与交互：组头 palette 图标、主题字样、切换持久化回显
     const editorDefaultRadio = page.locator('.vsidian-appearance-editor-theme input[value=default]')
     const editorRefractionRadio = page.locator('.vsidian-appearance-editor-theme input[value=refraction]')
     assert.equal(await editorDefaultRadio.isVisible(), true)
@@ -718,6 +735,110 @@ try {
     assert.equal(settingsRefractionPaint.bodyBg, theme === 'light' ? 'rgb(253, 251, 247)' : 'rgb(30, 28, 26)')
     assert.equal(settingsRefractionPaint.sidebarBg, theme === 'light' ? 'rgb(248, 242, 234)' : 'rgb(24, 22, 20)')
     await page.screenshot({ path: path.join(artifacts, `editor-theme-${theme}.png`) })
+    await page.locator('.vsidian-editor-theme-group').screenshot({ path: path.join(artifacts, `theme-grid-${theme}.jpg`), quality: 88 })
+    // 在折光下查看各款真实字样；切换后不得继承当前主题的墨色、纸色或字形。
+    const tiles = page.locator('.vsidian-editor-theme-option')
+    assert.equal(await tiles.count(), 12)
+    const rects = await tiles.evaluateAll(els => els.map(el => {
+      const tile = el.querySelector('[data-theme-sample]').getBoundingClientRect()
+      const label = el.querySelector('.vsidian-editor-theme-option-name').getBoundingClientRect()
+      return { x: tile.left, y: tile.top, width: tile.width, height: tile.height, label: label.top }
+    }))
+    assert.ok(rects.every(r => r.width > r.height && r.label > r.y + r.height))
+    assert.equal(rects[0].y, rects[1].y)
+    const samples = page.locator('[data-theme-sample]:not([data-theme-sample="default"],[data-theme-sample="refraction"])')
+    const readSamples = () => samples.evaluateAll(els => els.map(el => {
+      const style = getComputedStyle(el)
+      return {
+        id: el.dataset.themeSample, paper: style.backgroundColor, ink: style.color,
+        font: style.fontFamily, size: style.fontSize, weight: style.fontWeight,
+        visible: el.clientWidth > 0 && el.clientHeight > 0 && el.scrollWidth <= el.clientWidth,
+      }
+    }))
+    const preview = await readSamples()
+    assert.equal(preview.length, 10)
+    assert.equal(new Set(preview.map(item => item.paper)).size, 10)
+    assert.deepEqual(preview.map(item => item.size), ['18px', '16px', '15px', '17px', '16px', '18px', '16px', '17px', '15px', '19px'])
+    for (const item of preview) {
+      assert.ok(item.visible, item.id)
+      assert.notEqual(item.ink, item.paper)
+      assert.notEqual(item.paper, 'rgba(0, 0, 0, 0)')
+    }
+    const board = page.locator('[data-theme-sample="blueprint"]')
+    const hover = page.locator('.vsidian-editor-theme-preview')
+    await board.hover()
+    await hover.locator('.vsidian-reading-heading-1 h1').waitFor({ timeout: 5000 }).catch(async err => {
+      console.error(await page.evaluate(() => ({
+        assets: document.getElementById('app')?.dataset,
+        current: document.querySelector('[data-theme-sample]:hover')?.outerHTML,
+        popup: document.querySelector('.vsidian-editor-theme-preview')?.outerHTML,
+        shadow: document.querySelector('.vsidian-editor-theme-preview')?.shadowRoot?.innerHTML.slice(0, 450),
+      })), errors)
+      throw err
+    })
+    assert.equal(await hover.locator('.vsidian-view-reading').evaluate(el => getComputedStyle(el).fontSize), '15px')
+    assert.equal(await hover.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), preview[2].paper)
+    await page.screenshot({ path: path.join(artifacts, `theme-preview-${theme}.jpg`), quality: 78 })
+    // 不需滚动的示例不能吃掉相邻灯牌的悬停与点击。
+    const adjacent = page.locator('[data-theme-sample="herbarium"]')
+    await adjacent.hover({ timeout: 2000 })
+    await page.locator('.vsidian-editor-theme-preview[aria-label="' + zhCn['setting.editorTheme.herbarium'] + '"] h1').waitFor({ timeout: 4000 })
+    assert.equal(await hover.locator('.vsidian-view-reading').evaluate(el => getComputedStyle(el).fontSize), '17px')
+    assert.equal(await page.evaluate(() => window.savedSettings['appearance.editorTheme']), 'refraction')
+    assert.equal(await editorRefractionRadio.isChecked(), true)
+    await page.keyboard.press('Escape')
+    await hover.waitFor({ state: 'detached' })
+    await page.evaluate(messages => window.dispatchEvent(new MessageEvent('message', {
+      source: window, data: { kind: 'locale.changed', lang: 'en', messages },
+    })), en)
+    await page.locator('[data-theme-sample="ricepaper"]').hover()
+    await hover.locator('h1').waitFor({ timeout: 5000 })
+    assert.equal(await hover.locator('h1').textContent(), 'Sea Breeze  /  Field Notes')
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en')
+    await page.evaluate(messages => window.dispatchEvent(new MessageEvent('message', {
+      source: window, data: { kind: 'locale.changed', lang: 'zh-cn', messages },
+    })), zhCn)
+    await hover.waitFor({ state: 'detached' })
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+      kind: 'addons.editorThemes', themes: [{
+        kind: 'editor', themeRef: 'demo.pack/ink', addonId: 'demo.pack', themeId: 'ink', label: 'Ink',
+        badge: { path: 'M20 4H140V44H20Z' }, preview: '# Only Ink\n\n**Ink** notes\n\n<script>alert(1)</script>',
+        style: { preset: 'herbarium', typography: { sizeOffset: 6 }, light: { paper: '#eefafa' }, dark: { paper: '#122122' } },
+      }],
+    } })))
+    const custom = page.locator('[data-theme-sample="demo.pack/ink"]')
+    await custom.locator('svg path').waitFor()
+    await custom.hover()
+    await hover.getByText('Only Ink', { exact: true }).waitFor({ timeout: 4000 }).catch(async error => {
+      console.error(await page.evaluate(() => ({
+        current: document.querySelector('[data-theme-sample]:hover')?.outerHTML,
+        popup: document.querySelector('.vsidian-editor-theme-preview')?.shadowRoot?.innerHTML.slice(0, 1100),
+      })), errors)
+      throw error
+    })
+    assert.equal(await hover.locator('strong').textContent(), 'Ink')
+    assert.equal(await hover.locator('script, iframe').count(), 0)
+    assert.equal(await hover.locator('.vsidian-view-reading').evaluate(el => getComputedStyle(el).fontSize), '20px')
+    await custom.click()
+    await page.waitForFunction(() => window.savedSettings['appearance.editorTheme'] === 'demo.pack/ink')
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), theme === 'light' ? 'rgb(238, 250, 250)' : 'rgb(18, 33, 34)')
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { source: window, data: { kind: 'addons.editorThemes', themes: [] } })))
+    await hover.waitFor({ state: 'detached' })
+    await page.locator('[data-theme-sample="transit"]').click()
+    await page.waitForFunction(() => window.savedSettings['appearance.editorTheme'] === 'transit')
+    const transit = page.locator('.vsidian-editor-theme-option input[value=transit]')
+    assert.equal(await transit.isChecked(), true)
+    assert.deepEqual(await readSamples(), preview)
+    await transit.focus()
+    await page.keyboard.press('ArrowDown')
+    await page.waitForFunction(() => window.savedSettings['appearance.editorTheme'] === 'letterpress')
+    await hover.locator('.vsidian-reading-heading-1').waitFor({ timeout: 5000 })
+    assert.equal(await hover.locator('.vsidian-view-reading').evaluate(el => getComputedStyle(el).fontSize), '19px')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), preview.at(-1).paper)
+    await page.setViewportSize({ width: 360, height: 720 })
+    assert.ok((await readSamples()).every(item => item.visible))
+    await page.setViewportSize({ width: 1100, height: 720 })
     await editorDefaultRadio.check()
     await page.waitForFunction(() => window.savedSettings['appearance.editorTheme'] === 'default', null, { timeout: 8000 })
     const settingsRestoredPaint = await page.evaluate(() => ({
@@ -772,6 +893,8 @@ try {
     const editorThemeResult = page.locator('.vsidian-settings-result').filter({ has: page.locator('strong', { hasText: zhCn['setting.editorTheme.title'] }) })
     assert.equal(await editorThemeResult.count(), 1)
     assert.match(await editorThemeResult.innerText(), new RegExp(escapeRegExp(zhCn['appearance.title'])))
+    await search.fill(zhCn['setting.editorTheme.letterpress'])
+    assert.equal(await editorThemeResult.count(), 1)
     await editorThemeResult.click()
     assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'true')
     assert.equal(await editorDefaultRadio.isVisible(), true, '搜索定位应进入编辑器主题页签')

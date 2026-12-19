@@ -52,6 +52,9 @@ export class SettingsService {
    * （listeners）留在链外。
    */
   private overlayWriteChain: Promise<unknown> = Promise.resolve()
+  // 连续保存之间可能回放缺少上一笔新增键的旧整表。只保留上一笔已确认补丁，
+  // 不缓存完整快照；其他窗口显式写入的值（包括默认值）始终优先。
+  private lastConfirmedPatch: SettingsPayload = {}
 
   constructor(
     private readonly storage: SettingsStorage,
@@ -117,20 +120,36 @@ export class SettingsService {
     const normalizedPatch = Object.fromEntries(
       Object.keys(patch as Record<string, unknown>).map((key) => [key, result.merged[key]]),
     )
+    let values: SettingsPayload | undefined
     try {
       // 读-合并-写经串行链执行：并发保存都在最新 overlay 上合并，
       // 不各自基于旧读全量写互相覆盖
-      await this.enqueueOverlayWrite(async () => {
-        const overlay = {
-          ...this.storage.get<Record<string, unknown>>(this.storageKey),
-          ...normalizedPatch,
+      values = await this.enqueueOverlayWrite(async () => {
+        const read = () => this.storage.get<Record<string, unknown>>(this.storageKey) ?? {}
+        const keys = Object.keys(normalizedPatch)
+        const previousKeys = Object.keys(this.lastConfirmedPatch)
+        const matches = (saved: Record<string, unknown>) => keys.every(key => saved[key] === normalizedPatch[key]) &&
+          previousKeys.every(key => Object.hasOwn(saved, key))
+        const before = { ...this.lastConfirmedPatch, ...read() }
+        await this.storage.update(this.storageKey, { ...before, ...normalizedPatch })
+        let saved = read()
+        // VS Code 1.82.3 的旧整表广播可能让 update 成功后仍读到写前值。
+        // 仅此时按最新 overlay 补写一次，不覆盖其他窗口对同一键的新选择。
+        if (!matches(saved)) {
+          // 写前已补全的键也可能在旧整表里缺失。只有明确存在的第三值才是冲突。
+          if (keys.some(key => Object.hasOwn(saved, key) && saved[key] !== before[key] && saved[key] !== normalizedPatch[key])) return
+          const carry = Object.fromEntries(previousKeys.map(key => [key, before[key]]))
+          await this.storage.update(this.storageKey, { ...carry, ...saved, ...normalizedPatch })
+          saved = read()
+          if (!matches(saved)) return
         }
-        await this.storage.update(this.storageKey, overlay)
+        this.lastConfirmedPatch = normalizedPatch
+        return sanitizeStoredSettings(this.getDefinitions(), saved)
       })
     } catch {
       return { ok: false, rejected: [], reason: 'storage' }
     }
-    const values = this.getSnapshot()
+    if (!values) return { ok: false, rejected: [], reason: 'storage' }
     for (const listener of this.listeners) {
       listener(values, source)
     }

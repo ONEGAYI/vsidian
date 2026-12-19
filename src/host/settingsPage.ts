@@ -26,7 +26,7 @@ import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
 import type { PermissionWiring } from './permissionWiring'
-import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
+import { APPEARANCE_EDITOR_THEME_KEY, APPEARANCE_THEME_KEY, type SettingsPayload } from '../shared/settings'
 import { editorThemeHtmlAttr, normalizeEditorTheme, type EditorThemeId } from '../shared/editorThemes'
 import type { KeybindingService } from './keybindingService'
 import type { CssSnippetState } from '../shared/cssSnippets'
@@ -489,6 +489,7 @@ export function createSettingsPage(
       case 'addons.retry':
       case 'addons.commandCatalogGet':
       case 'addonCallouts.select':
+      case 'addons.diagramPreview':
       case 'addons.themesGet': // #546 T07 装载回填：接线应答 themesState；曾漏转发致主题候选永不出现（2026-10-20 修复）
       case 'addons.behaviorsSetDisabled':
       case 'addons.suggestionsGet':
@@ -557,6 +558,8 @@ export function createSettingsPage(
         return
       case 'settings.set': {
         void service.apply(message.values, current).then((result) => {
+          // 回读到其他窗口的选择时也要同步已开文档；不经 settings.changed。
+          if (!result.ok && APPEARANCE_THEME_KEY in message.values) addons?.refreshThemeSelection()
           // 持久化期间设置页可能已关闭或重新打开；旧面板的 webview getter
           // 在 dispose 后会抛错，旧保存结果也不应回信给新面板。
           if (!current || panel !== current) return
@@ -807,6 +810,9 @@ function buildSettingsPageHtml(
     `style-src ${webview.cspSource}`,
   ].join('; ')
   const editorThemeAttr = editorThemeHtmlAttr(editorTheme)
+  const preview = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'editorThemePreview.js'))
+  const mainStyle = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'main.css'))
+  const diagram = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'mermaid.js'))
   return `<!DOCTYPE html>
 <html lang="${locale}"${editorThemeAttr}>
 <head>
@@ -817,7 +823,7 @@ function buildSettingsPageHtml(
 <title>${settingsPageTitle()}</title>
 </head>
 <body${editorThemeAttr}>
-<div id="app"></div>
+<div id="app" data-theme-preview="${preview}" data-theme-styles="${mainStyle}" data-diagram-preview="${diagram}"></div>
 ${buildLocaleIslandHtml(locale, LOCALE_MESSAGES[locale])}
 <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

@@ -257,6 +257,93 @@ describe('补丁保存（apply）', () => {
     })
   })
 
+  it('宿主确认后仍读到旧主题：只在最新 overlay 上补写本次选择，成功后通知一次', async () => {
+    const storage = makeStorage()
+    const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const original = { 'appearance.theme': 'default', 'appearance.editorTheme': 'pub.theme/lagoon' }
+    await svc.apply(original)
+    const update = storage.update
+    const previous = { ...original, 'editor.lineNumbers': false }
+    let writes = 0
+    storage.update = (key, value) => update(key, ++writes === 1 ? previous : value)
+    const seen: unknown[] = []
+    svc.onChange(values => seen.push(values))
+    const patch = { 'appearance.theme': 'pub.theme/aqua' }
+    const saved = { ...previous, ...patch }
+    expect(await svc.apply(patch)).toMatchObject({ ok: true, values: saved })
+    expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual(saved)
+    expect(writes).toBe(2)
+    expect(seen).toEqual([expect.objectContaining(saved)])
+  })
+
+  it.each(['写前', '补写前'])('连续选主题：%s回放缺少编辑器键的旧整表，图表不能抹掉已确认的编辑器选择', async phase => {
+    const storage = makeStorage()
+    const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const older = { 'appearance.theme': 'default' }
+    const editor = { 'appearance.editorTheme': 'pub.theme/lagoon' }
+    const diagram = { 'appearance.theme': 'pub.theme/aqua' }
+    await svc.apply(older)
+    expect(await svc.apply(editor)).toMatchObject({ ok: true, values: editor })
+    const update = storage.update
+    if (phase === '写前') await update(SETTINGS_STORAGE_KEY, older)
+    else storage.update = async (key, value) => {
+      storage.update = update
+      await update(key, value)
+      await update(key, older)
+    }
+    expect(await svc.apply(diagram)).toMatchObject({ ok: true, values: { ...editor, ...diagram } })
+    expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual({ ...editor, ...diagram })
+    // 其他窗口显式选择默认主题时，有值的键不得由本窗口旧选择填回。
+    await update(SETTINGS_STORAGE_KEY, { ...diagram, 'appearance.editorTheme': 'default' })
+    expect(await svc.apply(older)).toMatchObject({ ok: true, values: { ...older, 'appearance.editorTheme': 'default' } })
+  })
+
+  it('连续改同一主题：写前和首次回读均缺键时补写一次，显式第三值则不覆盖', async () => {
+    for (const missing of [true, false]) {
+      const storage = makeStorage()
+      const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+      const key = 'appearance.editorTheme'
+      expect((await svc.apply({ [key]: 'pub.theme/lagoon' })).ok).toBe(true)
+      const update = storage.update
+      await update(SETTINGS_STORAGE_KEY, {})
+      let writes = 0
+      storage.update = (id, value) => update(id, ++writes === 1 ? (missing ? {} : { [key]: 'default' }) : value)
+      const seen: unknown[] = []
+      svc.onChange(values => seen.push(values))
+      const patch = { [key]: missing ? 'default' : 'blueprint' }
+      const result = await svc.apply(patch)
+      expect(writes).toBe(missing ? 2 : 1)
+      expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual({ [key]: 'default' })
+      if (missing) {
+        expect(result).toMatchObject({ ok: true, values: patch })
+        expect(seen).toEqual([expect.objectContaining(patch)])
+      } else {
+        expect(result).toEqual({ ok: false, reason: 'storage', rejected: [] })
+        expect(seen).toEqual([])
+      }
+    }
+  })
+
+  it('连续回读旧值只补写一次；同键已被改为其他选择时不覆盖，两者均不广播成功', async () => {
+    for (const actual of ['default', 'pub.other/other']) {
+      const storage = makeStorage()
+      const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+      await svc.apply({ 'appearance.theme': 'default' })
+      const update = storage.update
+      let writes = 0
+      storage.update = (key) => {
+        writes++
+        return update(key, { 'appearance.theme': actual })
+      }
+      const seen: unknown[] = []
+      svc.onChange(values => seen.push(values))
+      expect(await svc.apply({ 'appearance.theme': 'pub.theme/aqua' })).toEqual({ ok: false, reason: 'storage', rejected: [] })
+      expect(writes).toBe(actual === 'default' ? 2 : 1)
+      expect(seen).toEqual([])
+      expect(svc.getSnapshot()['appearance.theme']).toBe(actual)
+    }
+  })
+
   it('无效值整批拒绝：持久层零写入、快照不变', async () => {
     const storage = makeStorage()
     const svc = new SettingsService(storage, FIXTURE_DEFS)

@@ -87,6 +87,7 @@ vi.mock('vscode', () => {
 import { createAddonWiring } from '../../src/host/addons/addonWiring'
 import { AddonRuntime } from '../../src/host/addons/addonRuntime'
 import { SettingsService, type SettingsStorage } from '../../src/host/settingsService'
+import { PRODUCTION_SETTING_DEFINITIONS } from '../../src/shared/settings'
 import type { AddonChannelOutcome, AddonPageDirective } from '../../src/shared/addonPage'
 import type { AddonToolManager, ToolReply } from '../../src/shared/addonTools'
 import { isHostToWebview } from '../../src/shared/protocol'
@@ -100,7 +101,7 @@ function memoryStorage(): SettingsStorage {
 }
 
 /** 构造真实 wiring：context 用内存 Memento 假件，hostSettings 用真实服务 */
-function makeWiring(root = '/test/storage', storageScheme = 'file', authority = '') {
+function makeWiring(root = '/test/storage', storageScheme = 'file', authority = '', settings = new SettingsService(memoryStorage())) {
   const memento = () => {
     const map = new Map<string, unknown>()
     return { get: (key: string) => map.get(key), update: async (key: string, value: unknown) => { map.set(key, value) } }
@@ -112,8 +113,49 @@ function makeWiring(root = '/test/storage', storageScheme = 'file', authority = 
     globalStorageUri: { scheme: storageScheme, authority, path: root, fsPath: root, toString: () => storageScheme + '://' + authority + root },
     extensionUri: { scheme: 'file', path: '/test/ext', fsPath: '/test/ext', toString: () => 'file:///test/ext' },
   }
-  return createAddonWiring(context as never, new SettingsService(memoryStorage()))
+  return createAddonWiring(context as never, settings)
 }
+
+it('图表首选保存失败后，灯牌和正文提供者都按回读值对账', async () => {
+  const addonId = 'fixture.themes'
+  vscodeMock.getExtension.mockImplementation((id: string) => id === addonId ? {
+    id, extensionUri: { fsPath: '/addons/themes' },
+    packageJSON: { vsidianAddon: { manifestVersion: 1, api: '^1.7.0' } },
+  } : undefined)
+  let preferred = 'default'
+  const settings = new SettingsService({
+    get: <T>() => ({ 'appearance.theme': preferred }) as T, update: async () => {},
+  }, PRODUCTION_SETTING_DEFINITIONS)
+  const wiring = makeWiring(undefined, undefined, undefined, settings)
+  const editor = vi.fn(async (_message: unknown) => true)
+  const page = vi.fn(async (_message: unknown) => true)
+  const panel = { postMessage: editor } as never
+  try {
+    const ids = ['aqua', 'river']
+    const result = wiring.exports.registerAddon({ id: addonId }, {
+      enable(ctx) {
+        ctx.themes.register(ids.map(id => ({ themeId: id, rendererId: id, label: id, languages: ['mermaid'] })))
+      },
+    })
+    expect(result.ok).toBe(true)
+    wiring.page.attachSettingsPanel({ postMessage: page } as never)
+    wiring.editorBridge.handlePanelMessage('one', panel, { kind: 'addonPage.ready' }, () => true)
+    wiring.editorBridge.handlePanelMessage('one', panel, { kind: 'addonRenderers.registered', payload: {
+      addonId, providers: ids.map(id => ({ rendererId: id, label: id, languages: ['mermaid'], modes: ['reading'], exportFormats: [] })),
+    } }, () => true)
+    const effective = () => editor.mock.calls.map(([m]) => m).filter(isHostToWebview)
+      .filter(m => m.kind === 'addonRenderers.table').at(-1)?.table.languages.find(l => l.language === 'mermaid')?.effective
+    expect(effective()).toBe('builtin')
+    for (preferred of ['default', addonId + '/river']) {
+      wiring.page.refreshThemeSelection()
+      expect(page).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'addons.themesState', preferred }))
+      expect(effective()).toBe(preferred === 'default' ? 'builtin' : preferred)
+    }
+  } finally {
+    wiring.dispose()
+    vscodeMock.getExtension.mockReset()
+  }
+})
 
 it('宿主导出服务能使用公开 enable 上下文登记的同一批转换器', async () => {
   const addonId = 'fixture.converter'

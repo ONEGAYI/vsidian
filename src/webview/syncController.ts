@@ -76,8 +76,8 @@ import { calloutSuggestions } from './calloutSuggestions'
 import { calloutSourceId, effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
-import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
-import { applyEditorThemeToDocument, readEditorThemeFromDocument } from './editorThemeDom'
+import { EDITOR_THEME_DEFAULT, type EditorThemeId, type EditorThemeEntry } from '../shared/editorThemes'
+import { paintEditorTheme, readEditorThemeFromDocument, resolveEditorTheme } from './editorThemeDom'
 import { isHttpLinkHref } from '../shared/webLink'
 import type { HostToWebview, PasteStage, PdfExportEntryMode } from '../shared/protocol'
 import type { TableEditOp } from '../shared/protocol'
@@ -1254,6 +1254,7 @@ export class WebviewSyncController {
    *  dark 声明的 Compartment 随实例（P2-02），根只存观测值驱动 mermaid */
   private hostDarkApplied: boolean | undefined
   private editorThemeApplied: EditorThemeId = EDITOR_THEME_DEFAULT
+  private editorThemes: readonly EditorThemeEntry[] = []
   /** body 主题 class 观察者：宿主切换明暗主题时热跟随 */
   private hostThemeObserver: MutationObserver | undefined
 
@@ -3038,11 +3039,24 @@ export class WebviewSyncController {
             requestId: message.requestId,
             dark: snapshot.dark,
             ...(snapshot.editorTheme !== undefined ? { editorTheme: snapshot.editorTheme } : {}),
+            editorThemeStyle: this.editorThemes.find(entry => entry.themeRef === this.editorThemeApplied)?.style,
             vars: snapshot.vars,
             ...(snapshot.reading.fontFamily !== undefined ? { fontFamily: snapshot.reading.fontFamily } : {}),
             ...(snapshot.reading.fontSize !== undefined ? { fontSize: snapshot.reading.fontSize } : {}),
             ...(snapshot.reading.lineHeight !== undefined ? { lineHeight: snapshot.reading.lineHeight } : {}),
           })
+        }
+        break
+      }
+      case 'addons.editorThemes': {
+        const previous = this.editorThemes.find(entry => entry.themeRef === this.editorThemeApplied)
+        this.editorThemes = message.themes
+        if (this.settings) {
+          const current = this.editorThemes.find(entry => entry.themeRef === this.settings?.[APPEARANCE_EDITOR_THEME_KEY])
+          if (JSON.stringify(previous?.style) !== JSON.stringify(current?.style)) {
+            this.applyEditorThemeSetting(true)
+            this.scheduleSnippetMeasure()
+          }
         }
         break
       }
@@ -11698,14 +11712,14 @@ export class WebviewSyncController {
   }
 
   /** 内置编辑器视觉主题热应用：同步根属性、内置 Mermaid 配色与预览地图色板。 */
-  private applyEditorThemeSetting(): void {
-    const next = applyEditorThemeToDocument(this.settings?.[APPEARANCE_EDITOR_THEME_KEY])
-    const changed = next !== this.editorThemeApplied
-    this.editorThemeApplied = next
-    setMermaidEditorTheme(next)
-    if (changed) {
-      this.minimap?.invalidatePalette()
-    }
+  private applyEditorThemeSetting(replaced = false): void {
+    const theme = resolveEditorTheme(this.settings?.[APPEARANCE_EDITOR_THEME_KEY], this.editorThemes)
+    const changed = replaced || theme.themeRef !== this.editorThemeApplied
+    const before = readEditorThemeFromDocument()
+    paintEditorTheme(document.documentElement, document.body, theme.style)
+    this.editorThemeApplied = theme.themeRef
+    setMermaidEditorTheme(theme.style.preset, changed && before === theme.style.preset)
+    if (changed) this.minimap?.invalidatePalette()
   }
 
   /**
@@ -13815,6 +13829,8 @@ export class WebviewSyncController {
  *  跳过），根只保留 mermaid 联动与 body 观察者 */
   private applyHostTheme(): void {
     applyLinkIconTheme()
+    const entry = this.editorThemes.find(item => item.themeRef === this.editorThemeApplied)
+    if (entry) paintEditorTheme(document.documentElement, document.body, entry.style)
     const dark = isVscodeDarkBody()
     if (dark === this.hostDarkApplied || !this.view) {
       return

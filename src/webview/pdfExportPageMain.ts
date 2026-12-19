@@ -15,6 +15,7 @@
 import './pdfExportPage.css'
 import { bootLocaleFromDocument } from './localeBoot'
 import { normalizeEditorTheme } from '../shared/editorThemes'
+import { paintEditorTheme } from './editorThemeDom'
 import { setMermaidDarkTheme, setMermaidEditorTheme } from './mermaidRender'
 import { evaluateExportReadiness, mountExportDocument, type PdfExportAssemblyHandle } from './pdfExportAssembly'
 import type { PdfExportPagePayload, PdfExportReadyState } from '../shared/pdfExportPayload'
@@ -45,6 +46,7 @@ function boot(): void {
   const effectiveDark = bodyClass.contains('vscode-dark') ||
     (bodyClass.contains('vscode-high-contrast') && !bodyClass.contains('vscode-light'))
   setMermaidDarkTheme(effectiveDark)
+  if (payload.style.editorThemeStyle) paintEditorTheme(document.documentElement, document.body, payload.style.editorThemeStyle)
   setMermaidEditorTheme(normalizeEditorTheme(payload.style.editorTheme))
   g.__vsidianMermaidUri = payload.mermaidUri
   const resUrl = (src: string, sourceFsPath: string | undefined): string => {

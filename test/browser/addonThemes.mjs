@@ -241,6 +241,9 @@ const themesState = {
       label: { 'zh-cn': '水青', en: 'Aqua' },
       rendererId: 'aqua-renderer',
       providerId: 'vsidian-test-fixture.addon-theme/aqua-renderer',
+      badge: { path: 'M12 24L42 3L72 24L42 45Z M90 7H148V41H90Z' },
+      preview: Object.fromEntries(['light', 'dark'].map(mode => [mode, 'data:image/svg+xml;base64,' +
+        Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="150"><rect width="320" height="150" fill="${mode === 'dark' ? '#132a30' : '#e0fff8'}"/><circle cx="160" cy="75" r="25" fill="#00897b"/></svg>`).toString('base64')])),
       languages: ['mermaid'],
       available: true,
     },
@@ -274,6 +277,16 @@ await page.evaluate((state) => {
     window.sentMessages.push(message)
     setTimeout(() => {
       if (message.kind === 'settings.set') {
+        if (window.rejectedTheme) {
+          const preferred = window.rejectedTheme
+          window.themesState = { ...window.themesState, preferred, preferredAvailable: true }
+          window.dispatchEvent(new MessageEvent('message', { source: window, data: window.themesState }))
+          window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+            kind: 'settings.snapshot', values: { 'appearance.theme': preferred },
+          } }))
+          window.rejectedTheme = null
+          return
+        }
         Object.assign(window.savedSettings, message.values)
         window.themesState = { ...window.themesState, preferred: message.values['appearance.theme'], preferredAvailable: true }
         window.dispatchEvent(new MessageEvent('message', { source: window, data: window.themesState }))
@@ -322,6 +335,38 @@ try {
   assert.equal(await page.locator('.vsidian-appearance-presets input[value=retired-preset]').count(), 0, '退役预设不应出现内置单选项')
   // 宿主 mock preferred=default：default 选中——H-U04 回显走宿主推送
   assert.equal(await radios.nth(0).isChecked(), true, 'preferred=default 选中')
+  const tiles = page.locator('.vsidian-theme-option')
+  const markers = page.locator('[data-diagram-sample]')
+  assert.equal(await markers.count(), 3)
+  const geometry = await tiles.evaluateAll(rows => rows.map(row => {
+    const sample = row.querySelector('[data-diagram-sample]').getBoundingClientRect()
+    const title = row.querySelector('.vsidian-theme-option-name').getBoundingClientRect()
+    return { x: sample.x, y: sample.y, width: sample.width, height: sample.height, gap: title.top - sample.bottom,
+      radio: row.querySelector('input').getBoundingClientRect().width, nestedCard: row.closest('.vsidian-theme-group').classList.contains('vsidian-settings-group') }
+  }))
+  assert.ok(geometry.every(r => r.width > r.height && r.height === 76 && r.gap >= 8 && r.radio === 16 && !r.nestedCard))
+  assert.ok(geometry[0].y === geometry[1].y && geometry[0].x < geometry[1].x)
+  const aquaTile = page.locator('[data-diagram-sample="vsidian-test-fixture.addon-theme/aqua"]')
+  const tooltip = page.locator('.vsidian-diagram-theme-preview')
+  assert.equal(await aquaTile.locator('path').getAttribute('d'), themesState.themes[0].badge.path)
+  await page.setViewportSize({ width: 1500, height: 720 })
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate(mode => { document.body.className = 'vscode-' + mode }, mode)
+    await aquaTile.hover()
+    await tooltip.locator('img').waitFor({ timeout: 5000 })
+    const last = await markers.last().boundingBox()
+    const popup = await tooltip.boundingBox()
+    assert.ok(popup.x >= last.x + last.width && popup.x + popup.width <= 1500, '右侧有余量时预览不遮挡同排其他灯牌')
+    assert.equal(await tooltip.locator('img').getAttribute('src'), themesState.themes[0].preview[mode])
+    assert.equal(await tooltip.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth }), 320)
+    await page.keyboard.press('Escape')
+    await tooltip.waitFor({ state: 'detached' })
+    await page.mouse.move(0, 0)
+  }
+  await page.evaluate(() => { document.body.className = 'vscode-light' })
+  await page.setViewportSize({ width: 1100, height: 720 })
+  assert.equal(await radios.nth(0).isChecked(), true)
+  assert.equal(await page.evaluate(() => window.sentMessages.some(m => m.kind === 'settings.set')), false)
 
   // 同名主题来源徽章：两个 aqua 分别标来源（H-U01）——addons.state 的组件
   // 显示名表异步到达，先等来源徽章解析为组件显示名
@@ -334,6 +379,27 @@ try {
   const unavailableRow = page.locator('.vsidian-appearance-presets label:has(input[value="other.publisher.pack/aqua"])')
   assert.equal(await unavailableRow.locator('input').isDisabled(), true, '不可用主题 radio 禁用')
   assert.equal(await unavailableRow.locator('.vsidian-theme-option-unavailable').textContent(), zhCn['appearance.theme.unavailable'])
+
+  // 保存失败：回读原值时目录完全相同；第三值则由另一个可用主题接管。
+  await page.evaluate(() => {
+    window.themesState.themes[1].available = true
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: structuredClone(window.themesState) }))
+  })
+  for (const preferred of ['default', 'other.publisher.pack/aqua']) {
+    const writes = await page.evaluate(value => {
+      window.rejectedTheme = value
+      return window.sentMessages.filter(m => m.kind === 'settings.set').length
+    }, preferred)
+    await aquaTile.click()
+    await page.waitForFunction(() => window.rejectedTheme === null)
+    assert.equal(await page.locator('.vsidian-theme-option input:checked').inputValue(), preferred, '保存失败恢复权威选择')
+    assert.equal(await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'settings.set').length), writes + 1)
+  }
+  await page.evaluate(state => {
+    window.themesState = state
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: state }))
+    window.sentMessages.length = 0
+  }, themesState)
 
   // 单选切换：点击组件主题 → settings.set 单键补丁（H-U02/H-U04 持久化；
   // #535 后旧 Mermaid 键退役，补丁只写新键）
@@ -379,8 +445,9 @@ try {
   // 回落态仍选中原首选（不静默换主题）
   assert.equal(await page.locator('.vsidian-appearance-presets label:has(input[value="other.publisher.pack/aqua"]) input').isChecked(), true)
 
-  const geometry = await page.locator('.vsidian-theme-option').first().evaluate((row) => ({ padding: getComputedStyle(row).paddingTop, radio: row.querySelector('input').getBoundingClientRect().width, nestedCard: row.closest('.vsidian-theme-group').classList.contains('vsidian-settings-group') }))
-  assert.deepEqual(geometry, { padding: '18px', radio: 16, nestedCard: false }, '标准设置行节奏、16px控件、外观大卡片承载组头')
+  await page.setViewportSize({ width: 360, height: 720 })
+  assert.ok(await markers.evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)))
+  await page.setViewportSize({ width: 1100, height: 720 })
   await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', { source: window, data: { kind: 'locale.changed', lang: 'en', messages } })), en)
   await page.getByRole('tab', { name: en['appearance.tabThemes'], exact: true, selected: true }).waitFor()
   await page.getByRole('tab', { name: en['appearance.tabDiagrams'], exact: true, selected: true }).waitFor()

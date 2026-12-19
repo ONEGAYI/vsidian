@@ -12,7 +12,7 @@
 //
 // 零依赖（webview 与宿主两端共用，不引 node:/DOM API）。
 
-import type { EditorThemeId } from './editorThemes'
+import type { EditorThemeId, EditorThemeStyle } from './editorThemes'
 import type { CalloutRegistrySnapshot } from './addonCallouts'
 
 /** 固定输入内的一次围栏输出。合并篇序、嵌入出现序和来源全文 LF 偏移共同定位；
@@ -67,6 +67,7 @@ export interface PdfExportStyleSnapshot {
   dark: boolean
   /** 编辑器内置视觉主题（可选向后兼容；缺省即 default） */
   editorTheme?: EditorThemeId
+  editorThemeStyle?: EditorThemeStyle
   /** 主体 CSS 自定义属性计算值（--vscode-* 与 --h1-color 等引用族） */
   vars: Record<string, string>
   /** 阅读正文计算外观（导出页正文样式跟随） */

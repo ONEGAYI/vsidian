@@ -125,6 +125,8 @@
     - [`renderer-dependencies` 订阅已读依赖与区分缓存来源](#renderer-dependencies)
     - [`renderers-register` 渲染提供者注册](#renderers-register)
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
+    - [`editor-themes-register` 编辑器主题、灯牌与预设笔记](#editor-themes-register)
+    - [`diagram-theme-previews` 图表主题灯牌与预览](#diagram-theme-previews)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
     - [`export-converters` 通用 Markdown 导出转换提供者](#export-converters)
     - [`export-preflight` 按实际围栏来源预检批量输出](#export-preflight)
@@ -3915,6 +3917,145 @@ export interface AddonRendererStoreV1 {
 ```
 
 **验证**：`test/unit/addonRendererTakeover.test.ts`、`test/unit/addonRendererService.test.ts`、`test/unit/addonRenderers.test.ts`、`test/browser/addonRendererTakeover.mjs`
+
+### `editor-themes-register` 编辑器主题、灯牌与预设笔记
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：开发中
+
+**目标**：在 enable 中调用 context.themes.register，传入 kind 为 editor 的声明。内置与组件共用登记面、排版、灯牌及只读 Markdown 预览。无需注册页面渲染器。
+
+语义要点：
+- **生命周期**：与图表主题同批提交，按组件整批替换。dispose、停用或故障撤下候选；保留 appearance.editorTheme 首选并暂时跟随 VS Code，恢复后重新应用。
+- **错误与拒绝**：每批至多 32 个编辑器主题，themeId 最长 64 字符、预设笔记每语言最多 8192 字符。格式错误或同类 ID 重复时返回 invalid-theme 或 duplicate-theme，保留上次成功登记。
+- **自动规则**：新增主题只提供候选，用户点击或用键盘选择才应用；悬停仅预览。按当前明暗状态选色，不改变图表主题 appearance.theme。
+- **多语言与本地化**：label、description、preview 接受字符串或语言映射；未提供 badge 或 preview 时使用随界面语言切换的内置示例。
+
+签名事实源：`src/shared/editorThemes.ts`
+
+```ts
+export const EDITOR_THEME_IDS = [
+  'default', 'refraction',
+  'ricepaper', 'gazette', 'blueprint', 'herbarium', 'signal',
+  'sonata', 'carbon', 'sorbet', 'transit', 'letterpress',
+] as const
+
+/** 预设提供完整的正文层级、标题装饰、浮层与控件样式。 */
+export type EditorThemePreset = (typeof EDITOR_THEME_IDS)[number]
+
+/** 各通道为 #RRGGBB，省略时沿用预设。 */
+export interface EditorThemePalette {
+  paper?: string
+  ink?: string
+  accent?: string
+  secondary?: string
+  muted?: string
+  rule?: string
+  raised?: string
+  panel?: string
+  marker?: string
+}
+
+/** CSS 本地字体列表，字号为相对 VS Code 正文字号的像素增量。 */
+export interface EditorThemeTypography {
+  font?: string
+  display?: string
+  mono?: string
+  sizeOffset?: number
+  weight?: number
+  lineHeight?: number
+  tracking?: number
+}
+
+/** 默认与折光保留原样；其余十套预设可进一步自定义。 */
+export interface EditorThemeStyle {
+  preset: EditorThemePreset
+  light?: EditorThemePalette
+  dark?: EditorThemePalette
+  typography?: EditorThemeTypography
+}
+
+/** 两段排版字样，或 160 × 48 坐标系内以强调色填充的 SVG 路径数据（不接受标记）。 */
+export type EditorThemeBadge = { heading: string; text: string } | { path: string }
+
+/** context.themes.register 的编辑器条目；preview 是只读 Markdown 示例。 */
+export interface EditorThemeDeclaration {
+  kind: 'editor'
+  themeId: string
+  label: LocalizedText
+  style: EditorThemeStyle
+  badge?: EditorThemeBadge
+  preview?: LocalizedText
+  description?: LocalizedText
+}
+```
+
+签名事实源：`src/shared/addonThemes.ts`
+
+```ts
+/** enable 上下文的主题注册面（组件宿主代码声明主题元数据——目录与
+ *  选择归平台，实际渲染执行仍归页面 renderers 注册） */
+export interface AddonThemesRegistrationFacet {
+  register(declarations: readonly unknown[]): AddonThemeRegisterOutcome
+}
+
+/** 主题注册结果：ok=false 时 dispose 为 no-op（登记校验与批内重复拒绝属普通 API 结果，不算组件故障） */
+export type AddonThemeRegisterOutcome =
+  | { ok: true; dispose(): void }
+  | { ok: false; reason: 'invalid-theme' | 'duplicate-theme'; dispose(): void }
+```
+
+**验证**：`test/unit/addonThemeService.test.ts`、`test/unit/editorThemes.test.ts`、`test/browser/settingsPage.mjs`、`test/integration/suite/addonThemeCases.ts`
+
+### `diagram-theme-previews` 图表主题灯牌与预览
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、编辑器页 · **引入**：开发中
+
+**目标**：在 context.themes.register 的图表主题声明中可选提供 badge 和 preview。内置与组件共用灯牌交互；悬停或聚焦预览不改变 appearance.theme。
+
+语义要点：
+- **生命周期**：明暗静态图由设置页直接显示。源码样图在已打开的编辑器通过所属组件当前代次的 exportSvg 取图，不挂载到笔记；只调用声明 SVG 导出且无需文档来源的提供者。切换候选、释放或关闭预览后丢弃迟到结果。
+- **错误与拒绝**：两张图片必须是 PNG、WebP、JPEG 或 SVG 的 Base64 数据 URI，每张最多 262144 字符；源码最多 8192 字符，语言必须属于本主题。声明非法整批拒绝。取图失败仅影响预览。
+- **自动规则**：缺省灯牌使用样图缩略图或流程图标。未提供预览的 Mermaid 主题可使用内置示例源码；其他未提供样图的主题仍可选择。
+
+签名事实源：`src/shared/addonThemes.ts`
+
+```ts
+/** 图表主题沿用原声明；灯牌图案与悬停样图均为可选项。 */
+export interface DiagramThemeDeclaration extends AddonThemeDeclaration {
+  badge?: EditorThemeBadge
+  preview?: DiagramThemePreview
+}
+
+/** 主题作者可提供明暗两张内嵌图片，或让已打开的编辑器对预设源码取 SVG。 */
+export type DiagramThemePreview = { light: string; dark: string } | { language: string; code: string }
+
+/** 组件声明的一个主题（enable 注册载荷的可序列化形状） */
+export interface AddonThemeDeclaration {
+  /** 组件内稳定主题 ID（非空；与组件 ID 组成持久主题身份 themeRef） */
+  themeId: string
+  /** 多语言显示名（直值或语言映射，全链路透传不预解析——渲染时按页面语言选值） */
+  label: AddonThemeLocalizedText
+  /** 关联的本组件渲染提供者（局部 rendererId；平台组合 providerId，不能跨组件） */
+  rendererId: string
+  /** 主题对该提供者生效的语言（trim 后全等口径，与 RENDERED_FENCE_LABELS 同源） */
+  languages: readonly string[]
+}
+
+/** enable 上下文的主题注册面（组件宿主代码声明主题元数据——目录与
+ *  选择归平台，实际渲染执行仍归页面 renderers 注册） */
+export interface AddonThemesRegistrationFacet {
+  register(declarations: readonly unknown[]): AddonThemeRegisterOutcome
+}
+```
+
+签名事实源：`src/shared/editorThemes.ts`
+
+```ts
+/** 两段排版字样，或 160 × 48 坐标系内以强调色填充的 SVG 路径数据（不接受标记）。 */
+export type EditorThemeBadge = { heading: string; text: string } | { path: string }
+```
+
+**验证**：`test/unit/addonThemeService.test.ts`、`test/unit/themeSettings.test.ts`、`test/browser/addonThemes.mjs`、`test/browser/addonThemeSettingsHost.mjs`
 
 ### `themes-register` 主题目录登记与唯一选择
 
