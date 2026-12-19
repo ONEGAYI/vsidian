@@ -298,6 +298,32 @@ describe('补丁保存（apply）', () => {
     expect(await svc.apply(older)).toMatchObject({ ok: true, values: { ...older, 'appearance.editorTheme': 'default' } })
   })
 
+  it('连续改同一主题：写前和首次回读均缺键时补写一次，显式第三值则不覆盖', async () => {
+    for (const missing of [true, false]) {
+      const storage = makeStorage()
+      const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+      const key = 'appearance.editorTheme'
+      expect((await svc.apply({ [key]: 'pub.theme/lagoon' })).ok).toBe(true)
+      const update = storage.update
+      await update(SETTINGS_STORAGE_KEY, {})
+      let writes = 0
+      storage.update = (id, value) => update(id, ++writes === 1 ? (missing ? {} : { [key]: 'default' }) : value)
+      const seen: unknown[] = []
+      svc.onChange(values => seen.push(values))
+      const patch = { [key]: missing ? 'default' : 'blueprint' }
+      const result = await svc.apply(patch)
+      expect(writes).toBe(missing ? 2 : 1)
+      expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual({ [key]: 'default' })
+      if (missing) {
+        expect(result).toMatchObject({ ok: true, values: patch })
+        expect(seen).toEqual([expect.objectContaining(patch)])
+      } else {
+        expect(result).toEqual({ ok: false, reason: 'storage', rejected: [] })
+        expect(seen).toEqual([])
+      }
+    }
+  })
+
   it('连续回读旧值只补写一次；同键已被改为其他选择时不覆盖，两者均不广播成功', async () => {
     for (const actual of ['default', 'pub.other/other']) {
       const storage = makeStorage()

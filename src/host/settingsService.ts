@@ -136,7 +136,8 @@ export class SettingsService {
         // VS Code 1.82.3 的旧整表广播可能让 update 成功后仍读到写前值。
         // 仅此时按最新 overlay 补写一次，不覆盖其他窗口对同一键的新选择。
         if (!matches(saved)) {
-          if (keys.some(key => saved[key] !== before[key] && saved[key] !== normalizedPatch[key])) return
+          // 写前已补全的键也可能在旧整表里缺失。只有明确存在的第三值才是冲突。
+          if (keys.some(key => Object.hasOwn(saved, key) && saved[key] !== before[key] && saved[key] !== normalizedPatch[key])) return
           const carry = Object.fromEntries(previousKeys.map(key => [key, before[key]]))
           await this.storage.update(this.storageKey, { ...carry, ...saved, ...normalizedPatch })
           saved = read()
