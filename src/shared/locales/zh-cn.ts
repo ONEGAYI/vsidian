@@ -518,7 +518,11 @@ export const zhCn: Record<MessageKey, string> = {
 
   // ---- appearance.（#231 外观合并分页：侧栏条目标题与描述）----
   'appearance.title': '外观',
-  'appearance.description': '管理 CSS 片段和主题设置，并查看样式参考。',
+  'appearance.description': '选择编辑器和图表主题，管理 CSS 片段并查阅样式参考。',
+  'appearance.tabThemes': '主题',
+  'appearance.tabEditor': '编辑器',
+  'appearance.tabDiagrams': '图表',
+  'appearance.tabManage': '片段管理',
 
   // ---- styleRef.（样式参考：总表/详细查询文案与骨架标签，#132；#231 起为
   // 外观合并分页的页签体，tabOverview/tabDetail 亦作外观页签文案沿用）----
@@ -559,8 +563,8 @@ export const zhCn: Record<MessageKey, string> = {
   'styleRef.categoryNav': '按类目浏览',
   // #155 小改：总分页签（总表/详细查询两态）
   'styleRef.tabNav': '样式参考视图',
-  'styleRef.tabOverview': '样式总览',
-  'styleRef.tabDetail': '详细查询',
+  'styleRef.tabOverview': '变量对照',
+  'styleRef.tabDetail': '样式查询',
   'styleRef.exportJson': '导出 JSON',
   'styleRef.prevPage': '上一页',
   'styleRef.nextPage': '下一页',
@@ -1780,9 +1784,11 @@ export const zhCn: Record<MessageKey, string> = {
    *  #465 IA 分页起本页收敛为组件级管理，行为管理独立成页 */
   'settings.addonsSection': '附加组件',
   'settings.addonsSectionDescription': 'Vsidian 附加组件以独立的 VS Code 扩展形式安装，可在 VS Code 中安装、卸载或禁用，并在此管理启用状态与设置。',
-  /** #465/#466 输入行为管理独立分页（原「行为冲突管理」更名迁出） */
-  'settings.addonsBehaviorsSection': '输入行为管理',
-  'settings.suggestions': '输入联想管理',
+  /** 输入管理：分页标题、副题与两个主选项卡 */
+  'settings.inputManagement': '输入管理',
+  'settings.inputManagement.description': '输入行为按列表顺序依次执行，可单独关闭。多个联想同时匹配时，优先显示排在最前的一个。',
+  'settings.addonsBehaviorsSection': '输入行为',
+  'settings.suggestions': '输入联想',
   'settings.suggestions.description': '多个联想同时适用时，优先显示排在前面的一个。拖动行首手柄调整顺序。',
   'settings.suggestions.order': '联想优先级',
   'settings.suggestions.wikilink': '双链',

@@ -1,16 +1,7 @@
-// 设置页「外观」分页：按作用类型划分为 5 个扁平 pill 页签——
-// 1. 编辑器主题（editorTheme）：内置编辑器视觉主题（appearance.editorTheme）
-// 2. 图表主题（presets）：代码块与图表渲染主题（appearance.theme，兼容既有
-//    data-tab="presets" 与 .vsidian-appearance-presets 定位面及组件主题）
-// 3. CSS 片段（cssSnippets）：用户自定义片段（层叠优先级高于内置编辑器主题）
-// 4. 样式参考（overview）：公开 CSS 变量与 Obsidian 别名总表
-// 5. 详细查询（detail）：按类目查询公开样式契约
-//
-// 搜索定位路由：按条目归属直达对应页签——无定位（侧栏进入）默认落首签
-// 「编辑器主题」；appearance.editorTheme → 编辑器主题；其余 appearance.* →
-// 图表主题；directory / snippet:* → CSS 片段；overview → 样式参考；其余契约
-// 条目 → 详细查询。
+// 外观分页：主选项卡切换分类，次级选项卡切换视图。搜索和会话恢复只传视图
+// id，由同一份分组表确定两层选中态；保留既有 data-tab 和面板类名。
 import { t } from '../shared/i18n'
+import { mountSettingsTabs } from './settingsTabs'
 import { APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
 import type { SettingsPageSection } from './settingsPageView'
 import type { EditorThemeSelectionSection } from './editorThemeSettings'
@@ -18,16 +9,12 @@ import { CssSnippetSettingsSection } from './cssSnippetSettings'
 import { StyleReferenceSection } from './styleReferenceSettings'
 import type { ThemeSelectionSection } from './themeSettings'
 
-/** 外观页页签 id（data-tab 值；顺序即呈现顺序，按作用类型从开箱主题到深度定制） */
-export type AppearanceTab = 'editorTheme' | 'presets' | 'cssSnippets' | 'overview' | 'detail'
-
-const APPEARANCE_TAB_ORDER: readonly AppearanceTab[] = [
-  'editorTheme',
-  'presets',
-  'cssSnippets',
-  'overview',
-  'detail',
-]
+const APPEARANCE_GROUPS = [
+  { id: 'themes', label: 'appearance.tabThemes', tabs: ['editorTheme', 'presets'] },
+  { id: 'css', label: 'cssSnippets.title', tabs: ['cssSnippets', 'overview', 'detail'] },
+] as const
+type AppearanceGroup = typeof APPEARANCE_GROUPS[number]
+export type AppearanceTab = AppearanceGroup['tabs'][number]
 
 /**
  * 搜索定位路由（纯函数）：focusEntry 按条目归属映射到外观页内页签。
@@ -43,6 +30,7 @@ export function routeAppearanceTab(focusEntry?: string): AppearanceTab {
 
 export class AppearanceSection implements SettingsPageSection {
   readonly id = 'appearance'
+  readonly bare = true
   readonly icon = 'palette' as const
   get title(): string { return t('appearance.title') }
   get description(): string { return t('appearance.description') }
@@ -56,6 +44,8 @@ export class AppearanceSection implements SettingsPageSection {
 
   /** 当前页内页签（会话内恢复）：切页签时记录；无定位时按它呈现 */
   private activeTab: AppearanceTab = 'editorTheme'
+  /** 分类间往返时保留上次视图；宿主仍只保存当前视图 id。 */
+  private readonly lastTab = new Map<AppearanceGroup['id'], AppearanceTab>()
   /** 视图注入的输入态变化回调：页签切换时重报 uiState 携带 captureState */
   private stateSink: (() => void) | undefined
 
@@ -72,9 +62,8 @@ export class AppearanceSection implements SettingsPageSection {
   restoreState(state: unknown): void {
     if (typeof state !== 'object' || state === null || Array.isArray(state)) return
     const tab = (state as Record<string, unknown>).tab
-    if (typeof tab === 'string' && (APPEARANCE_TAB_ORDER as readonly string[]).includes(tab)) {
-      this.activeTab = tab as AppearanceTab
-    }
+    const match = APPEARANCE_GROUPS.flatMap(group => [...group.tabs]).find(id => id === tab)
+    if (match) this.activeTab = match
   }
 
   /** 全局搜索索引：按页签作用顺序聚合编辑器主题、图表主题、片段与样式参考条目 */
@@ -96,83 +85,51 @@ export class AppearanceSection implements SettingsPageSection {
     parent.replaceChildren()
     const tab = focusEntry ? routeAppearanceTab(focusEntry) : this.activeTab
 
-    const tabbar = document.createElement('div')
-    tabbar.className = 'vsidian-style-ref-tabs'
-    tabbar.setAttribute('role', 'tablist')
-    tabbar.setAttribute('aria-label', t('styleRef.tabNav'))
-
-    const editorThemePanel = document.createElement('div')
-    editorThemePanel.className = 'vsidian-appearance-editor-theme'
-    editorThemePanel.setAttribute('role', 'tabpanel')
-
-    const presetPanel = document.createElement('div')
-    presetPanel.className = 'vsidian-appearance-presets'
-    presetPanel.setAttribute('role', 'tabpanel')
-
-    const snippetPanel = document.createElement('div')
-    snippetPanel.className = 'vsidian-appearance-snippets'
-    snippetPanel.setAttribute('role', 'tabpanel')
-
-    const overviewPanel = document.createElement('div')
-    overviewPanel.className = 'vsidian-style-ref-overview'
-    overviewPanel.setAttribute('role', 'tabpanel')
-
-    const detailPanel = document.createElement('div')
-    detailPanel.className = 'vsidian-style-ref-detail'
-    detailPanel.setAttribute('role', 'tabpanel')
-
-    const panels: Record<AppearanceTab, HTMLElement> = {
-      editorTheme: editorThemePanel,
-      presets: presetPanel,
-      cssSnippets: snippetPanel,
-      overview: overviewPanel,
-      detail: detailPanel,
+    const views = {
+      editorTheme: { label: t('appearance.tabEditor'), className: 'vsidian-appearance-editor-theme' },
+      presets: { label: t('appearance.tabDiagrams'), className: 'vsidian-appearance-presets' },
+      cssSnippets: { label: t('appearance.tabManage'), className: 'vsidian-appearance-snippets' },
+      overview: { label: t('styleRef.tabOverview'), className: 'vsidian-style-ref-overview' },
+      detail: { label: t('styleRef.tabDetail'), className: 'vsidian-style-ref-detail' },
     }
-    const tabLabels: Record<AppearanceTab, string> = {
-      editorTheme: t('appearance.editorTheme'),
-      presets: t('appearance.themes'),
-      cssSnippets: t('cssSnippets.title'),
-      overview: t('styleRef.tabOverview'),
-      detail: t('styleRef.tabDetail'),
-    }
+    const panels = new Map<AppearanceTab, HTMLElement>()
+    const groups = APPEARANCE_GROUPS.map(group => {
+      const card = document.createElement('div')
+      card.className = 'vsidian-settings-section-content'
+      const label = t(group.label)
+      const tabs = group.tabs.map(id => {
+        const panel = document.createElement('div')
+        panel.className = views[id].className
+        panels.set(id, panel)
+        return { id, label: views[id].label, panel }
+      })
+      const select = mountSettingsTabs(card, 'secondary', label, tabs, id => setTab(id))
+      return { id: group.id, label, panel: card, tabs: group.tabs, select }
+    })
+    const selectPrimary = mountSettingsTabs(parent, 'primary', this.title, groups, id => {
+      const group = groups.find(group => group.id === id)!
+      setTab(this.lastTab.get(id) ?? group.tabs[0])
+    })
 
-    const tabs = new Map<AppearanceTab, HTMLButtonElement>()
     const setTab = (selected: AppearanceTab): void => {
-      for (const [id, button] of tabs) {
-        button.setAttribute('aria-selected', id === selected ? 'true' : 'false')
-      }
-      for (const [id, panel] of Object.entries(panels) as Array<[AppearanceTab, HTMLElement]>) {
-        panel.toggleAttribute('hidden', id !== selected)
-      }
-      if (selected === 'overview' || selected === 'detail') {
-        this.styleRef.ensureLoaded()
-      }
+      const active = groups.find(group => group.tabs.some(id => id === selected))!
+      selectPrimary(active.id)
+      this.lastTab.set(active.id, selected)
+      // 隐藏分类内的面板也要标记 hidden，避免样式查询的 :has 误锁主区滚动。
+      for (const group of groups) group.select(group === active ? selected : undefined)
+      if (selected === 'overview' || selected === 'detail') this.styleRef.ensureLoaded()
       if (this.activeTab !== selected) {
         this.activeTab = selected
         this.stateSink?.()
       }
     }
 
-    for (const id of APPEARANCE_TAB_ORDER) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'vsidian-style-ref-tab'
-      button.dataset['tab'] = id
-      button.setAttribute('role', 'tab')
-      button.textContent = tabLabels[id]
-      button.addEventListener('click', () => setTab(id))
-      tabs.set(id, button)
-      tabbar.append(button)
-    }
-    parent.append(tabbar)
-
-    const disposeEditorThemes = this.editorThemes.mount(editorThemePanel, focusEntry)
-    const disposeThemes = this.themes.mount(presetPanel, focusEntry)
-    const disposeSnippets = this.snippets.mount(snippetPanel, focusEntry)
-    const disposeStyleRef = this.styleRef.mountPanels(overviewPanel, detailPanel, focusEntry, {
-      deferLoad: tab !== 'overview' && tab !== 'detail',
+    const disposeEditorThemes = this.editorThemes.mount(panels.get('editorTheme')!, focusEntry)
+    const disposeThemes = this.themes.mount(panels.get('presets')!, focusEntry)
+    const disposeSnippets = this.snippets.mount(panels.get('cssSnippets')!, focusEntry)
+    const disposeStyleRef = this.styleRef.mountPanels(panels.get('overview')!, panels.get('detail')!, focusEntry, {
+      deferLoad: true,
     })
-    parent.append(editorThemePanel, presetPanel, snippetPanel, overviewPanel, detailPanel)
     setTab(tab)
     return () => {
       disposeEditorThemes?.()

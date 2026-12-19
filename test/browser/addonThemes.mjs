@@ -307,9 +307,9 @@ await page.evaluate((state) => {
 }, themesState)
 await page.addScriptTag({ path: settingsOutput })
 try {
-  // 进入外观分页 → 「主题」页签（原预设主题原位更名——H-U01）
+  // 进入外观 → 主题 → 图表（H-U01）
   await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
-  await page.getByRole('tab', { name: zhCn['appearance.themes'], exact: true }).click()
+  await page.getByRole('tab', { name: zhCn['appearance.tabDiagrams'], exact: true }).click()
   // 单选列表：内置 default + 两个组件主题（同名主题按来源区分——H-U01/H-U08；
   // #535 后无内置退役项）
   await page.waitForFunction(() => document.querySelectorAll('.vsidian-appearance-presets input[type=radio]').length >= 3, null, { timeout: 8000 })
@@ -343,7 +343,7 @@ try {
   assert.equal('appearance.mermaidTheme' in setMsg.values, false, '补丁不含已退役的旧 Mermaid 键')
   await page.getByRole('button', { name: zhCn['keybindingSettings.title'], exact: true }).click()
   await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
-  await page.getByRole('tab', { name: zhCn['appearance.themes'], exact: true }).click()
+  await page.getByRole('tab', { name: zhCn['appearance.tabDiagrams'], exact: true }).click()
   assert.equal(await page.locator('.vsidian-appearance-presets input[value="vsidian-test-fixture.addon-theme/aqua"]').isChecked(), true, '重开外观回显已保存首选')
 
   // 目录推送对账：preferred 变化后选中回显（宿主权威——H-U04 重开回显同机制）
@@ -382,7 +382,8 @@ try {
   const geometry = await page.locator('.vsidian-theme-option').first().evaluate((row) => ({ padding: getComputedStyle(row).paddingTop, radio: row.querySelector('input').getBoundingClientRect().width, nestedCard: row.closest('.vsidian-theme-group').classList.contains('vsidian-settings-group') }))
   assert.deepEqual(geometry, { padding: '18px', radio: 16, nestedCard: false }, '标准设置行节奏、16px控件、外观大卡片承载组头')
   await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', { source: window, data: { kind: 'locale.changed', lang: 'en', messages } })), en)
-  await page.getByRole('tab', { name: en['appearance.themes'], exact: true }).waitFor()
+  await page.getByRole('tab', { name: en['appearance.tabThemes'], exact: true, selected: true }).waitFor()
+  await page.getByRole('tab', { name: en['appearance.tabDiagrams'], exact: true, selected: true }).waitFor()
   assert.equal(await page.locator('.vsidian-theme-option-name', { hasText: 'Aqua' }).count(), 2, '组件多语言名随页面语言变化')
 
   await page.screenshot({ path: path.join(artifacts, 'settings-theme.png') })

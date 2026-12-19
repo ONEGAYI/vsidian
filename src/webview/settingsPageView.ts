@@ -66,13 +66,15 @@ export interface SettingsPageSection {
   description: string
   /** 仅由组件条目或搜索进入的内容页，不在「选项」中重复提供总入口。 */
   readonly hideFromNavigation?: boolean
+  /** 旧设置分页合并后的兼容入口：原分页 ID → 当前分页内的选项卡 ID。 */
+  readonly legacyTabs?: ReadonlyMap<string, string>
   /** 分页图标（侧栏导航与搜索分组共用）。#231 外观合并：'palette' 由
    *  CSS 片段分页槽位改为调色板字形并被「外观」合并分页沿用（画笔字形
    *  退役）；'book'（#132 样式参考分页）随侧栏条目合并一并退役；
    *  'folderCog' 为「文件与链接」分页（#332 原索引维护改名承接）字形
    *  （#332 二轮自链环 glyph 换装：文件夹 + 右下角齿轮，用户指定意象）；
    *  'keyboard' 为快捷键分页的字形（#264 中文分词分页退役——其曾占位借
-   *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入行为管理」分页
+   *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
   icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield' | 'suggestions' | 'info'
   entries: readonly { id: string; title: string; description?: string }[]
@@ -101,8 +103,8 @@ export interface SettingsPageSection {
   /**
    * bare 装配（2026-10-12 验收反馈，附加组件页先例）：分页内容不套
    * section-content 大卡片容器，组卡片直挂页面列表——多组管理型分页用
-   * （组卡片与「编辑器」页二级组同级形态）；表单型分页（快捷键/外观/
-   * 索引维护）维持整页一张容器语言。缺省 false。
+   * （组卡片与「编辑器」页二级组同级形态）；「外观」也用它将主选项卡置于
+   * 容器外。表单型分页（快捷键/索引维护）维持整页一张容器。缺省 false。
    */
   readonly bare?: boolean
   /** 清理时区分切页与原页重绘；组件轻提示只跟随本次显式定位。 */
@@ -241,7 +243,7 @@ const ICON_PATHS = {
   // 组合成整体的意象（与 VSCode 扩展图标同构，纯几何零认知风险）
   blocks:
     'M4 2h5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z M15 2h5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z M4 13h5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2Z M15 13h5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2Z',
-  // inputCursor（#466「输入行为管理」分页）：输入框 + 框内 I 型光标——
+  // inputCursor（「输入管理」分页）：输入框 + 框内 I 型光标——
   // 输入/键盘语义（原 merge 分流合流字形随更名退役：git 合并意象不再
   // 匹配管理语义）。卡片组头与侧栏导航同槽（SettingsGroupIcon 联合）
   inputCursor:
@@ -284,7 +286,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  字形随资产交付退役（#298 占位链环 → 一轮内联 → 二轮生图资产）；
  *  table（#296 三轮）：实验页「表格行为」小节标题；
  *  shield（#323）：常规页「默认编辑器」委托组标题（守护意象内联字形）；
- *  inputCursor（#466）：「输入行为管理」分页组头与侧栏导航（输入框 +
+ *  inputCursor（#466）：「输入行为」组头与「输入管理」侧栏导航（输入框 +
  *  I 型光标——输入/键盘语义；merge 分流合流字形随更名退役）；
  *  refview（#298 占位）与 links（#332 一轮借位）随二轮三处链环重复整改
  *  一并退役（全仓引用迁移至新字形）；link（#556）：「内部链接」组标题
@@ -607,6 +609,14 @@ export class SettingsPageView {
   selectSection(id: string, entry?: string, scroll?: number, state?: unknown, addonToast?: AddonSettingsToast | null): void {
     if (this.generalGroups.some((g) => g.legacySectionId === id)) id = 'general'
     if (this.editorGroups.some((g) => g.legacySectionId === id)) id = 'editor'
+    for (const section of this.sections) {
+      const tab = section.legacyTabs?.get(id)
+      if (!tab) continue
+      id = section.id
+      // 显式定位仍透传原 entry；仅恢复旧分页时补足 tab，保留原有页码、筛选等。
+      if (entry === undefined) state = { ...(typeof state === 'object' ? state : {}), tab }
+      break
+    }
     const known = this.categories().some((c) => c.id === id)
     if (!known) return
     this.active = id

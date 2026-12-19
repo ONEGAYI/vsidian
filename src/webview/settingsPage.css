@@ -496,27 +496,43 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
 
 
 /* ---- #132 样式参考分页（styleReferenceSettings；条目卡片与过滤工具行） ---- */
-/* #155 跟进：详细查询页签可见时主区收起滚动（:has 联动，切回总表自动恢复）
+/* 主选项卡放在分组容器外；两态保留同宽底边，选中时才着色。 */
+.vsidian-settings-subtitle:has(+ .vsidian-settings-section-bare > .vsidian-settings-primary-tabs) {
+  margin-bottom: 12px;
+}
+.vsidian-settings-primary-tabs {
+  display: flex; flex: none; gap: 20px; margin-bottom: 16px;
+}
+.vsidian-settings-primary-tab {
+  padding: 8px 0; border: 0; border-bottom: 2px solid transparent;
+  color: var(--vscode-descriptionForeground, inherit); background: transparent;
+  font-size: 14px; font-weight: 500;
+}
+.vsidian-settings-primary-tab:hover,
+.vsidian-settings-primary-tab[aria-selected="true"] { color: inherit; }
+.vsidian-settings-primary-tab[aria-selected="true"] {
+  border-bottom-color: var(--vscode-focusBorder, currentColor);
+}
+/* #155 跟进：样式查询可见时主区收起滚动（:has 联动，切回变量对照自动恢复）
  * ——标题、说明与工具行固定，高度链收敛到类目栏与条目列表各自 overflow */
 .vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) {
   display: flex; flex-direction: column; overflow: hidden;
 }
 /* 高度链要穿透壳层内容列表（.vsidian-settings-list 是 main 的直接子级，
  * 标题/说明/分页内容都住在它里面），逐层放开 min-height 才能收敛到列表滚动 */
-.vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-list {
+.vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-list,
+.vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-section-bare,
+.vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-section-content {
   flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
 }
 .vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) > .vsidian-settings-status,
 .vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-heading,
 .vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-subtitle { flex: none; }
-.vsidian-settings-main:has(.vsidian-style-ref-detail:not([hidden])) .vsidian-settings-section-content {
-  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
-}
-/* #155 小改：总分页签——总表与详细查询两态，pill 语言与快捷键筛选签一致 */
-.vsidian-style-ref-tabs { display: flex; gap: 6px; margin: 0 0 16px; flex: none; }
+/* 次级选项卡沿用样式参考的胶囊形态，宽度不足时整枚换行。 */
+.vsidian-style-ref-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; flex: none; }
 .vsidian-style-ref-tab { min-height: 28px; padding: 4px 16px; border-radius: 999px;
   border: 1px solid var(--vsidian-settings-container-border);
-  color: var(--vscode-descriptionForeground, #666); background: transparent; }
+  color: var(--vscode-descriptionForeground, #666); background: transparent; white-space: nowrap; }
 .vsidian-style-ref-tab:hover { background: var(--vscode-list-hoverBackground, #e9ebef); }
 .vsidian-style-ref-tab[aria-selected="true"] {
   color: var(--vscode-list-activeSelectionForeground, #242a34);
@@ -936,7 +952,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   background: var(--vscode-button-secondaryBackground, transparent); cursor: pointer; }
 .vsidian-addons-custompage-actions button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground, #e9ebef)); }
 
-/* ---- T08（#357）输入行为管理（#465 起独立分页；#466 更名）：注册行为
+/* ---- T08（#357）输入管理 → 输入行为：注册行为
    的调序与逐项开关（内部样式，非公开样式契约入口；与 vsidian-addons-*
    族同口径——全部内部类名，不入 styleContract 清单）。组头与编辑器页
    二级组同构：标题挂进 .vsidian-settings-group 卡片承载全幅头部（负边距

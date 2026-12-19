@@ -148,7 +148,7 @@ void draw()
 
 ## 统一主题与主题环境
 
-- **主题登记**：在宿主 `enable` 调用 `context.themes.register` 登记元数据，在编辑器页用 `sdk.renderers.register` 提供渲染。安装只向「外观 → 主题」新增候选，用户显式选择后才接管声明语言（普通非主题渲染器仍保持安装后自动接管）。
+- **主题登记**：在宿主 `enable` 调用 `context.themes.register` 登记元数据，在编辑器页用 `sdk.renderers.register` 提供渲染。安装只向「外观 → 主题 → 图表」新增候选，用户显式选择后才接管声明语言（普通非主题渲染器仍保持安装后自动接管）。
 - **身份与生命周期**：`themeId` 为组件内稳定 ID，平台组合 `<addonId>/<themeId>` 作为首选；句柄释放撤销登记（旧句柄不影响替换登记）。停用与故障时回落内置显示并保留用户首选。
 - **主题环境**：编辑器页通过 `sdk.themeEnvironment.get()` 读取 VS Code 实际主题的 `dark` / `highContrast`，并用 `onChange` 订阅变化（回调前快照已更新、重复值不通知、组件释放自动退订；设置页不提供）。
 

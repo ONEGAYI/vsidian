@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
-// 设置页「外观」合并分页契约（#231）：侧栏「CSS 片段」与「样式参考」合并为
-// 一条「外观」（调色板图标，取 CSS 片段原槽位），扁平三页签（CSS 片段 /
-// 样式参考 / 详细查询）复用样式参考现有 tablist 页签机制（pill 页签 +
-// aria-selected 单选 + hidden 面板切换），组合复用 CssSnippetSettingsSection
-// 与 StyleReferenceSection 作为页签体，不重写两者内部逻辑。
+// 设置页「外观」：主选项卡切换分类，次级选项卡切换视图。搜索与会话恢复
+// 沿用原视图 id，一步选中两层。
 // 断言落在用户可见层（页签切换后的可见面板与文案、定位高亮），不落纯 DOM
 // 存在性（PR #37 教训：样式注入失效时 DOM 存在性照样通过）。
 import { describe, it, expect, beforeAll } from 'vitest'
@@ -38,12 +35,12 @@ beforeAll(() => {
 })
 
 /** 组合装配：snippets + styleRef → 外观分页；返回句柄供用例注入与断言 */
-function makeAppearance(focusEntry?: string) {
+function makeAppearance(focusEntry?: string, withStyleData = true) {
   const sent: unknown[] = []
   const bridge = { postMessage: (m: unknown) => { sent.push(m) } }
   const editorThemes = new EditorThemeSelectionSection(bridge)
   const snippets = new CssSnippetSettingsSection(bridge)
-  const styleRef = new StyleReferenceSection(bridge, FIXTURE_STYLE_DATA)
+  const styleRef = new StyleReferenceSection(bridge, withStyleData ? FIXTURE_STYLE_DATA : undefined)
   const appearance = new AppearanceSection(
     editorThemes,
     new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
@@ -96,23 +93,30 @@ describe('搜索定位路由（routeAppearanceTab 纯函数）', () => {
   })
 })
 
-describe('五页签结构与默认页签', () => {
-  it('挂载即五页签齐备（按作用类型排序），默认落在编辑器主题页签', () => {
+function primaryOf(parent: HTMLElement, id: 'themes' | 'css'): HTMLButtonElement {
+  return parent.querySelector<HTMLButtonElement>(`[role="tab"][data-primary="${id}"]`)!
+}
+
+describe('主选项卡与次级选项卡', () => {
+  it('默认主题 → 编辑器；切到 CSS 片段时只显示三个次级选项卡，默认片段管理', () => {
     const { parent } = makeAppearance()
-    const tabs = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-style-ref-tab')]
-    expect(tabs.map((b) => b.textContent)).toEqual([
-      zhCn['appearance.editorTheme'],
-      zhCn['appearance.themes'],
-      zhCn['cssSnippets.title'],
-      zhCn['styleRef.tabOverview'],
-      zhCn['styleRef.tabDetail'],
-    ])
+    const visibleTabs = () => [...parent.querySelectorAll<HTMLElement>('[role="tablist"]')]
+      .filter(list => !list.closest('[hidden]'))
+      .map(list => [...list.querySelectorAll('[role="tab"]')].map(button => button.textContent))
+    expect(visibleTabs()).toEqual([['主题', 'CSS 片段'], ['编辑器', '图表']])
+    expect(primaryOf(parent, 'themes').getAttribute('aria-selected')).toBe('true')
+    expect(primaryOf(parent, 'css').getAttribute('aria-selected')).toBe('false')
+    for (const button of parent.querySelectorAll('[role="tab"]')) {
+      const panel = parent.querySelector(`[id="${button.getAttribute('aria-controls')}"]`)!
+      expect(panel.getAttribute('role')).toBe('tabpanel')
+      expect(panel.getAttribute('aria-labelledby')).toBe(button.id)
+    }
     expect(tabOf(parent, 'editorTheme').getAttribute('aria-selected')).toBe('true')
     expect(tabOf(parent, 'presets').getAttribute('aria-selected')).toBe('false')
     expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('false')
     expect(tabOf(parent, 'overview').getAttribute('aria-selected')).toBe('false')
     expect(tabOf(parent, 'detail').getAttribute('aria-selected')).toBe('false')
-    expect(parent.querySelector('[role="tablist"]')!.getAttribute('aria-label')).toBe(zhCn['styleRef.tabNav'])
+    expect(parent.querySelector('[role="tablist"]')!.getAttribute('aria-label')).toBe(zhCn['appearance.title'])
     // 可见面板：编辑器主题默认展示；其余隐藏
     expect(parent.querySelector('.vsidian-appearance-editor-theme')!.hasAttribute('hidden')).toBe(false)
     expect(parent.querySelector('.vsidian-appearance-presets')!.hasAttribute('hidden')).toBe(true)
@@ -120,14 +124,26 @@ describe('五页签结构与默认页签', () => {
     expect(parent.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(true)
     expect(parent.querySelector('.vsidian-style-ref-detail')!.hasAttribute('hidden')).toBe(true)
     // 切到 CSS 片段页签可见目录行与动作按钮
-    tabOf(parent, 'cssSnippets').click()
+    primaryOf(parent, 'css').click()
+    expect(visibleTabs()).toEqual([['主题', 'CSS 片段'], ['片段管理', '变量对照', '样式查询']])
+    expect(primaryOf(parent, 'css').getAttribute('aria-selected')).toBe('true')
+    expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('true')
     expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(false)
     expect(parent.querySelector('.vsidian-css-snippets-actions')!.textContent)
       .toContain(zhCn['cssSnippets.chooseDirectory'])
   })
 
-  it('切到样式参考：总表可见（版本说明 + 变量别名总表），其余页签隐藏；切回 CSS 片段恢复', () => {
+  it('进入片段管理不拉取样式数据，首次打开变量对照才请求', () => {
+    const { parent, sent } = makeAppearance(undefined, false)
+    primaryOf(parent, 'css').click()
+    expect(sent).toEqual([])
+    tabOf(parent, 'overview').click()
+    expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: false }])
+  })
+
+  it('切到变量对照：总表可见（版本说明 + 变量别名总表），切回片段管理恢复', () => {
     const { parent } = makeAppearance()
+    primaryOf(parent, 'css').click()
     tabOf(parent, 'overview').click()
     const overview = parent.querySelector('.vsidian-style-ref-overview')!
     expect(overview.hasAttribute('hidden')).toBe(false)
@@ -141,14 +157,22 @@ describe('五页签结构与默认页签', () => {
     expect(overview.hasAttribute('hidden')).toBe(true)
   })
 
-  it('切到详细查询：查询布局可见（类目栏 + 过滤搜索），总表隐藏', () => {
+  it('切到样式查询：查询布局可见（类目栏 + 过滤搜索），总表隐藏；往返分类记住各自视图', () => {
     const { parent } = makeAppearance()
+    tabOf(parent, 'presets').click()
+    primaryOf(parent, 'css').click()
     tabOf(parent, 'detail').click()
     const detail = parent.querySelector('.vsidian-style-ref-detail')!
     expect(detail.hasAttribute('hidden')).toBe(false)
     expect(detail.querySelector('.vsidian-style-ref-cats')).toBeTruthy()
     expect(detail.querySelector('.vsidian-style-ref-search')).toBeTruthy()
     expect(parent.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(true)
+    primaryOf(parent, 'themes').click()
+    expect(detail.hasAttribute('hidden')).toBe(true)
+    expect(tabOf(parent, 'presets').getAttribute('aria-selected')).toBe('true')
+    primaryOf(parent, 'css').click()
+    expect(detail.hasAttribute('hidden')).toBe(false)
+    expect(tabOf(parent, 'detail').getAttribute('aria-selected')).toBe('true')
   })
 })
 
@@ -163,8 +187,9 @@ describe('全局搜索 entries 与定位路由', () => {
     expect(ids()).toContain('snippet:a.css')
   })
 
-  it('focusEntry=契约条目：默认落详细查询页签且条目卡片定位高亮', () => {
+  it('focusEntry=契约条目：默认落 CSS 片段 → 样式查询且条目卡片定位高亮', () => {
     const { parent } = makeAppearance('outline-search-hit')
+    expect(primaryOf(parent, 'css').getAttribute('aria-selected')).toBe('true')
     expect(tabOf(parent, 'detail').getAttribute('aria-selected')).toBe('true')
     expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('false')
     const card = parent.querySelector<HTMLElement>('[data-entry="outline-search-hit"]')
@@ -230,6 +255,7 @@ describe('组合接线（snippets.state 直连实例不回归）', () => {
 describe('会话内恢复：页签选择经 state 载荷 capture/restore', () => {
   it('captureState 记录当前页签；restoreState 在 mount 前应用（重载后页签还原）', () => {
     const first = makeAppearance()
+    primaryOf(first.parent, 'css').click()
     tabOf(first.parent, 'overview').click()
     expect(first.appearance.captureState!()).toEqual({ tab: 'overview' })
     // 面板重载：同一实例全新 mount（restore 先于 mount，selectSection 链路时序）
@@ -237,6 +263,7 @@ describe('会话内恢复：页签选择经 state 载荷 capture/restore', () =>
     const second = document.createElement('div')
     document.body.append(second)
     first.appearance.mount(second)
+    expect(primaryOf(second, 'css').getAttribute('aria-selected')).toBe('true')
     expect(tabOf(second, 'detail').getAttribute('aria-selected')).toBe('true')
     expect(second.querySelector('.vsidian-style-ref-detail')!.hasAttribute('hidden')).toBe(false)
     second.remove()
@@ -265,9 +292,9 @@ describe('会话内恢复：页签选择经 state 载荷 capture/restore', () =>
     const { appearance, parent } = makeAppearance()
     const calls: unknown[] = []
     appearance.setStateSink?.(() => calls.push(1))
-    tabOf(parent, 'overview').click()
+    primaryOf(parent, 'css').click()
     expect(calls.length).toBe(1)
-    tabOf(parent, 'cssSnippets').click()
+    tabOf(parent, 'overview').click()
     expect(calls.length).toBe(2)
   })
 })

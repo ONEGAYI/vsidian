@@ -73,7 +73,8 @@ describe('分页注册与空状态', () => {
     expect(root.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['appearance.title'])
     expect(root.querySelector('.vsidian-settings-subtitle')?.textContent).toBe(zhCn['appearance.description'])
     // 切到 CSS 片段页签：目录行与动作按钮对用户可见
-    root.querySelector<HTMLButtonElement>('.vsidian-style-ref-tab[data-tab="cssSnippets"]')!.click()
+    root.querySelector<HTMLButtonElement>('[data-primary="css"]')!.click()
+    expect(root.querySelector('[data-tab="cssSnippets"]')?.getAttribute('aria-selected')).toBe('true')
     expect(root.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(false)
     expect(root.querySelector('.vsidian-css-snippets-actions')!.textContent)
       .toContain(zhCn['cssSnippets.chooseDirectory'])

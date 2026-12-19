@@ -1,8 +1,7 @@
 // 内置编辑器主题（「折光」）与外观按作用类型分页重构契约（TDD 先红后绿）：
 // 1. 共享纯逻辑与设置注册：appearance.editorTheme 独立键（不碰 appearance.theme），
 //    值域 default | refraction，默认 default；
-// 2. 设置页「编辑器主题」单选与「外观」5 页签（按作用类型：编辑器主题 / 图表主题 /
-//    CSS 片段 / 样式参考 / 详细查询）路由与恢复；
+// 2. 设置页「编辑器主题」单选与「外观」两级选项卡的路由与恢复；
 // 3. Mermaid 内置折光色板（亮暖纸 / 暗金）WCAG AA 对比度与热切换；
 // 4. 控制器运行时属性切换、样式快照捕获、PDF 导出页透传与 editorThemes.css 零特异性契约。
 // @vitest-environment jsdom
@@ -159,7 +158,7 @@ describe('EditorThemeSelectionSection 与外观 5 页签按作用类型重构', 
     dispose()
   })
 
-  it('外观页按作用类型分 5 页签：编辑器主题（默认）/ 图表主题 / CSS 片段 / 样式参考 / 详细查询', () => {
+  it('外观页默认进入主题 → 编辑器，五个次级选项卡保留原定位标识', () => {
     const bridge = { postMessage: () => {} }
     const editorThemes = new EditorThemeSelectionSection(bridge)
     const snippets = new CssSnippetSettingsSection(bridge)
@@ -169,6 +168,7 @@ describe('EditorThemeSelectionSection 与外观 5 页签按作用类型重构', 
     const parent = document.createElement('div')
     const dispose = appearance.mount(parent)
 
+    expect(parent.querySelector('[data-primary="themes"]')?.getAttribute('aria-selected')).toBe('true')
     const tabs = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-style-ref-tab')]
     expect(tabs.map((b) => b.dataset['tab'])).toEqual([
       'editorTheme', 'presets', 'cssSnippets', 'overview', 'detail',
