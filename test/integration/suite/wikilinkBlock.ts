@@ -18,6 +18,7 @@ const CMD = {
   postToPanel: 'onegayi.vsidian._test.postToPanel',
   viewState: 'onegayi.vsidian._test.requestViewState',
   sessionState: 'onegayi.vsidian._test.getSessionState',
+  getRenameOverlay: 'onegayi.vsidian._test.getRenameOverlay',
   injectMessage: 'onegayi.vsidian._test.injectWebviewMessage',
 } as const
 
@@ -304,18 +305,28 @@ export const wikilinkBlockCases: Array<[string, () => Promise<void>]> = [
       await typeText('t05-b.md#^')
       await poll('块候选在场（目标未改）', async () => {
         const s = await suggestPaint()
-        return s && s.visible === true && (s.itemCount ?? 0) >= 4 ? s : undefined
+        return s?.visible && (s.itemCount ?? 0) >= 4 && s.names?.[0]?.includes('t05 跨文档目标段落行一') &&
+          aDoc.getText().includes('[[t05-b.md#^]]') ? true : undefined
       })
       // 查询后目标被他方修改（版本推进——旧候选的版本基准失效）；invalidate
       // 去抖后候选刷新，首块 snippet 反映新正文（「他方修改」前缀可观测）
       await foreignInsert(bDoc, 0, '他方修改 ')
-      const refreshed = await poll('候选刷新（新版本基准，snippet 反映他方修改）', async () => {
+      await poll('候选刷新（新版本基准，snippet 反映他方修改）', async () => {
         const s = await suggestPaint()
-        return s && (s.names ?? [''])[0]?.includes('他方修改') ? s : undefined
+        return s?.visible && s.names?.[0]?.includes('他方修改') ? true : undefined
       })
-      void refreshed
+      // 块查询直读目标缓冲区，新正文可先于两份索引覆盖层出现。若来源和目标的
+      // 失效广播夹住 Enter，第二次失效会按约撤销待核验的确认。空边集 [] 也算已发布。
+      for (const doc of [aDoc, bDoc]) {
+        await poll(`索引覆盖层已发布：${doc.uri.fsPath}`, async () =>
+          vscode.commands.executeCommand(CMD.getRenameOverlay, doc.uri.fsPath))
+      }
       // 最新基准下接受无 ID 块：宿主版本核对通过 → 补写 → 本地接受
       await pressKey('down')
+      await poll('↓ 高亮他方修改后的首块', async () => {
+        const s = await suggestPaint()
+        return s?.activeIndex === 0 && s.activeText?.includes('他方修改') ? true : undefined
+      })
       await pressKey('enter')
       const id = await poll('最新基准下接受成功', () => {
         const m = /\[\[t05-b\.md#\^([a-z0-9]{6})\|t05-b\]\]/.exec(aDoc.getText())

@@ -1529,6 +1529,35 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     },
   )
 
+  it.each(['确认前', '核验中'])('空查询选中无 ID 块：第二次失效在%s到达', async when => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { controller, sent, view } = setup('[[../资料/方案.md#]]')
+    const invalidate = () => controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+    try {
+      locate(controller, 14)
+      await typeAt(view, 14, '^')
+      respondBlock(controller, sent, [BLOCK_NO_ID], 8)
+      invalidate()
+      if (when === '确认前') invalidate()
+      press(view, 'ArrowDown')
+      expect(popupState().activeIndex).toBe(0)
+      press(view, 'Enter')
+      expect(blockQueries(sent)).toHaveLength(2)
+      expect(accepts(sent)).toHaveLength(0)
+      if (when === '核验中') {
+        invalidate()
+        respondBlock(controller, sent, [BLOCK_NO_ID], 8) // 迟到的核验回包
+        vi.advanceTimersByTime(300)
+        expect(blockQueries(sent)).toHaveLength(3)
+      }
+      respondBlock(controller, sent, [BLOCK_NO_ID], 8)
+      expect(accepts(sent)).toHaveLength(when === '确认前' ? 1 : 0)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('W03：同请求号但错误代次的补写结果必须拒收，不能发 linked', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
