@@ -13,6 +13,9 @@ export function buildSimTree({ parent = tmpdir(), extra = [] } = {}) {
   const files = new Set([
     baselinePath, 'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
     'src/host/addons/addonRegistry.ts', 'src/webview/addonPageLoader.ts', 'src/shared/addonPage.ts',
+    // 主题登记新增的签名源和验证文件尚不在 bootstrap 基线中，候选树仍须按实复制。
+    'src/shared/editorThemes.ts', 'test/unit/editorThemes.test.ts',
+    'test/unit/themeSettings.test.ts', 'test/browser/addonThemeSettingsHost.mjs',
     ...extra,
   ])
   for (const file of baseline.guardManifest.requiredFiles) files.add(file.path)
