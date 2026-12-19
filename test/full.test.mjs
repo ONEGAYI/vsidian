@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runFull } from '../scripts/testFull.mjs'
+import { BROWSER_SENSITIVE_SUITES } from './browser/groups.mjs'
 
-test('全量只构建一次；并行运行真实宿主和浏览器；敏感组串行、万行计时独占', async () => {
+test('全量只构建一次；并行运行真实宿主和浏览器；不调度空敏感组，万行计时独占', async () => {
   const started = []
   const active = new Set()
   const overlaps = []
@@ -17,7 +18,7 @@ test('全量只构建一次；并行运行真实宿主和浏览器；敏感组�
   assert.equal(result, 0)
   assert.deepEqual(started.map(s => s.name).sort(), [
     'compile', 'tree', 'docs', 'styleBaseline', 'style', 'apiBaseline', 'api',
-    'unit', 'node', 'types', 'isolated', 'integration', 'appearance', 'browser', 'sensitive', 'typing',
+    'unit', 'node', 'types', 'isolated', 'integration', 'appearance', 'browser', 'typing',
   ].sort())
   const step = name => started.find(s => s.name === name)
   const before = (a, b) => assert.ok(started.indexOf(step(a)) < started.indexOf(step(b)))
@@ -41,18 +42,28 @@ test('全量只构建一次；并行运行真实宿主和浏览器；敏感组�
   })
   assert.deepEqual(step('browser').command, ['npm', 'test:browser', '--', '--shard=1/1', '--workers=6'])
   assert.equal(step('browser').env.VSIDIAN_TEST_BROWSER_GROUP, 'core')
-  assert.equal(step('sensitive').env.VSIDIAN_TEST_BROWSER_GROUP, 'sensitive')
-  assert.deepEqual(step('sensitive').command, ['npm', 'test:browser', '--', '--workers=1'])
   assert.equal(step('typing').env.VSIDIAN_TEST_MINIMAP_TYPING_PERF, '1')
   assert.deepEqual(step('typing').command, ['npm', 'test:browser', '--', '--suite=minimap', '--workers=1'])
   before('styleBaseline', 'style')
   before('apiBaseline', 'api')
   before('unit', 'integration')
   before('integration', 'appearance')
-  before('browser', 'sensitive')
+  before('browser', 'typing')
   assert.ok(overlaps.some(pair => pair.includes('integration') && pair.includes('browser')))
   assert.ok(!overlaps.some(pair => pair.includes('typing') || pair.includes('compile')))
   assert.equal(started.at(-1).name, 'typing')
+})
+
+test('浏览器敏感名单非空时仍单独串行执行且保留失败', async t => {
+  BROWSER_SENSITIVE_SUITES.push('fixture')
+  t.after(() => BROWSER_SENSITIVE_SUITES.pop())
+  const result = await runFull(async (name, command, env) => {
+    if (name !== 'sensitive') return 0
+    assert.deepEqual(command, ['npm', 'test:browser', '--', '--workers=1'])
+    assert.equal(env.VSIDIAN_TEST_BROWSER_GROUP, 'sensitive')
+    return 1
+  }, 8, 'linux')
+  assert.equal(result, 1)
 })
 
 test('内存有压力时降低并发，仍执行完整清单、真实计时与下载', async () => {
@@ -108,7 +119,7 @@ test('全量不接受缺片、重复或缺失终态，即使进程退出 0', asy
 })
 
 test('失败不能被后续成功掩盖；基线不可信不运行依赖它的检查，构建失败不使用旧产物', async () => {
-  for (const failed of ['compile', 'styleBaseline', 'apiBaseline', 'types', 'unit', 'node', 'isolated', 'integration', 'browser', 'sensitive', 'typing']) {
+  for (const failed of ['compile', 'styleBaseline', 'apiBaseline', 'types', 'unit', 'node', 'isolated', 'integration', 'browser', 'typing']) {
     const seen = []
     const code = await runFull(async name => {
       seen.push(name)
@@ -117,7 +128,7 @@ test('失败不能被后续成功掩盖；基线不可信不运行依赖它的�
     assert.notEqual(code, 0, failed)
     if (failed === 'compile') assert.deepEqual(seen, ['compile'])
     else {
-      assert.ok(seen.includes('appearance') && seen.includes('sensitive') && seen.includes('typing'))
+      assert.ok(seen.includes('appearance') && seen.includes('browser') && seen.includes('typing'))
       assert.equal(seen.includes('style'), failed !== 'styleBaseline')
       assert.equal(seen.includes('api'), failed !== 'apiBaseline')
     }

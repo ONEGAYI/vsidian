@@ -5,6 +5,7 @@ import { availableParallelism, freemem } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { verifyHostShard } from '../test/integration/testHost.mjs'
+import { BROWSER_SENSITIVE_SUITES } from '../test/browser/groups.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -63,8 +64,10 @@ export async function runFull(run, cpus = availableParallelism(), platform = pro
     // 1/1 包含所有 core，并将 tableCaret 拆成与 CI 相同的四个独立任务。
     await step('browser', ['npm', 'test:browser', '--', '--shard=1/1', '--workers=' + workers],
       { VSIDIAN_TEST_BROWSER_GROUP: 'core' })
-    await step('sensitive', ['npm', 'test:browser', '--', '--workers=1'],
-      { VSIDIAN_TEST_BROWSER_GROUP: 'sensitive' })
+    if (BROWSER_SENSITIVE_SUITES.length) {
+      await step('sensitive', ['npm', 'test:browser', '--', '--workers=1'],
+        { VSIDIAN_TEST_BROWSER_GROUP: 'sensitive' })
+    }
   }
   if (cpus >= 8) await Promise.all([hosts(), browsers()])
   else {

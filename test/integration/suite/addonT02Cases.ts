@@ -224,8 +224,6 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     const uri = wsUri(file)
     const target = await vscode.workspace.openTextDocument(wsUri('badgelinktarget.md'))
     const original = target.getText()
-    const source = '[[badgelinktar|alias]]'
-    await vscode.workspace.fs.writeFile(uri, Buffer.from(source))
     await openEditorAndWaitLoad(file)
     const doc = await vscode.workspace.openTextDocument(uri)
     const post = (message: object) =>
@@ -241,6 +239,8 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
         (label ? list.activeLabel?.includes(label) : !list.activeLabel) ? true : undefined
     })
     try {
+      const source = doc.getText()
+      assert(!doc.isDirty && source === '[[badgelinktar|alias]]', '从已保存的手写别名开始')
       await post({ kind: 'addon.suggestions.state', preferences: {
         order: [], disabled: [], sources: [{ purpose: 'wikilink', key: ADDON_ID + '#wikilink' }],
       } })
@@ -251,6 +251,10 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
       await post({ kind: 'wikilink.invalidate' })
       await key('#')
       const heading = '[[badgelinktarget.md#|alias]]'
+      // # 是来源的首次编辑。等其覆盖层发布后再制造单次失效，否则索引广播
+      // 落在 Enter 和核验回包之间会按约撤销确认。空标题尚无边，[] 也表示已发布。
+      await poll('文件转标题的来源覆盖层已发布', async () =>
+        vscode.commands.executeCommand('onegayi.vsidian._test.getRenameOverlay', uri.fsPath))
       await waitList(heading)
       await key('down')
       await waitList(heading, 'Badge heading')

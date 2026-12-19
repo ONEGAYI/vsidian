@@ -117,24 +117,6 @@ export const SENSITIVE_CASES = [
     reason: '同族真实浏览器链路（合并预览装配 + 在途关闭/重开的迟到回包窗口），CI 波动基线未建立；本地全量持续跑。',
     evidence: 'docs/specs/integration-test-groups.md「PDF 导出（#621 T01）」同节（T07 沿先例）',
   },
-  {
-    name: '索引维护：批量文件增删的队列收敛与索引守恒（Git 切换量级 100 文件，#202）',
-    issue: '#202',
-    reason: '百文件增量收敛在 CI 超时，健康运行约四秒；根因未定。',
-    evidence: 'https://github.com/ONEGAYI/vsidian/actions/runs/36864132224',
-  },
-  {
-    name: '附加组件 T07：调序与单项关闭即时生效、joinPrevious 并组撤回与重载恢复，#356',
-    issue: '#356',
-    reason: '近 30 个 CI run 中 6 次失败（约 20%），跨 shard 2/3/4 分布、本地单跑稳定通过——CI 环境时序敏感，根因未定。',
-    evidence: 'https://github.com/ONEGAYI/vsidian/actions/runs/37724661505',
-  },
-  {
-    name: '附加组件 T15：渲染样例停用降级、故障恢复与自处理缺陷对照（#364）',
-    issue: '#364',
-    reason: '近 30 个 CI run 中 6 次失败（约 20%），mermaid 容器绘制等待超时、本地单跑稳定通过——CI 环境时序敏感，根因未定。',
-    evidence: 'https://github.com/ONEGAYI/vsidian/actions/runs/37724661505',
-  },
 ] as const
 
 export interface CaseSelectionOptions {

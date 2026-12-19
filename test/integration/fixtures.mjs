@@ -2353,6 +2353,7 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
   ].join('\n'), 'utf8')
   writeFileSync(path.join(wsDir, 't05-same.md'), 't05 同文档段落行一\n同文档段落行二\n\n同文档落点锚\n', 'utf8')
   // #882：启动时纳入生产文件目录，不依赖新建文件的监听回调时序。
+  writeFileSync(path.join(wsDir, 'badgelinksource.md'), '[[badgelinktar|alias]]', 'utf8')
   writeFileSync(path.join(wsDir, 'badgelinktarget.md'), 'badgeParagraph\nsecond line\n\n## Badge heading\n', 'utf8')
   // #381 T06 表格及引用内部 Live 联想：来源 A（嵌入 B）+ 目标 B（子目录，
   // 含表格）+ C（无 id 块）+ 同名文件（根/sub 各一，目录区分候选）

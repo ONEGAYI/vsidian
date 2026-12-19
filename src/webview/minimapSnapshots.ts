@@ -432,6 +432,9 @@ export class MinimapDomSnapshots {
   }
 
   invalidate(): void {
+    // readRows 会跳过已缓存的整块。清图后旧窗口的 previews 不再完整，
+    // 不能让在途任务的 finally 抢在下一帧重算之前按 DOM 行拆块续拍。
+    this.context = undefined
     this.refreshAppearance()
     this.cache.clear()
     this.slices.clear()

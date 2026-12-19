@@ -206,7 +206,7 @@ describe('CI 触发、缓存和必需检查', () => {
       [docs]: ['docs-guard'],
       [unit]: ['unit_shard', 'unit'], [style]: ['style-contract'], [addon]: ['addon-api-contract'],
       [integration]: ['integration_shard', 'integration-sensitive', 'integration'],
-      [browser]: ['browser_shard', 'browser_minimap_perf', 'browser-sensitive', 'browser'],
+      [browser]: ['browser_shard', 'browser_minimap_perf', 'browser'],
       [appearance]: ['text-appearance'],
     }
     expect(Object.keys(jobs).sort()).toEqual(['changes', ...Object.values(groups).flat()].sort())
@@ -217,7 +217,7 @@ describe('CI 触发、缓存和必需检查', () => {
           + missing + " || needs.changes.outputs." + flag + " != 'false') }}")
       }
     }
-    for (const id of ['text-appearance', 'browser-sensitive', 'browser_minimap_perf']) {
+    for (const id of ['text-appearance', 'browser_minimap_perf']) {
       expect(jobs[id].needs).toEqual(['changes', 'docs-guard'])
     }
     const docsGuardSteps: Step[] = jobs['docs-guard'].steps

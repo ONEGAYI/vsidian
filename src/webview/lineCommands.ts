@@ -156,6 +156,10 @@ export function lineScrollTop(
 
 /** 视口上移/下移一个行高，光标与选区不动。返回是否发生滚动。 */
 export function scrollByLine(view: EditorView, direction: LineDirection): boolean {
+  // Ctrl+Home 等导航先提交选区，滚动目标留给下一次 CM6 测量。
+  // 通过公开的布局查询结清待处理测量，再以落位后的视口和行高为基准；
+  // 直接读 scrollDOM 不会触发 CM6 测量，旧目标会在下一帧覆盖本次滚动。
+  view.lineBlockAtHeight(0)
   const scroller = view.scrollDOM
   const target = lineScrollTop(scroller, view.defaultLineHeight, direction)
   if (target === null) {

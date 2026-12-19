@@ -1,7 +1,7 @@
 // 浏览器测试分组契约（仿集成第五敏感组，2026-10-14）：钉住分组环境变量
 // 语义、敏感名单内容、名单与 run.mjs 全量清单不失配，以及 run.mjs/ci.yml
 // 的接线在场。名单与维护口径的正文见 docs/specs/integration-test-groups.md
-// 「浏览器测试分组」节；历史证据在 #446（条目 9），新增未定性失败跟踪在 #552。
+// 「浏览器测试分组」节；历史证据在 #446（条目 9），新增未定性失败跟踪在 #684。
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
@@ -23,15 +23,13 @@ test('分组环境变量只接受 all/core/sensitive，缺省 all（本地默认
   assert.throws(() => parseBrowserGroupEnv('SENSITIVE'), /VSIDIAN_TEST_BROWSER_GROUP/)
 })
 
-test('组别过滤保持文档序：core 排除敏感、sensitive 只留敏感', () => {
-  const names = ['alpha', 'tableCaret', 'beta', 'addonT10Commands', 'addonRendererTakeover', 'tableInput']
+test('登记临时敏感项时仍按清单隔离，未知套件立即失败', t => {
+  BROWSER_SENSITIVE_SUITES.push('beta')
+  t.after(() => BROWSER_SENSITIVE_SUITES.pop())
+  const names = ['alpha', 'tableCaret', 'beta', 'tableInput']
   assert.deepEqual(selectBrowserSuites(names, names, 'all'), names)
-  assert.deepEqual(selectBrowserSuites(names, names, 'core'), ['alpha', 'tableCaret', 'beta', 'tableInput'])
-  assert.deepEqual(selectBrowserSuites(names, names, 'sensitive'),
-    ['addonT10Commands', 'addonRendererTakeover'])
-})
-
-test('敏感名单引用全量清单之外的套件时立即失败（任意组别，防拼写漂移）', () => {
+  assert.deepEqual(selectBrowserSuites(names, names, 'core'), ['alpha', 'tableCaret', 'tableInput'])
+  assert.deepEqual(selectBrowserSuites(names, names, 'sensitive'), ['beta'])
   assert.throws(() => selectBrowserSuites(['alpha'], ['alpha'], 'all'), /未知套件/)
   assert.throws(() => selectBrowserSuites(['alpha'], ['alpha'], 'core'), /未知套件/)
   assert.throws(() => selectBrowserSuites(['tableCaret'], ['tableCaret'], 'sensitive'), /未知套件/)
@@ -46,16 +44,16 @@ test('定向 --suite 与组别取交集，空集报错（不静默跑空）', ()
   assert.throws(() => selectBrowserSuites(names, ['tableCaret'], 'sensitive'), /交集为空/)
 })
 
-test('按耗时分片时先隔离敏感组、拆开表格回归，两个分片并集恰好覆盖 core', () => {
+test('按耗时分片时两个附加组件套件各执行一次，表格回归拆为四段', () => {
   const names = ['tableInput', 'tableCaret', 'hoverPdf', 'addonT10Commands', 'newSuite', 'addonRendererTakeover']
   const first = selectBrowserSuites(names, names, 'core', { index: 1, total: 2 })
   const second = selectBrowserSuites(names, names, 'core', { index: 2, total: 2 })
   assert.deepEqual([...first, ...second].sort(), [
-    'hoverPdf', 'newSuite', 'tableCaret-code-card', 'tableCaret-input',
+    'addonRendererTakeover', 'addonT10Commands', 'hoverPdf', 'newSuite', 'tableCaret-code-card', 'tableCaret-input',
     'tableCaret-mermaid', 'tableCaret-selection', 'tableInput',
   ])
   assert.deepEqual(selectBrowserSuites(names, ['tableCaret'], 'core'), ['tableCaret'])
-  assert.deepEqual(selectBrowserSuites(names, names, 'sensitive'), ['addonT10Commands', 'addonRendererTakeover'])
+  assert.throws(() => selectBrowserSuites(names, names, 'sensitive'), /交集为空/)
 })
 
 test('按时长将重项优先放到预计最轻的分片，未知项仍入列', () => {
@@ -65,24 +63,17 @@ test('按时长将重项优先放到预计最轻的分片，未知项仍入列',
   assert.deepEqual(selectDurationShard(names, profile, { index: 2, total: 2 }), ['second', 'medium'])
 })
 
-test('当前敏感名单保留两个未归因附加组件套件，tableCaret/tableInput 恢复 core（#552）', () => {
-  assert.deepEqual(BROWSER_SENSITIVE_SUITES, ['addonT10Commands', 'addonRendererTakeover'])
-})
-
-test('真实全量清单包含全部敏感套件（run.mjs 的 names 与名单不失配）', async () => {
+test('敏感名单清空后，真实全量清单中的附加组件与 Git 装订线均进入 core', async () => {
+  assert.deepEqual(BROWSER_SENSITIVE_SUITES, [])
   const source = await readFile(path.join(root, 'test/browser/run.mjs'), 'utf8')
   const namesMatch = source.replace(/^[ \t]*\/\/.*$/gm, '').match(/const names = \[([\s\S]*?)\]/)
   assert.ok(namesMatch, 'run.mjs 应保留 names 数组字面量')
-  const listed = new Set([...namesMatch[1].matchAll(/'([^']+)'/g)].map(match => match[1]))
-  for (const name of BROWSER_SENSITIVE_SUITES) {
-    assert.ok(listed.has(name), `run.mjs names 缺敏感套件 ${name}`)
-  }
-  assert.ok(listed.has('gitGutter'), 'Git 装订线绘制套件须登记在 run.mjs')
-  assert.deepEqual(selectBrowserSuites([...listed], ['gitGutter'], 'core'), ['gitGutter'])
-  const names = [...listed]
-  const expected = names.filter(n => !BROWSER_SENSITIVE_SUITES.includes(n))
-    .flatMap(n => n === 'tableCaret'
-      ? ['tableCaret-input', 'tableCaret-mermaid', 'tableCaret-selection', 'tableCaret-code-card'] : [n])
+  const names = [...namesMatch[1].matchAll(/'([^']+)'/g)].map(match => match[1])
+  assert.equal(new Set(names).size, names.length, '套件不得重复登记')
+  const required = ['gitGutter', 'addonT10Commands', 'addonRendererTakeover']
+  assert.deepEqual(selectBrowserSuites(names, required, 'core'), required)
+  const expected = names.flatMap(n => n === 'tableCaret'
+    ? ['tableCaret-input', 'tableCaret-mermaid', 'tableCaret-selection', 'tableCaret-code-card'] : [n])
   for (const total of [4, 6]) {
     const tasks = Array.from({ length: total }, (_, i) =>
       selectBrowserSuites(names, names, 'core', { index: i + 1, total }))
@@ -91,7 +82,7 @@ test('真实全量清单包含全部敏感套件（run.mjs 的 names 与名单�
   }
 })
 
-test('CI 浏览器六片和独立万行计时均须通过 browser 汇总，敏感组独立', async () => {
+test('CI 浏览器六片和独立万行计时均须通过 browser 汇总，不调度空敏感组', async () => {
   const runSource = await readFile(path.join(root, 'test/browser/run.mjs'), 'utf8')
   assert.match(runSource, /VSIDIAN_TEST_BROWSER_GROUP/)
   assert.match(runSource, /selectBrowserSuites/)
@@ -124,25 +115,17 @@ test('CI 浏览器六片和独立万行计时均须通过 browser 汇总，敏�
   assert.match(perfUpload.with.path, /\*\.log/)
   assert.deepEqual(core.strategy.matrix.shard, [1, 2, 3, 4, 5, 6])
   assert.equal(core.strategy['fail-fast'], false)
-  const sensitive = jobs['browser-sensitive']
-  assert.equal(sensitive.if, perf.if)
-  assert.equal(sensitive['continue-on-error'], undefined)
-  assert.deepEqual(sensitive.container, core.container)
+  assert.equal(jobs['browser-sensitive'], undefined)
   const lock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'))
   const version = lock.packages['node_modules/playwright'].version
   assert.equal(core.container.image.split('@')[0], `mcr.microsoft.com/playwright:v${version}-noble`)
   assert.match(core.container.image, /@sha256:[a-f0-9]{64}$/)
-  for (const [job, group, command, artifact] of [
-    [core, 'core', 'npm run test:browser -- "--shard=${{ matrix.shard }}/6"', 'browser-core-s${{ matrix.shard }}-a${{ github.run_attempt }}'],
-    [sensitive, 'sensitive', 'npm run test:browser -- --workers=1', 'browser-sensitive-reports-a${{ github.run_attempt }}'],
-  ]) {
-    assert.deepEqual(job.needs, job === core ? 'changes' : ['changes', 'docs-guard'])
-    const step = job.steps.find(({ env }) => env?.VSIDIAN_TEST_BROWSER_GROUP === group)
-    assert.equal(step.run, command)
-    assert.ok(job.steps.every(step => !/playwright install/.test(step.run ?? '')), '容器里不再在线安装 Chromium 或系统依赖')
-    const upload = job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))
-    assert.equal(upload.if, '${{ always() }}')
-    assert.equal(upload.with.name, artifact)
-    assert.match(upload.with.path, /\*\.phases\.jsonl/)
-  }
+  assert.equal(core.needs, 'changes')
+  const step = core.steps.find(({ env }) => env?.VSIDIAN_TEST_BROWSER_GROUP === 'core')
+  assert.equal(step.run, 'npm run test:browser -- "--shard=${{ matrix.shard }}/6"')
+  assert.ok(core.steps.every(step => !/playwright install/.test(step.run ?? '')), '容器里不再在线安装 Chromium 或系统依赖')
+  const upload = core.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))
+  assert.equal(upload.if, '${{ always() }}')
+  assert.equal(upload.with.name, 'browser-core-s${{ matrix.shard }}-a${{ github.run_attempt }}')
+  assert.match(upload.with.path, /\*\.phases\.jsonl/)
 })

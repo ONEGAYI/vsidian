@@ -316,6 +316,22 @@ try {
     '上移一行回顶后，实际绘制的行号应恢复')
   await page.keyboard.press('Control+ArrowUp')
   assert.equal((await page.evaluate(() => window.keyState())).scrollTop, 0, '已在顶部时 Ctrl+↑ 零操作')
+  // 慢帧：Home 的光标事务已生效，CM6 还没测量其滚动目标，下一键就到了。
+  // 同一个任务派发两键，既检查即时位移，也检查测量完成后没有被旧目标拉回。
+  const rapid = await content.evaluate(async el => {
+    for (const key of ['Home', 'ArrowDown']) {
+      el.dispatchEvent(new KeyboardEvent('keydown', {
+        key, code: key, ctrlKey: true, bubbles: true, cancelable: true,
+      }))
+    }
+    const immediate = window.keyState().scrollTop
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    return { immediate, settled: window.keyState().scrollTop, cursor: window.keyState().cursor }
+  })
+  near(rapid.immediate, scroll.lineHeight, 1, '连按 Ctrl+Home、Ctrl+↓ 应立即滚动一行')
+  near(rapid.settled, scroll.lineHeight, 1, '前一键的定位不能在测量后覆盖后来的滚动')
+  near(await firstLineTop(), topBefore - scroll.lineHeight, 1, '连按后首行应保持上移一个行高')
+  assert.equal(rapid.cursor, 0)
   for (let i = 0; i < 120; i++) await page.keyboard.press('Control+ArrowDown')
   scroll = await page.evaluate(() => window.keyState())
   near(scroll.scrollTop, scroll.maxScrollTop, 1, '连续 Ctrl+↓ 应停在视口底部')
