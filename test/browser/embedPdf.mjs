@@ -132,6 +132,7 @@ try {
   // #684：页塔按宽度切换挂载窗口。只改卡片宽度，不滚动或重新定位；
   // 第 3 页不能被浏览器对占位元素的滚动补偿推到窗口外。
   const quoteScroll = page.locator('.vsidian-view-reading blockquote .vsidian-embed-card-scroll')
+  const beforeResize = await quoteScroll.locator('.vsidian-hover-pdf-page[data-page="3"] canvas').elementHandle()
   const positions = await quoteScroll.evaluate(async el => {
     // 第一帧交给 ResizeObserver 重排，第二帧读回浏览器补偿后的实际滚动位置。
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
@@ -151,6 +152,17 @@ try {
   assert.ok(positions.every(p => p.height > 0 && Math.abs(p.top - 2 * p.height) <= 1),
     '等高样本缩窄再恢复应始终停在第 3 页页首：' + JSON.stringify(positions))
   assert.equal((await cards())[quoteIndex].pdf.page, 3, '重排后页码仍为 3')
+  // 重绘完成前保留旧画布。等恢复宽度对应的新画布换入，在同一帧取色，
+  // 不能把原有蓝页或缩窄时的过渡帧当作重排成功。
+  px = await page.waitForFunction(({ before, height, index }) => {
+    const canvas = document.querySelector(
+      '.vsidian-view-reading blockquote .vsidian-embed-card-scroll .vsidian-hover-pdf-page[data-page="3"] canvas')
+    if (!canvas || canvas === before || canvas.offsetHeight !== height) return false
+    return window.readCardPdfPixels(index, 3)
+  }, { before: beforeResize, height: positions[2].height, index: quoteIndex }, { timeout: 10000 })
+    .then(result => result.jsonValue())
+  await beforeResize.dispose()
+  assert.ok(px.center[2] > 180 && px.center[1] < 100, `恢复宽度后第 3 页中心应为蓝色（实测 ${px.center}）`)
 
   const tableCard = cs.find((c) => c.host === 'reading' && c.inner === '资料.pdf' && cs.indexOf(c) !== 0)
   assert.ok(tableCard && tableCard.pdf?.phase === 'content', '表格格内嵌入卡绘制态')
