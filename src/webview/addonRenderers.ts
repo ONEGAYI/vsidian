@@ -84,6 +84,8 @@ export interface AddonRenderersBridgeHandle {
   resolve(language: string, mode: AddonRendererMode): EffectiveRendererResolution
   /** 按稳定身份取本页已装载的注册（热切换释放与刷新联动用；无则 undefined） */
   registrationOf(addonId: string, rendererId: string): AddonRendererRegistration | undefined
+  /** 灯牌按固定身份取预设图，不依赖当前选中的主题，不提供文档来源。 */
+  previewSvg(addonId: string, generation: number, rendererId: string, code: string, language: string): Promise<string | undefined>
 }
 
 /** 生效解析结果：'addon' = 组件管线（含回调）；'builtin' = 用内置注册表
@@ -291,6 +293,19 @@ export function installAddonRenderersBridge(
     },
     registrationOf(addonId, rendererId) {
       return local.get(addonId)?.providers.get(rendererId)?.registration
+    },
+    async previewSvg(addonId, generation, rendererId, code, language) {
+      const entry = local.get(addonId)
+      const provider = entry?.providers.get(rendererId)
+      if (!provider || entry?.generation !== generation) return
+      const spec = provider.registration
+      if (!spec.exportSvg || spec.usesSource || !provider.info.exportFormats.includes('svg') ||
+          !rendererMatchesLanguage(provider.info, language)) return
+      const svg = await spec.exportSvg(code, language)
+      // 换代或重新注册会替换 provider；热更新只替换 info，取图期间也可能撤销别名。
+      if (local.get(addonId)?.providers.get(rendererId) !== provider ||
+          !rendererMatchesLanguage(provider.info, language)) return
+      return svg
     },
   }
 }

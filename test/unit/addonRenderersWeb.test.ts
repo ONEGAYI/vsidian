@@ -95,6 +95,45 @@ describe('注册与上报', () => {
   })
 })
 
+describe('图表主题灯牌', () => {
+  it('按指定提供者取图，和正文共用实时别名、大小写规则，撤销后丢弃迟到样图', async () => {
+    const bridge = installAddonRenderersBridge(() => {})
+    const calls: string[] = []
+    const provider = specOf('r1', ['signal'], {
+      aliases: ['sig'], caseInsensitive: true,
+      exportSvg: async (_code, language) => { calls.push(language); return '<svg/>' },
+    })
+    expect(bridge.register('pub.a', 3, provider)).toBe(true)
+    const preview = (language: string) => bridge.previewSvg('pub.a', 3, 'r1', 'sample', language)
+    // 尚未选择主题也能预览；传给组件的仍是示例中的原拼写。
+    expect(await preview('SIG')).toBe('<svg/>')
+    expect(bridge.currentTable()).toBeNull()
+    bridge.applyTable(tableOf([{ language: 'SIG', effective: 'pub.a/r1' }]))
+    expect(bridge.resolve('SIG', 'reading')).toMatchObject({ kind: 'addon' })
+    const pending = preview('SIG')
+    expect(bridge.updateAliases('pub.a', 3, 'r1', [])).toBe(true)
+    expect(await pending).toBeUndefined()
+    expect(bridge.resolve('SIG', 'reading')).toEqual({ kind: 'builtin' })
+    expect(await preview('SIG')).toBeUndefined()
+    expect(await preview('signal')).toBe('<svg/>')
+    expect(bridge.updateAliases('pub.a', 3, 'r1', ['wave'])).toBe(true)
+    expect(await preview('WAVE')).toBe('<svg/>')
+    expect(calls).toEqual(['SIG', 'SIG', 'signal', 'WAVE'])
+  })
+
+  it('不扩大大小写匹配，不调用过期代次或依赖文档来源的提供者', async () => {
+    const bridge = installAddonRenderersBridge(() => {})
+    const calls: string[] = []
+    const exportSvg = async (_code: string, language: string) => { calls.push(language); return '<svg/>' }
+    bridge.register('pub.a', 3, specOf('r1', ['signal'], { aliases: ['sig'], exportSvg }))
+    bridge.register('pub.a', 3, specOf('r2', ['signal'], { usesSource: true, exportSvg }))
+    expect(await bridge.previewSvg('pub.a', 3, 'r1', 'sample', 'SIG')).toBeUndefined()
+    expect(await bridge.previewSvg('pub.a', 2, 'r1', 'sample', 'signal')).toBeUndefined()
+    expect(await bridge.previewSvg('pub.a', 3, 'r2', 'sample', 'signal')).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+})
+
 describe('生效表解析', () => {
   it('表未到/无表项 → builtin 口径；none → none（普通代码块）', () => {
     const bridge = installAddonRenderersBridge(() => {})
