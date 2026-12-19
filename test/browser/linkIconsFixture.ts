@@ -28,6 +28,7 @@ let currentSettings: SettingsPayload = {
   'hover.liveDirect': false,
 }
 let localResponses: Record<string, LocalResponse> = {}
+let imageResponseSrc: string | undefined
 let lastLinkIconsPaint: LinkIconsPaintProbe | undefined
 
 const controller = new WebviewSyncController({
@@ -47,6 +48,11 @@ const controller = new WebviewSyncController({
       const response = localResponses[outbound.href] ?? { ok: false as const }
       queueMicrotask(() => controller.handleHostMessage({
         kind: 'linkIcon.local.result', reqId: outbound.reqId, ...response,
+      }))
+    } else if (outbound.kind === 'image.request' && imageResponseSrc !== undefined) {
+      const src = imageResponseSrc
+      queueMicrotask(() => controller.handleHostMessage({
+        kind: 'image.result', reqId: outbound.reqId, ok: true, src,
       }))
     }
   },
@@ -72,6 +78,9 @@ Object.assign(window, {
   },
   setLocalIconResponses(values: Record<string, LocalResponse>) {
     localResponses = { ...values }
+  },
+  setImageResponseSrc(src: string | undefined) {
+    imageResponseSrc = src
   },
   respondLinkIconWeb(reqId: number, result: { ok: true; iconSrc: string } | { ok: false }) {
     controller.handleHostMessage({ kind: 'linkIcon.web.result', reqId, ...result })
