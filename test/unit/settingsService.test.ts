@@ -257,6 +257,45 @@ describe('补丁保存（apply）', () => {
     })
   })
 
+  it('宿主确认后仍读到旧主题：只在最新 overlay 上补写本次选择，成功后通知一次', async () => {
+    const storage = makeStorage()
+    const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const original = { 'appearance.theme': 'default', 'appearance.editorTheme': 'pub.theme/lagoon' }
+    await svc.apply(original)
+    const update = storage.update
+    const previous = { ...original, 'editor.lineNumbers': false }
+    let writes = 0
+    storage.update = (key, value) => update(key, ++writes === 1 ? previous : value)
+    const seen: unknown[] = []
+    svc.onChange(values => seen.push(values))
+    const patch = { 'appearance.theme': 'pub.theme/aqua' }
+    const saved = { ...previous, ...patch }
+    expect(await svc.apply(patch)).toMatchObject({ ok: true, values: saved })
+    expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual(saved)
+    expect(writes).toBe(2)
+    expect(seen).toEqual([expect.objectContaining(saved)])
+  })
+
+  it('连续回读旧值只补写一次；同键已被改为其他选择时不覆盖，两者均不广播成功', async () => {
+    for (const actual of ['default', 'pub.other/other']) {
+      const storage = makeStorage()
+      const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+      await svc.apply({ 'appearance.theme': 'default' })
+      const update = storage.update
+      let writes = 0
+      storage.update = (key) => {
+        writes++
+        return update(key, { 'appearance.theme': actual })
+      }
+      const seen: unknown[] = []
+      svc.onChange(values => seen.push(values))
+      expect(await svc.apply({ 'appearance.theme': 'pub.theme/aqua' })).toEqual({ ok: false, reason: 'storage', rejected: [] })
+      expect(writes).toBe(actual === 'default' ? 2 : 1)
+      expect(seen).toEqual([])
+      expect(svc.getSnapshot()['appearance.theme']).toBe(actual)
+    }
+  })
+
   it('无效值整批拒绝：持久层零写入、快照不变', async () => {
     const storage = makeStorage()
     const svc = new SettingsService(storage, FIXTURE_DEFS)

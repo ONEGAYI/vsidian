@@ -40,11 +40,15 @@ export const addonThemeCases: Array<[string, () => Promise<void>]> = [
     const root = vscode.workspace.workspaceFolders![0]!.uri
     const uris = ['theme-a.md', 'theme-b.md'].map((name) => vscode.Uri.joinPath(root, name))
     // #535 T08：旧 Mermaid 键退役——setPreferred 只写新键（appearanceThemePatch 同款）
-    const setPreferred = (value: string) => vscode.commands.executeCommand(`${PREFIX}setSettings`, {
-      'appearance.theme': value,
-    })
-    const waitForTheme = async () => {
-      await wait('恢复继续原主题', async () => (await state())?.table.languages.find((entry) => entry.language === 'mermaid')?.effective === `${ID}/aqua-renderer` ? true : undefined)
+    const setPreferred = async (value: string) => {
+      const result = await vscode.commands.executeCommand<{ ok: boolean; values?: Record<string, unknown> }>(`${PREFIX}setSettings`, {
+        'appearance.theme': value,
+      })
+      assert.equal(result?.ok, true, '图表主题首选保存成功')
+      assert.equal(result.values?.['appearance.theme'], value, '保存回执应给出新图表主题')
+    }
+    const waitForTheme = async (phase: string) => {
+      await wait(`${phase}后图表主题生效`, async () => (await state())?.table.languages.find((entry) => entry.language === 'mermaid')?.effective === `${ID}/aqua-renderer` ? true : undefined)
       for (const uri of uris) {
         await wait('主题在每个文档生效', async () => (await paint(uri))?.containers.some((item) => item.provider === `${ID}/aqua-renderer` && item.width > 0) ? true : undefined)
       }
@@ -109,7 +113,7 @@ export const addonThemeCases: Array<[string, () => Promise<void>]> = [
       await vscode.commands.executeCommand(`${PREFIX}setSettings`, { 'appearance.editorTheme': editorRef })
       await checkEditor(true)
       await setPreferred(REF)
-      await waitForTheme()
+      await waitForTheme('首次选择')
 
       const themes = vscode.extensions.getExtension('vscode.theme-defaults')!.packageJSON.contributes.themes as Array<{ id?: string; label: string; uiTheme: string }>
       for (const [uiTheme, dark, highContrast] of [['vs', false, false], ['vs-dark', true, false], ['hc-black', true, true], ['hc-light', false, true]] as const) {
@@ -131,18 +135,18 @@ export const addonThemeCases: Array<[string, () => Promise<void>]> = [
       await waitForFallback('停用')
       await checkEditor(false)
       await vscode.commands.executeCommand(`${PREFIX}addonSetEnabled`, { addonId: ID, enabled: true })
-      await waitForTheme()
+      await waitForTheme('重新启用')
       await vscode.commands.executeCommand(`${ID}.withdrawTheme`)
       await waitForFallback('撤销登记')
       await checkEditor(false)
       await vscode.commands.executeCommand(`${ID}.restoreTheme`)
       await checkEditor(true)
-      await waitForTheme()
+      await waitForTheme('恢复登记')
       await vscode.commands.executeCommand(`${PREFIX}addonChannelRequest`, { addonId: ID, topic: 'theme.crash', payload: null })
       await waitForFallback('整组件故障')
       await vscode.commands.executeCommand(`${PREFIX}addonRetry`, { addonId: ID })
       await vscode.commands.executeCommand(`${ID}.arm`, true)
-      await waitForTheme()
+      await waitForTheme('故障重试')
     } finally {
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
       await vscode.commands.executeCommand(`${ID}.arm`, false)
