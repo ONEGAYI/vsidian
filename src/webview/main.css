@@ -4510,6 +4510,17 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   height: 100%;
   object-fit: contain;
 }
+/* 隔离通用 img / #app img / 正文区 img 片段的相框，图标与 CM6 行内缓冲锚透出底色（同侧栏文件图标 #856）。 */
+#app span.vsidian-link-icon > img,
+#app :is(.cm-editor .cm-scroller, .vsidian-view-reading) span.vsidian-link-icon > img,
+#app .cm-editor .cm-scroller img.cm-widgetBuffer {
+  background: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
 /* 外链站点 SVG 图标内部可能含 @media (prefers-color-scheme: dark|light)，
    显式跟随 VS Code 主题极性声明 color-scheme，避免与操作系统明暗错配。 */
 #app .vsidian-link-icon > img:not([data-icon]) {

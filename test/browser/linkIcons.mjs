@@ -433,6 +433,143 @@ try {
     }
     passed++; console.log(`[${theme}] 阅读划选复制跳过图标 ✓`)
 
+    // ---- 通用图片相框 CSS 片段隔离：链接图标无白底/边框/圆角/阴影/内外边距，正文图保留相框 ----
+    await page.evaluate((src) => {
+      window.setImageResponseSrc(src)
+      window.setLinkIconMode('live')
+      window.initLinkIconDoc('合并 [合并后的查找逻辑（第 614-722 行）](./search.py) 与 [站点](https://example.com/py)。\n\n![正文对照](./body.png)', 'live')
+      window.resetLinkIconSent()
+    }, PNG_DATA)
+    await page.waitForFunction(() =>
+      document.querySelectorAll('.cm-content .vsidian-link-icon img[data-icon="_f_python"]').length === 1 &&
+      document.querySelectorAll('.cm-content .vsidian-link-icon img:not([data-icon])[src^="data:image/png"]').length === 1 &&
+      document.querySelector('.cm-content .vsidian-image[data-vsidian-img-state="loaded"] > img') !== null)
+    const frameSelectors = [
+      'img',
+      '#app img',
+      '#app .cm-content img',
+      '#app .vsidian-view-reading img',
+      '#app .cm-editor .cm-scroller img',
+      '#app .cm-editor .cm-scroller img:not(.cm-widgetBuffer)',
+    ]
+    const assertUnframedWidgetBuffers = async (selector) => {
+      const buffers = await page.locator('.cm-content img.cm-widgetBuffer').evaluateAll((images) => images.map((img) => {
+        const s = getComputedStyle(img)
+        return {
+          bgColor: s.backgroundColor,
+          bgImage: s.backgroundImage,
+          borderWidth: s.borderWidth,
+          borderRadius: s.borderRadius,
+          boxShadow: s.boxShadow,
+          padding: s.padding,
+          margin: s.margin,
+        }
+      }))
+      assert.ok(buffers.length > 0, 'Live 视图应存在 cm-widgetBuffer 缓冲节点')
+      for (const buffer of buffers) {
+        assert.deepEqual(buffer, {
+          bgColor: 'rgba(0, 0, 0, 0)',
+          bgImage: 'none',
+          borderWidth: '0px',
+          borderRadius: '0px',
+          boxShadow: 'none',
+          padding: '0px',
+          margin: '0px',
+        }, `${selector} 不应给 cm-widgetBuffer 加相框`)
+      }
+    }
+    const assertUnframedLinkIcons = async (scopeSelector, selector) => {
+      const items = await page.locator(`${scopeSelector} .vsidian-link-icon > img:visible`).evaluateAll((images) => images.map((img) => {
+        const s = getComputedStyle(img)
+        const r = img.getBoundingClientRect()
+        const slot = img.parentElement.getBoundingClientRect()
+        return {
+          icon: img.dataset.icon ?? 'web',
+          bgColor: s.backgroundColor,
+          bgImage: s.backgroundImage,
+          borderWidth: s.borderWidth,
+          borderRadius: s.borderRadius,
+          boxShadow: s.boxShadow,
+          padding: s.padding,
+          margin: s.margin,
+          fillSlot: Math.abs(r.width - slot.width) < 0.5 && Math.abs(r.height - slot.height) < 0.5,
+        }
+      }))
+      assert.ok(items.length >= 2, `${scopeSelector} 下应有可见的本地 Python 与站点图标`)
+      for (const item of items) {
+        assert.deepEqual(item, {
+          icon: item.icon,
+          bgColor: 'rgba(0, 0, 0, 0)',
+          bgImage: 'none',
+          borderWidth: '0px',
+          borderRadius: '0px',
+          boxShadow: 'none',
+          padding: '0px',
+          margin: '0px',
+          fillSlot: true,
+        }, `${selector} 不应给 ${scopeSelector} 链接图标(${item.icon})加相框`)
+      }
+    }
+    const checkContentImageFramed = async (imgSelector, selector) => {
+      const state = await page.locator(imgSelector).evaluate((img) => {
+        const s = getComputedStyle(img)
+        return [s.backgroundColor, s.borderWidth, s.borderRadius, s.boxShadow !== 'none', s.padding, s.margin]
+      })
+      assert.deepEqual(state, ['rgb(255, 255, 255)', '1px', '4px', true, '4px', '2px'], `${selector} 仍应为正文图片保留相框`)
+    }
+    for (const selector of frameSelectors) {
+      const frameStyle = await page.addStyleTag({ content: `
+        ${selector} {
+          background: white !important;
+          border: 1px solid #0001 !important;
+          border-radius: 4px !important;
+          box-shadow: 0 2px 4px #0005 !important;
+          padding: 4px !important;
+          margin: 2px !important;
+        }
+      ` })
+      if (selector !== '#app .vsidian-view-reading img') {
+        await checkContentImageFramed('.cm-content .vsidian-image[data-vsidian-img-state="loaded"] > img', selector)
+      }
+      await assertUnframedLinkIcons('.cm-content', selector)
+      await assertUnframedWidgetBuffers(selector)
+      if (selector === '#app img') {
+        await page.locator('.cm-content .cm-line').first().screenshot({
+          path: artifactPath(root, `linkIcons/py-link-framed-snippet-live-${theme}.jpg`),
+          type: 'jpeg', quality: 88,
+        })
+      }
+      await frameStyle.evaluate((el) => el.remove())
+    }
+    await page.evaluate(() => window.setLinkIconMode('reading'))
+    await page.waitForFunction(() =>
+      document.querySelectorAll('.vsidian-view-reading .vsidian-link-icon img[data-icon="_f_python"]').length === 1 &&
+      document.querySelectorAll('.vsidian-view-reading .vsidian-link-icon img:not([data-icon])[src^="data:image/png"]').length === 1 &&
+      document.querySelector('.vsidian-view-reading img.vsidian-image[data-vsidian-img-state="loaded"]') !== null)
+    for (const selector of ['img', '#app img', '#app .vsidian-view-reading img']) {
+      const frameStyle = await page.addStyleTag({ content: `
+        ${selector} {
+          background: white !important;
+          border: 1px solid #0001 !important;
+          border-radius: 4px !important;
+          box-shadow: 0 2px 4px #0005 !important;
+          padding: 4px !important;
+          margin: 2px !important;
+        }
+      ` })
+      await checkContentImageFramed('.vsidian-view-reading img.vsidian-image[data-vsidian-img-state="loaded"]', selector)
+      await assertUnframedLinkIcons('.vsidian-view-reading', selector)
+      if (selector === '#app .vsidian-view-reading img') {
+        await page.locator('.vsidian-view-reading p').first().screenshot({
+          path: artifactPath(root, `linkIcons/py-link-framed-snippet-reading-${theme}.jpg`),
+          type: 'jpeg', quality: 88,
+        })
+      }
+      await frameStyle.evaluate((el) => el.remove())
+    }
+    await page.evaluate(() => window.setImageResponseSrc(undefined))
+    passed++; console.log(`[${theme}] 通用图片相框 CSS 片段隔离（Live + Reading，正文图保留相框） ✓`)
+
     assert.deepEqual(errors, [], `${theme} 页面零未捕获异常`)
     await page.close()
   }
