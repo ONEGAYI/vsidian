@@ -55,10 +55,13 @@ describe('enumerateReferableBlocks：块边界矩阵', () => {
     expect(blocks[0]!.lineCount).toBe(4) // 开围栏 + 2 内容行 + 闭围栏
   })
 
-  it('未闭合围栏延伸到文件末行为一块', () => {
+  it('未闭合围栏及其内容不进入候选，保留前段落；补齐后才可选', () => {
     const text = '前段落\n\n```\n未闭合内容\n'
-    // 行 3-4（含尾部空行）属未闭合围栏——与宿主「其后内容全部跳过」同口径
-    expect(summary(text)).toEqual(['1:1:前段落', '3:3:```'])
+    expect(summary(text)).toEqual(['1:1:前段落'])
+    expect(planTargetBlockId(text, 3)).toBeNull()
+    const closed = text + '```'
+    expect(summary(closed)).toEqual(['1:1:前段落', '3:3:```'])
+    expect(planTargetBlockId(closed, 3)).toMatchObject({ kind: 'planned', insertOffset: closed.length })
   })
 
   it('长围栏内嵌示例只产一个候选，复用外层独立 id；后续正文不丢失', () => {
@@ -70,7 +73,7 @@ describe('enumerateReferableBlocks：块边界矩阵', () => {
   it('未闭合围栏末行仍是代码：不复用伪 id，也不能向代码内补写', () => {
     for (const tail of ['code', 'code ^fake', '^fake', '~~~ ^fake', '- ~~~~', '    ~~~~']) {
       const text = '~~~~md\n' + tail
-      expect(summary(text)).toEqual(['1:2:~~~~md'])
+      expect(summary(text)).toEqual([])
       expect(planTargetBlockId(text, 1)).toBeNull()
     }
   })
@@ -82,14 +85,14 @@ describe('enumerateReferableBlocks：块边界矩阵', () => {
       kind: 'planned', insertOffset: text.indexOf('\ntext'),
     })
     const open = '> ~~~\n> code ^fake\nbody ^ok'
-    expect(summary(open)).toEqual(['1:2:> ~~~', '3:1:body ^ok:^ok'])
+    expect(summary(open)).toEqual(['3:1:body ^ok:^ok'])
     expect(planTargetBlockId(open, 1)).toBeNull()
   })
 
   it('容器闭栏遵循实际嵌套深度：多一层引用或列表标记仍是代码，列表内合法缩进可闭合', () => {
     for (const tail of ['> - ~~~~ ^fake', '> > ~~~~ ^fake', '>     ~~~~ ^fake']) {
       const text = '> ~~~~\n' + tail
-      expect(summary(text)).toEqual(['1:2:> ~~~~'])
+      expect(summary(text)).toEqual([])
       expect(planTargetBlockId(text, 1)).toBeNull()
     }
     const text = '- parent\n  ~~~\n  code ^fake\n    ~~~\nbody ^real'

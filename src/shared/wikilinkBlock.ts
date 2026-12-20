@@ -68,17 +68,18 @@ function frontmatterRange(text: string): { start: number; end: number } | null {
  * 空行）、围栏外按空行与围栏行分界、无空行连续行（连续列表等）整体
  * 一块。跨空行的独立 `^id` 标记行自身不是可引用块（它是上方块的标记，
  * 其归属已在 blockId 判定中体现）；文件头 frontmatter 不进入候选。
- * 无 id 块照常枚举（规格：不能偷换为仅列已有 id）。
+ * 未闭合围栏无法在代码外补写 id，不进入候选；其余无 id 块照常枚举。
  */
 export function enumerateReferableBlocks(text: string): WikilinkBlockEntry[] {
   const lines = strippedLines(text)
   const front = frontmatterRange(text)
   const entries: WikilinkBlockEntry[] = []
   for (const range of scanBlockRanges(lines, front ? front.end + 1 : 0)) {
+    if (range.unclosed) continue
     const firstLine = lines[range.start]!
     // 跨空行孤立的标记行归属上方块，不是内容块。
     if (range.start === range.end && standaloneBlockIdOf(firstLine) !== null) continue
-    const blockId = range.unclosed ? '' : existingBlockId(lines, range) ?? ''
+    const blockId = existingBlockId(lines, range) ?? ''
     const snippet = firstLine.trim().slice(0, SNIPPET_MAX)
     entries.push({ line: range.start + 1, lineCount: range.end - range.start + 1, snippet, blockId })
   }
