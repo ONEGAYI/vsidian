@@ -2,7 +2,7 @@
 // - 浮窗根 B 接入 EmbedCardManager 的目标编辑端口（与正文嵌入同一
 //   requestClose/save/dirty 链路，不另造）：bind occurrence = 引用位置
 //   语义键（跨开合稳定），装载成功且生效 Live 才绑定端口、创建编辑器
-// - 内部模式默认跟随根面板模式（notifyParentModeChanged 联动），手动
+// - 浮窗默认阅读（不随根面板模式切换），手动
 //   切换按引用位置记忆；重开恢复模式与选区（无需编辑器常驻）
 // - 浮窗头部 chrome：保存/模式/关闭入口与 dirty `·` 圆点（hover-popup
 //   类名族；干净态无圆点节点）
@@ -32,6 +32,8 @@ import {
   HOVER_POPUP_CLOSE_DELAY_MS,
 } from '../../src/webview/hoverPopup'
 import { EditorView } from '@codemirror/view'
+import { splitReadingBlocks } from '../../src/webview/readingBlocks'
+import { readingSourceCaret } from '../../src/webview/readingFind'
 
 installLocale('zh-cn', zhCn)
 
@@ -242,6 +244,7 @@ function pressEscape(): void {
 function setupLivePopup(h: Harness, opts?: { dirty?: boolean }): string {
   openPopup(h)
   respondHoverOk(h)
+  modeButton()!.click()
   const portId = respondBound(h, { dirty: opts?.dirty })
   return portId
 }
@@ -254,19 +257,45 @@ afterEach(() => {
 })
 
 describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态机', () => {
-  it('父模式 Live 时装载完成自动绑定端口并创建编辑器；occurrence 为引用位置语义键', () => {
+  it('自动标题不参与源码匹配，正文和显式标题不会命中 Callout 声明', () => {
+    for (const title of ['', ' note']) {
+      const text = `> [!note]${title}\n> **note** **note**`
+      const block = splitReadingBlocks(text)[0]!
+      const root = document.createElement('div')
+      root.innerHTML = block.html
+      const heading = root.querySelector('.callout-title-inner')!.firstChild as Text
+      const body = root.querySelector('strong')!.firstChild as Text
+      expect(readingSourceCaret(root, block, text, heading, 2)).toBe(title ? 12 : null)
+      expect(readingSourceCaret(root, block, text, body, 2)).toBe(text.indexOf('**note') + 4)
+    }
+  })
+
+  it('行内 HTML 可见文字不匹配同名开标签和属性', () => {
+    const text = '正文<span class="span">span</span>结尾'
+    const block = splitReadingBlocks(text)[0]!
+    const root = document.createElement('div')
+    root.innerHTML = block.html
+    const target = root.querySelector('span')!.firstChild as Text
+    expect(readingSourceCaret(root, block, text, target, 2)).toBe(text.indexOf('>span') + 3)
+    expect(readingSourceCaret(root, block, text, target, 4)).toBe(text.indexOf('</span>'))
+  })
+
+  it('父模式 Live 仍默认阅读，点击模式按钮才按引用位置绑定端口', () => {
     const h = makeHarness('live')
     openPopup(h)
     // 装载前不绑定（watch 固定是宿主 bind 校验前置；端口等装载完成）
     expect(h.sent.some((m) => m.kind === 'refEdit.bind')).toBe(false)
     respondHoverOk(h)
+    expect(hoverPopupProbe().internalMode).toBe('reading')
+    expect(h.sent.some((m) => m.kind === 'refEdit.bind')).toBe(false)
+    modeButton()!.click()
     const bind = lastBindRequest(h)
     expect(bind.occurrence).toBe('hover@10::目标笔记')
     expect(bind.fsPath).toBe(B_FS)
     const portId = respondBound(h)
     // 编辑器在浮窗 live 容器在场，Reading 容器隐藏
     const editor = popupEditor()
-    expect(editor, '装载 + Live 继承后浮窗内应创建编辑器').not.toBeNull()
+    expect(editor, '切换后浮窗内应创建编辑器').not.toBeNull()
     expect(liveContainer()!.style.display).not.toBe('none')
     expect(editor!.state.doc.toString()).toBe(TARGET_TEXT)
     // watch 身份 = 语义键（bind 校验的来源固定同源）
@@ -369,6 +398,7 @@ describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态�
     const anchorStart = text.indexOf('## 章节甲')
     openPopup(h)
     respondHoverOk(h, text, 5, { start: anchorStart, end: text.length })
+    modeButton()!.click()
     respondBound(h, { text })
     expect(popupEditor()!.state.selection.main.head, '首开光标落在引用起点').toBe(anchorStart)
     // 用户在浮窗内移动过光标（选区记忆建立）
@@ -384,15 +414,14 @@ describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态�
     expect(popupEditor()!.state.selection.main.head, '重开仍定位到引用起点').toBe(anchorStart)
   })
 
-  it('父面板模式切换联动：未手动覆盖的浮窗根跟随（Reading→Live 绑定端口）', () => {
+  it('父面板切换到 Live 不会把阅读浮窗变成编辑器', () => {
     const h = makeHarness('reading')
     openPopup(h)
     respondHoverOk(h)
     expect(popupEditor()).toBeNull()
     h.setParentMode('live')
-    const portId = respondBound(h)
-    expect(popupEditor(), '父切 Live 后浮窗根跟随进入内部 Live').not.toBeNull()
-    void portId
+    expect(hoverPopupProbe().internalMode).toBe('reading')
+    expect(h.sent.some((m) => m.kind === 'refEdit.bind')).toBe(false)
   })
 
   it('Live 在场时目标失效推送不重载 Reading（挂起；切回 Reading 时静默重载）', () => {
@@ -498,6 +527,24 @@ describe('P2-06 保活语义：dirty 抵抗普通关闭，干净沿用常规', (
     expect(isHoverPopupOpen(), 'ack 落定后（B 仍干净）恢复常规关闭').toBe(false)
   })
 
+  it('切回阅读等输入确认，随即刷新目标正文并清理编辑按钮', async () => {
+    const h = makeHarness('live')
+    const portId = setupLivePopup(h)
+    leaveEditInFlight(h)
+    pushDirty(h, true)
+    modeButton()!.click()
+    expect(popupEditor()).not.toBeNull()
+    h.manager.notifyPush({
+      kind: 'refEdit.push', portId, fsPath: B_FS,
+      message: { kind: 'edit.ack', seq: lastEditRequest(h).seq, ok: true, version: 6 },
+    })
+    await Promise.resolve()
+    expect(hoverPopupProbe().internalMode).toBe('reading')
+    expect(h.sent.filter(m => m.kind === 'hover.request')).toHaveLength(2)
+    expect(dirtyDot()).toBeNull()
+    expect(document.querySelector<HTMLElement>('.vsidian-hover-popup-close')!.style.display).toBe('none')
+  })
+
   it('冲突暂停（suspended）保活：不吞输入也不销毁', () => {
     vi.useFakeTimers()
     const h = makeHarness('live')
@@ -513,6 +560,29 @@ describe('P2-06 保活语义：dirty 抵抗普通关闭，干净沿用常规', (
 })
 
 describe('P2-06 Esc 分层与显式关闭链路（复用 P2-05 三项确认）', () => {
+  it.each(['先切换再退出', '先退出再切换', '退出查询期间切换'])('%s：切换不能抢先销毁待确认的编辑器', async order => {
+    const h = makeHarness('live')
+    const portId = setupLivePopup(h)
+    const view = popupEditor()
+    leaveEditInFlight(h)
+    pushDirty(h, true)
+    if (order === '先切换再退出') modeButton()!.click()
+    pressEscape()
+    if (order === '先退出再切换') modeButton()!.click()
+    ackEdit(h, portId, 6)
+    await Promise.resolve()
+    const query = h.sent.find(m => m.kind === 'refEdit.close.query')
+    if (!query || query.kind !== 'refEdit.close.query') throw new Error('未查询关闭状态')
+    if (order === '退出查询期间切换') modeButton()!.click()
+    expect(h.sent.some(m => m.kind === 'refEdit.unbind')).toBe(false)
+    h.manager.notifyCloseState({
+      kind: 'refEdit.close.state', reqId: query.reqId, fsPath: B_FS, dirty: true, version: 6, relPath: '目标笔记.md',
+    })
+    document.querySelector<HTMLButtonElement>(`.${DIALOG_CANCEL}`)!.click()
+    expect(popupEditor()).toBe(view)
+    expect(dirtyDot()).not.toBeNull()
+  })
+
   it('Esc（焦点不在编辑器）+ dirty：出站 close.query → 三项模态；保存并关闭后退出编辑并关浮窗', () => {
     vi.useFakeTimers()
     const h = makeHarness('live')
@@ -650,6 +720,7 @@ describe('P2-06 生命周期边界', () => {
     const h = makeHarness('live')
     openPopup(h)
     respondHoverOk(h)
+    modeButton()!.click()
     expect(lastBindRequest(h)).toBeTruthy() // bind 已出站未应答
     mouseLeavePopup()
     vi.advanceTimersByTime(HOVER_POPUP_CLOSE_DELAY_MS)

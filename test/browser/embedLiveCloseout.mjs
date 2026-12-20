@@ -60,7 +60,8 @@ try {
   await page1.locator('.cm-content .vsidian-wikilink').first().waitFor()
   await page1.evaluate(() => window.closeoutHoverPtr('live-wikilink', 'enter', 0))
   await waitUntil(page1, () => window.readCloseoutPopup().open === true, '浮窗打开')
-  await waitUntil(page1, () => window.readCloseoutPopup().editorPresent === true, '浮窗根 B 继承 Live 编辑器')
+  await page1.click('.vsidian-hover-popup-mode')
+  await waitUntil(page1, () => window.readCloseoutPopup().editorPresent === true, '浮窗根 B 切入 Live 编辑器')
   // 浮窗内 B 的编辑器中孙卡 C 跟随装载（P2-09 解锁浮窗根后代）
   await waitUntil(page1, () => {
     const paint = window.closeoutCardPaint('孙级C.md')
@@ -332,8 +333,9 @@ try {
     window.applyCloseoutSettings({ 'hover.liveDirect': true })
   })
   await page6.locator('.cm-content .vsidian-wikilink').first().waitFor()
-  const openLivePopup6 = async () => {
+  const openLivePopup6 = async (first = false) => {
     await page6.evaluate(() => window.closeoutHoverPtr('live-wikilink', 'enter', 0))
+    if (first) await page6.click('.vsidian-hover-popup-mode')
     await waitUntil(page6, () => {
       const p = window.readCloseoutPopup()
       return p.open === true && p.editorPresent === true ? p : null
@@ -346,7 +348,7 @@ try {
       ? { top: scroller.scrollTop, clientH: scroller.clientHeight, scrollH: scroller.scrollHeight }
       : null
   })
-  await openLivePopup6()
+  await openLivePopup6(true)
   // 首开从顶部显示
   let info = await scrollInfo6()
   assert.ok(info && info.top === 0, `首开浮层从顶部显示（实际 scrollTop ${info?.top}）`)

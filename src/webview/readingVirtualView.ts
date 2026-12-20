@@ -45,7 +45,7 @@ import { decorateCalloutFoldControlsIn, type CalloutFoldSpan } from './calloutFo
 import type { ReadingCalloutFoldPaintProbe, ReadingFoldPaintProbe } from '../shared/protocol'
 import type { DiagnosticEvent } from '../shared/testDiagnostics'
 import type { FindMatch } from './findSession'
-import { highlightReadingMatches } from './readingFind'
+import { highlightReadingMatches, readingSourceCaret } from './readingFind'
 import { ReadingFindSource } from './readingFindSource'
 import {
   DEFAULT_LINE_HEIGHT_PX,
@@ -578,7 +578,8 @@ export class VirtualReadingView {
       this.updateFindSource()
       return
     }
-    if (!this.layoutAvailable()) {
+    // 引用切到 Live 后，外层滚动口仍可测量，但隐藏的阅读块不能参与窗口回收或高度校准。
+    if (!this.layoutAvailable() || (this.scrollEl !== this.container && this.container.style.display === 'none')) {
       this.onDiagnostic?.('reading.hidden', {})
       return // 隐藏期：保持现状（曾虚拟化则 DOM 冻结，不回退重建）
     }
@@ -846,7 +847,7 @@ export class VirtualReadingView {
   }
 
   /** 源码视口采样：只在挂载窗口内二分，保留块内的实际垂直比例。 */
-  sourceBandAtY(y: number): { from: number; to: number; fraction: number } | null {
+  sourceBandAtY(y: number, granularity: 'block' | 'item' = 'block'): { from: number; to: number; fraction: number } | null {
     if (!this.mounted) return null
     let { first: lo, last: hi } = this.mounted
     while (lo < hi) {
@@ -855,24 +856,50 @@ export class VirtualReadingView {
       else hi = mid
     }
     const block = this.blocks[lo]!
-    const box = this.elements.get(lo)!.getBoundingClientRect()
+    const root = this.elements.get(lo)!
+    // 一整个列表只有一个虚拟块。隐藏的链接目标可能占掉大半源码，
+    // 浮窗切换时按实际可见列表项定位；缩略图仍按整块采样。
+    if (granularity === 'item' && block.kind === 'list' && block.itemAnchors?.length) {
+      const items = root.querySelectorAll<HTMLElement>('li[data-vsidian-src-start]')
+      let start = 0, end = items.length
+      while (start < end) {
+        const mid = (start + end) >>> 1
+        if (items[mid]!.getBoundingClientRect().top <= y) start = mid + 1
+        else end = mid
+      }
+      const item = items[Math.max(0, start - 1)]
+      if (item) return { from: Number(item.dataset.vsidianSrcStart), to: Number(item.dataset.vsidianSrcEnd), fraction: 0 }
+    }
+    const box = root.getBoundingClientRect()
     return { from: block.start, to: block.end, fraction: Math.min(1, Math.max(0, (y - box.top) / Math.max(1, box.height))) }
   }
 
   /** 在视口中部显示源码位置，不改变阅读折叠、查找或已有定位锚的语义。 */
   centerSourceOffset(offset: number, fractionOf: (from: number, to: number) => number): void {
+    this.alignSourceOffset(offset, fractionOf, 'center')
+  }
+
+  alignSourceOffset(offset: number, fractionOf: (from: number, to: number) => number, align: 'top' | 'center'): void {
     const index = blockIndexForOffset(this.blocks, offset)
     if (index === null) return
     this.locateSnap = null
     const block = this.blocks[index]!
     const fraction = fractionOf(block.start, block.end)
-    const halfView = this.scrollEl.clientHeight / 2
+    const inset = align === 'center' ? this.scrollEl.clientHeight / 2 : 0
     if (!this.elements.has(index)) {
-      this.setContentScrollTop(this.tops[index]! + this.heights[index]! * fraction - halfView)
+      this.setContentScrollTop(this.tops[index]! + this.heights[index]! * fraction - inset)
       this.updateNow()
     }
-    const box = this.elements.get(index)?.getBoundingClientRect()
-    if (box) this.scrollEl.scrollTop += box.top + box.height * fraction - this.scrollEl.getBoundingClientRect().top - halfView
+    const root = this.elements.get(index)
+    if (root && align === 'top' && block.kind === 'list') {
+      const item = root.querySelector<HTMLElement>(`li[data-vsidian-src-start="${this.anchorStartFor(offset)}"]`)
+      if (item) {
+        this.scrollEl.scrollTop += item.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top
+        return
+      }
+    }
+    const box = root?.getBoundingClientRect()
+    if (box) this.scrollEl.scrollTop += box.top + box.height * fraction - this.scrollEl.getBoundingClientRect().top - inset
   }
 
   /** 查找命中块高亮（#14）：块级类，null 清除；挂载/全文重建后自动保持 */
@@ -909,6 +936,13 @@ export class VirtualReadingView {
     }
     this.paintFindBlock(el)
     this.updateFindSource()
+  }
+
+  sourceCaret(node: Text, offset: number): number | null {
+    const el = node.parentElement?.closest<HTMLElement>(`.${READING_CLASS_NAMES.block}`)
+    if (!el || el.parentElement !== this.container) return null
+    const block = this.blocksByKey.get(Number(el.dataset.vsidianFootnoteKey ?? el.dataset.vsidianSrcStart))
+    return block ? readingSourceCaret(el, block, this.text, node, offset) : null
   }
 
   private paintFindBlock(el: HTMLElement): void {

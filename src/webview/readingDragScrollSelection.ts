@@ -28,7 +28,7 @@ type CaretPositionDocument = Document & {
   caretRangeFromPoint?: (x: number, y: number) => Range | null
 }
 
-function caretFromPoint(doc: Document, x: number, y: number): { node: Node; offset: number } | null {
+export function caretFromPoint(doc: Document, x: number, y: number): { node: Node; offset: number } | null {
   const caretDoc = doc as CaretPositionDocument
   if (typeof caretDoc.caretPositionFromPoint === 'function') {
     const pos = caretDoc.caretPositionFromPoint(x, y)

@@ -56,7 +56,7 @@ const LONG_TARGET_TEXT = [
   '',
   '定位章节正文段。',
   '',
-  ...Array.from({ length: 30 }, (_, i) => `后置第 ${i + 1} 段正文，给锚点定位留出滚动余量。`),
+  ...Array.from({ length: 30 }, (_, i) => `后置第 ${i + 1} 段**重复正文**，给锚点定位留出滚动余量。`),
   '',
   '## 定位章节之后',
   '',
@@ -87,6 +87,7 @@ function applyTo(text: string, changes: SerChange[]): string {
 }
 
 let bindSeq = 0
+let prependOnBind = ''
 const ports = new Map<string, boolean>()
 
 function bPush(portId: string, message: Parameters<typeof controller.handleHostMessage>[0]): void {
@@ -120,6 +121,11 @@ async function fakeHostHandle(message: WebviewToHost): Promise<void> {
       return
     }
     case 'refEdit.bind': {
+      if (prependOnBind) {
+        bModel.content = prependOnBind + bModel.content
+        bModel.ver++
+        prependOnBind = ''
+      }
       const portId = `refport-hover-${++bindSeq}`
       ports.set(portId, true)
       controller.handleHostMessage({
@@ -226,6 +232,14 @@ function mainView(): EditorView | null {
 }
 
 Object.assign(window, {
+  prependOnNextBind(text: string) { prependOnBind = text },
+  setHoverVirtualTarget(text?: string) {
+    hoverRange = null
+    bModel.content = text ?? Array.from({ length: 1000 }, (_, i) => `虚拟段落 ${i + 1}。`).join('\n\n')
+    bModel.savedContent = bModel.content
+    bModel.ver++
+    bModel.dirty = false
+  },
   /** L9 锚点定位回归：把 B 目标切成带章节区间的长文 */
   setHoverAnchorTarget(): number {
     hoverRange = {
@@ -263,7 +277,7 @@ Object.assign(window, {
       headingOffsetFromTop: box === null ? null : Math.round(box.top - clip.top),
     }
   },
-  /** 装配父文档并切模式（Live 起步——内部模式继承验证的默认父态） */
+  /** 装配父文档并切模式 */
   initHoverLiveDoc(text: string, mode: 'live' | 'reading') {
     controller.handleHostMessage({
       kind: 'init', sessionId: 'hover-live-itest', docUri: DOC_URI, version: 1, text,

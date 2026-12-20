@@ -2,6 +2,9 @@ import type { FindMatch } from './findSession'
 import { FIND_CLASS_NAMES } from './findSession'
 import { hasReadingReference, type ReadingBlock } from './readingBlocks'
 import { markdownTreeParser } from '../shared/markdownDoc'
+import { Text as SourceText } from '@codemirror/state'
+import { inlineHtmlFragmentsOfTree, matchHtmlTagAt } from '../shared/htmlInline'
+import { calloutOfBlockquote } from './liveDecorations'
 import { stripHtmlComments } from './htmlComment'
 import { stripBlockIdMarks } from './blockIdStrip'
 import { scanMathRanges } from '../shared/math'
@@ -20,7 +23,7 @@ const hiddenMarks = new Set([
   'CodeMark', 'CodeInfo', 'ListMark', 'QuoteMark', 'TaskMarker', 'TableDelimiter', 'LinkTitle',
 ])
 const ignoredText = 'button, svg, .katex, .vsidian-mermaid, .vsidian-embed-card, ' +
-  '.vsidian-code-card-header'
+  '.vsidian-code-card-header, [data-vsidian-generated-title]'
 
 function sourceProjection(block: ReadingBlock, fullText: string): Projection {
   const cached = projections.get(block)
@@ -62,7 +65,25 @@ function sourceProjection(block: ReadingBlock, fullText: string): Projection {
     const masked = chars.join('')
     const unresolved: { from: number; to: number }[] = []
     const isUnresolved = (from: number) => unresolved.some(range => range.from <= from && from < range.to)
-    markdownTreeParser.parse(masked).iterate({ enter(node) {
+    const tree = markdownTreeParser.parse(masked)
+    let doc: SourceText | undefined
+    const sourceDoc = () => doc ??= SourceText.of(masked.split('\n'))
+    // 只排除实际渲染的标签，保留代码、转义和未配对标签中的字面文字。
+    if (masked.includes('<')) {
+      for (const { from, to } of inlineHtmlFragmentsOfTree(tree, sourceDoc())) {
+        for (let pos = from; pos < to;) {
+          const tag = matchHtmlTagAt(masked, pos, to)
+          if (tag) remove(pos, tag.end)
+          pos = tag?.end ?? pos + 1
+        }
+      }
+    }
+    tree.iterate({ enter(node) {
+      // 自动标题没有源字符，声明本身也不显示；两端都跳过才能区分同名标题与正文。
+      if (node.name === 'Blockquote') {
+        const callout = calloutOfBlockquote(sourceDoc(), node.node)
+        if (callout) remove(callout.markerFrom, callout.markerFrom + callout.decl.markerTo)
+      }
       if (node.name === 'LinkReference') {
         const accepted = block.referenceDefinitions?.some(range =>
           range.from <= block.start + node.from && block.start + node.to <= range.to)
@@ -141,6 +162,51 @@ function sourceProjection(block: ReadingBlock, fullText: string): Projection {
   return projection
 }
 
+/** 查找高亮和点击编辑共用同一份可见字符 → 源码映射，按 DOM 顺序区分重复文字。 */
+function* projectedNodes(el: HTMLElement, projection: Projection) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return node.parentElement?.closest(ignoredText) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    },
+  })
+  const nodes: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
+  let sourceAt = 0
+  for (const node of nodes) {
+    if (!node.data || (!node.data.trim() && node.data.includes('\n'))) continue
+    const positions: number[] = []
+    let at = sourceAt
+    for (const char of node.data.split('')) {
+      const found = projection.text.indexOf(char, at)
+      if (found < 0) {
+        if (/\s/u.test(char)) { positions.push(-1); continue }
+        positions.length = 0
+        break
+      }
+      positions.push(found)
+      at = found + 1
+    }
+    if (!positions.length) continue
+    sourceAt = at
+    yield { node, positions }
+  }
+}
+
+export function readingSourceCaret(
+  el: HTMLElement, block: ReadingBlock, fullText: string, target: Text, offset: number,
+): number | null {
+  if (block.kind === 'html') return null // 块级 HTML 渲染区保留原生交互
+  const projection = sourceProjection(block, fullText)
+  for (const { node, positions } of projectedNodes(el, projection)) {
+    if (node !== target) continue
+    const after = positions[offset] ?? -1
+    const before = positions[offset - 1] ?? -1
+    if (after >= 0) return projection.from[after]!
+    return before >= 0 ? projection.to[before]! : null
+  }
+  return null
+}
+
 /** Rebuild only find-owned spans. Links, tasks, and code-card elements retain their identity. */
 export function highlightReadingMatches(
   el: HTMLElement, block: ReadingBlock, fullText: string, matches: readonly FindMatch[], current: number,
@@ -160,33 +226,10 @@ export function highlightReadingMatches(
   }
   if (!matches[low] || matches[low]!.from >= block.end) return false
   const projection = sourceProjection(block, fullText)
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      return node.parentElement?.closest(ignoredText) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
-    },
-  })
-  const nodes: Text[] = []
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
-  let sourceAt = 0
   let matchIndex = low
   const currentMatch = matches[current]
   let coveredTo = currentMatch?.from ?? -1
-  for (const node of nodes) {
-    if (!node.data || (!node.data.trim() && node.data.includes('\n'))) continue
-    const positions: number[] = []
-    let at = sourceAt
-    for (const char of node.data.split('')) {
-      const found = projection.text.indexOf(char, at)
-      if (found < 0) {
-        if (/\s/u.test(char)) { positions.push(-1); continue }
-        positions.length = 0
-        break
-      }
-      positions.push(found)
-      at = found + 1
-    }
-    if (!positions.length) continue
-    sourceAt = at
+  for (const { node, positions } of projectedNodes(el, projection)) {
     const ranges: { from: number; to: number; index: number }[] = []
     for (let i = 0; i < positions.length; i++) {
       const pos = positions[i]!

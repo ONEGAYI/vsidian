@@ -644,8 +644,9 @@ function installCalloutTransform(md: InstanceType<typeof MarkdownIt>): void {
   md.renderer.rules['vsidian_callout_title'] = (tokens, idx, options, env, self) => {
     const token = tokens[idx]!
     const calloutType = (token.meta?.calloutType as string | undefined) ?? ''
+    const generated = token.content === ''
     let inner: string
-    if (token.content === '') {
+    if (generated) {
       inner = escapeHtml(calloutDefaultTitle(calloutType))
     } else {
       const children: Token[] = []
@@ -653,7 +654,7 @@ function installCalloutTransform(md: InstanceType<typeof MarkdownIt>): void {
       inner = self.renderInline(children, options, env)
     }
     return (
-      `<div class="callout-title"><div class="callout-icon"></div>` +
+      `<div class="callout-title"${generated ? ' data-vsidian-generated-title' : ''}><div class="callout-icon"></div>` +
       `<div class="callout-title-inner">${inner}</div></div>\n`
     )
   }

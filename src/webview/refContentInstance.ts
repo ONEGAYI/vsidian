@@ -17,7 +17,7 @@ import { dynamicRenderedFenceLanguageSnapshot } from '../shared/mermaid'
 import { addonRenderersBridge } from './addonRenderers'
 import { createReadingBlockElement } from './readingView'
 import { VirtualReadingView, type ReadingViewStats } from './readingVirtualView'
-import { ReadingDragScrollSelection } from './readingDragScrollSelection'
+import { caretFromPoint, ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { createSourcedImageManager, mountRefContentBlock, refreshRefCodeHighlight } from './refReadingContent'
 import { hydrateReadingLinkIcons, type LinkIconRequestContext } from './linkIcons'
 import { hubResourcePort, subscribeHtmlResource, type HtmlResourceSubscribe } from './htmlResourceHub'
@@ -551,6 +551,43 @@ export class RefContentMount {
     return this.textView?.getStats() ?? null
   }
   updateNow(): void { this.view?.updateNow(); this.textView?.updateNow() }
+
+  /** 只接受真实文字命中。浏览器也会把行尾空白、块间距吸附到最近的文字。 */
+  sourceCaretAt(x: number, y: number): number | null {
+    const caret = caretFromPoint(this.options.contentEl.ownerDocument, x, y)
+    if (!this.view || !(caret?.node instanceof window.Text)) return null
+    const range = new Range()
+    range.selectNodeContents(caret.node)
+    if (![...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return null
+    return this.view.sourceCaret(caret.node, caret.offset)
+  }
+
+  /** 跨模式用源码位置，同模式回程用原视口像素位置。 */
+  readingTop(): number | null {
+    const box = this.options.scrollEl.getBoundingClientRect()
+    const band = this.view?.sourceBandAtY(box.top, 'item')
+    return band ? band.from + Math.round((band.to - band.from) * band.fraction) : null
+  }
+
+  restoreReadingTop(position: number | 'start' | 'end' | { scrollTop: number }): void {
+    if (!this.view) return
+    this.cancelPendingLocate()
+    this.cancelPendingRestore()
+    if (typeof position === 'object') {
+      // 必须先恢复再测量，否则按隐藏期间的 0 重挂首屏会改变虚拟占位高度。
+      this.writeScrollTop(position.scrollTop)
+      this.view.updateNow()
+      return
+    }
+    this.view.updateNow()
+    if (typeof position === 'number') {
+      this.view.alignSourceOffset(position, (from, to) =>
+        Math.max(0, Math.min(1, (position - from) / Math.max(1, to - from))), 'top')
+    } else {
+      this.writeScrollTop(position === 'start' ? 0 : this.options.scrollEl.scrollHeight)
+    }
+    this.view.updateNow()
+  }
 
   /** Settings refresh only mounted Markdown code tokens; never remount content. */
   refreshCodeHighlight(): void {

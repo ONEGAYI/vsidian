@@ -2949,7 +2949,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
           return ref?.internalMode === mode && !!ref.liveBound === (mode === 'live') && !!p &&
             (active ? p.color === 'rgb(223, 56, 158)' && p.svgWidth > 0 : p.color === note?.color && p.svgWidth === 0)
         })
-        if (hover) await pointer('enter')
+        if (hover) {
+          await pointer('enter')
+          await verify('reading', true)
+          await post({ kind: 'hover.test.live', action: 'mode' })
+        }
         const first = await verify('live', true)
         await enabled(false)
         await verify('live', false)
@@ -17351,14 +17355,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '暂停后 B 权威文本保持外部版本（旧版本请求未写入——目标文本断言）')
     assert(bDocNow.getText().includes('CRLF编辑'), '此前已保存的 CRLF 编辑仍在（外部只覆盖 [0,6)）')
 
-    // 现场还原：切回 Reading 释放端口 → 激活 B → 无参 revert 回保存内容
+    // postToPanel 返回仅代表消息已发出。隐藏 A 会卸载 webview，须先确认暂停端口已在宿主释放。
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'embed.test.mode', inner: 'p204-CRLF目标', mode: 'reading',
     })
+    await poll('激活 B 前释放 CRLF 暂停端口', async () => {
+      const stats = await vscode.commands.executeCommand<{ portIds: string[] }>('onegayi.vsidian._test.refPortStats')
+      return !stats.portIds.includes(port) ? true : undefined
+    })
+    // 无参 revert 只作用于当前编辑器。保持 B 在场直到文档恢复，再关闭已验证的干净标签。
     await vscode.window.showTextDocument(bDocNow, { preview: true })
+    const editor = await waitActiveTextEditor('p204-CRLF目标.md')
+    assert(editor.document === bDocNow, 'revert 前活动编辑器为 B')
     await vscode.commands.executeCommand('workbench.action.files.revert')
+    await poll('B 回到已保存内容', () => !bDocNow.isDirty && bDocNow.getText() === savedDisk ? true : undefined)
+    assert(vscode.window.activeTextEditor === editor, '关闭前仍激活 CRLF 目标')
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
-    await poll('B 回到已保存内容', () => bDocNow.getText() === savedDisk ? true : undefined)
+    assert(bDocNow.getText() === savedDisk, '关闭后仍保留已保存的 CRLF 内容')
     console.log('[P2-04] CRLF 坐标保真 + 不可安全写回暂停（目标文本断言）通过')
   }],
 
@@ -18641,10 +18654,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   // ---- P2-06（#283）悬停浮窗根引用内部 Live：第一条可写链路的真宿主
-  // 证明。Live 父（Ctrl+悬停）→ 浮窗根继承内部 Live → 按引用位置语义键
+  // 证明。Live 父（Ctrl+悬停）→ 阅读浮窗切入 Live → 按引用位置语义键
   // 绑定目标端口 → 普通输入只写 B；A 零写回/零 dirty；dirty 推送驱动
   // 圆点（探针）；保存走 TextDocument.save 只落 B；关闭后无残留编辑器。 ----
-  ['P2-06 悬停浮窗内部 Live：继承绑定、输入只写目标与保存路由（#283）', async () => {
+  ['P2-06 悬停浮窗内部 Live：按钮绑定、输入只写目标与保存路由（#283）', async () => {
     await openWithEditor('p206-悬停Live.md')
     await waitSessionReady('p206-悬停Live.md')
     const uri = wsUri('p206-悬停Live.md').toString()
@@ -18660,7 +18673,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri,
       { kind: 'hover.test.pointer', action: 'enter', link: 'live-wikilink', index: 0, ctrlKey: true })
 
-    // 装载 + 继承 Live + 端口绑定（occurrence = 引用位置语义键）
+    await waitViewState('p206-悬停Live.md', v =>
+      v.paint?.hoverPopup?.hit === true && v.hoverPreview?.state === 'content' &&
+      v.hoverPreview.internalMode === 'reading' && v.hoverPreview.liveBound === false)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'hover.test.live', action: 'mode' })
     const bound = await waitViewState('p206-悬停Live.md', (v) =>
       v.hoverPreview?.open === true && v.hoverPreview.state === 'content' &&
       v.hoverPreview.internalMode === 'live' && v.hoverPreview.liveBound === true
@@ -18698,7 +18714,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri,
       { kind: 'hover.test.pointer', action: 'leave', link: 'live-wikilink', index: 0 })
     await waitViewState('p206-悬停Live.md', (v) => v.hoverPreview?.open === false)
-    console.log('[P2-06] 悬停浮窗继承绑定 + 输入只写目标 + 保存路由通过')
+    console.log('[P2-06] 悬停浮窗按钮绑定 + 输入只写目标 + 保存路由通过')
   }],
 
   // ---- P2-06（#283）dirty 保活、显式关闭三项模态与引用位置模式记忆：
@@ -18714,8 +18730,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       { kind: 'view.mode.set', mode: 'live' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri,
       { kind: 'hover.test.pointer', action: 'enter', link: 'live-wikilink', index: 0, ctrlKey: true })
-    await waitViewState('p206-悬停Live.md', (v) =>
-      v.hoverPreview?.open === true && v.hoverPreview.liveBound === true ? true : false)
+    const opened = await waitViewState('p206-悬停Live.md', v => v.hoverPreview?.state === 'content')
+    if (opened.hoverPreview?.internalMode === 'reading') {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'hover.test.live', action: 'mode' })
+    }
+    await waitViewState('p206-悬停Live.md', v => v.hoverPreview?.liveBound === true)
 
     // dirty 后离开：浮窗保活（Q18——普通关闭条件不销毁）
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
