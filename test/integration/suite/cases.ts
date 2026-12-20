@@ -1433,6 +1433,33 @@ async function waitWikilinkLog(
   })
 }
 
+/** #556 短名结果依赖来源根的完整清单，不依赖正文索引（冷启动时 hasData 可仍为 false）。 */
+async function activateShortname(
+  uri: string,
+  target: string,
+  expected: 'wikilink-doc' | 'wikilink-ambiguous' | 'wikilink-not-found',
+): Promise<LinkLogData['log'][number]> {
+  const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri))
+  if (!folder) throw new Error(`短名来源无工作区根：${uri}`)
+  type Root = { fsPath: string; catalogComplete: boolean; catalogScanning: boolean }
+  const readRoot = async () => {
+    const state = await vscode.commands.executeCommand<{ roots: Root[] }>('onegayi.vsidian._test.getVaultIndexState')
+    return state?.roots.find((r) => normFsPath(r.fsPath) === normFsPath(folder.uri.fsPath))
+  }
+  let before: Root | undefined
+  try {
+    before = await poll('来源根短名清单完整发布', async () => {
+      const root = await readRoot()
+      return root?.catalogComplete && !root.catalogScanning ? root : undefined
+    })
+    await injectWikilink(uri, target)
+    return await waitWikilinkLog(uri, (e) => e.kind === expected && e.target === target)
+  } catch (err) {
+    const [root, linkLog] = await Promise.all([readRoot(), vscode.commands.executeCommand(CMD.linkLog, uri)])
+    throw new Error(`${(err as Error).message}；短名=${target}；注入前=${JSON.stringify(before)}；失败时=${JSON.stringify({ root, linkLog })}`)
+  }
+}
+
 /** 在 webview 内等指定文件候选新鲜且高亮，再经真实 keymap 确认一次。 */
 async function confirmFreshWikilinkFile(
   doc: vscode.TextDocument,
@@ -5986,8 +6013,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // #556 短名补查（正向场景）：[[目标笔记]] 同目录候选未命中后，所属根
     // 内唯一同名（根/目标笔记.md）经补查命中——Vsidian 面板打开（#196 时
     // 代的「跨目录不命中」反例随 #556 反转；多根互不补查仍由所属根划界）
-    await injectWikilink(uri, '目标笔记')
-    const shortLog = await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-doc' && e.target === '目标笔记')
+    const shortLog = await activateShortname(uri, '目标笔记', 'wikilink-doc')
     assert(shortLog!.path === wsUri('目标笔记.md').fsPath, `补查命中目标不符：${shortLog!.path}`)
     await waitSessionReady('目标笔记.md')
     await waitActiveCustomTab('目标笔记.md')
@@ -6266,11 +6292,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // #556 短名补查分态：dup/甲.md 与 other/甲.md 两个同名候选 → 歧义
     // （不归任一候选、提示补路径，不冒充不存在；#196 时代为 not-found，
     // 旧 basename 全根搜索与同名 QuickPick 选择维持废除）
-    await injectWikilink(uri, '甲')
-    await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-ambiguous' && e.target === '甲')
+    await activateShortname(uri, '甲', 'wikilink-ambiguous')
     // 缺失目标：not-found（不自动创建文件）
-    await injectWikilink(uri, '不存在的笔记')
-    await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-not-found' && e.target === '不存在的笔记')
+    await activateShortname(uri, '不存在的笔记', 'wikilink-not-found')
     // 不支持形态（块引用 ^）：宿主侧分类拒绝并反馈
     await injectWikilink(uri, '目标笔记^块')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-unsupported' && e.target === '目标笔记^块')
@@ -14751,29 +14775,45 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
   ['rename 引用改写：同目录被排除遮蔽物下新短名显式化（三审 P2 生产接线）', async () => {
     await waitRenameIndexReady()
-    await ensureBatchFixture()
+    // 1.82.3 的无标签 dirty buffer 在 closeAllEditors + 盘面还原后仍可存活；
+    // 目标和引用者都独占，不能让本例的「批遮蔽物」链接污染 #200 同批改写。
+    const target = 'p2-批目标'
+    const sources = new Map([
+      ['p2-ref-a.md', BATCH_REF_A_DOC_TEXT.replace('batch-pic.png', 'p2-pic.png')],
+      ['notes/p2-ref-b.md', BATCH_REF_B_DOC_TEXT],
+      ['p2-moved.md', BATCH_MOVED_DOC_TEXT],
+      ['notes/p2-ref.md', '# P2 引用\n\n短名 [[批目标]]。\n'],
+    ])
     type IndexState = {
       excludePatterns: string[]
-      roots: Array<{ fsPath: string; hasData: boolean; scanning: boolean; verifying: boolean; queued: number }>
+      roots: Array<{ fsPath: string; hasData: boolean; scanning: boolean; catalogScanning: boolean; verifying: boolean; queued: number }>
     }
     const state = async (): Promise<IndexState> =>
       (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as IndexState
     const quiet = async (): Promise<boolean> => {
       const s = await state()
       const root = s.roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))
-      return !!root?.hasData && !root.scanning && !root.verifying && root.queued === 0
+      return !!root?.hasData && !root.scanning && !root.catalogScanning && !root.verifying && root.queued === 0
     }
-    // 排除根目录无扩展遮蔽物（catalog 域不可见——只有 will 通道 readDirectory
-    // 预取能看到；这正是存在性端口目录集的生产接线面）
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
-      kind: 'index.setPatterns', patterns: ['**/.git/**', '**/node_modules/**', '**/批遮蔽物'],
-    })
-    await poll('排除生效且重算完成', async () => {
-      const s = await state()
-      return JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**', '**/批遮蔽物']) &&
-        (await quiet()) ? s : undefined
-    })
     try {
+      // 先索引四个来源和附件，重算时目标尚不存在。
+      await vscode.workspace.fs.writeFile(wsUri('assets/p2-pic.png'), Buffer.from(TINY_PNG_BASE64, 'base64'))
+      for (const [rel, text] of sources) {
+        await vscode.workspace.fs.writeFile(wsUri(rel), Buffer.from(text.replaceAll('批目标', target), 'utf8'))
+      }
+      // 排除根目录无扩展遮蔽物（catalog 域不可见——只有 will 通道 readDirectory
+      // 预取能看到；这正是存在性端口目录集的生产接线面）
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
+        kind: 'index.setPatterns', patterns: ['**/.git/**', '**/node_modules/**', '**/批遮蔽物'],
+      })
+      await poll('排除生效且重算完成', async () => {
+        const s = await state()
+        return JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**', '**/批遮蔽物']) &&
+          (await quiet()) ? s : undefined
+      })
+      // 后建目标必须通过增量重判接通所有来源，包括乙的 ../ 相对引用。
+      const targetUri = wsUri(`${target}.md`)
+      await vscode.workspace.fs.writeFile(targetUri, Buffer.from('# 批目标\n\n## 深处小节\n', 'utf8'))
       // 根目录无扩展普通文件（被排除）：目标改名后的新裸短名/裸相对候选
       // 被它抢占（解析器「第一个存在文件优先」）
       await vscode.workspace.fs.writeFile(wsUri('批遮蔽物'), Buffer.from('shadow', 'utf8'))
@@ -14781,18 +14821,26 @@ export const cases: Array<[string, () => Promise<void>]> = [
       // 存在性端口的「文档目录」预取面（接线键修复的钉子场景，目标目录
       // 预取覆盖不到这里）
       await vscode.workspace.fs.writeFile(wsUri('notes/批遮蔽物'), Buffer.from('shadow2', 'utf8'))
-      await vscode.workspace.fs.writeFile(wsUri('notes/p2-ref.md'), Buffer.from('# P2 引用\n\n短名 [[批目标]]。\n', 'utf8'))
-      // watcher 去抖（800ms）+ 增量抽边：短名引用者的边须先进索引才会成为
-      // rename 候选来源（ensureBatchFixture 同款 1400ms 收口）
-      await new Promise((r) => setTimeout(r, 1_600))
+      const candidates = () => vscode.commands.executeCommand<{ status: string; incomingFsPaths: string[] }>(
+        'onegayi.vsidian._test.getRenameCandidates', targetUri.fsPath,
+      )
+      await poll('P2 遮蔽物用例引用者全部入索引', async () => {
+        const c = await candidates()
+        const incoming = new Set(c?.incomingFsPaths.map(normFsPath))
+        return c?.status === 'ready' && [...sources.keys()].every((rel) =>
+          incoming.has(normFsPath(wsUri(rel).fsPath))) ? true : undefined
+      }).catch(async (err) => {
+        const [c, s] = await Promise.all([candidates(), state()])
+        throw new Error(`${(err as Error).message}；候选=${JSON.stringify(c)}；索引=${JSON.stringify(s.roots)}`)
+      })
       const edit = new vscode.WorkspaceEdit()
-      edit.renameFile(wsUri('批目标.md'), wsUri('批遮蔽物.md'), { overwrite: false })
+      edit.renameFile(targetUri, wsUri('批遮蔽物.md'), { overwrite: false })
       assert(await vscode.workspace.applyEdit(edit), 'rename 应成功应用')
       // 未打开引用者的 will 改写作用宿主 lazy 装载的 dirty buffer（1.82.3
       // 语义，#269 落档——盘面保持原文，did 收尾按 dirty 缓存实例豁免退役；
       // 断言面与 #199/#200 系用例同为文档模型文本）
       const refA = await poll('引用甲显式化改写', async () => {
-        const text = (await vscode.workspace.openTextDocument(wsUri('batch-ref-a.md'))).getText()
+        const text = (await vscode.workspace.openTextDocument(wsUri('p2-ref-a.md'))).getText()
         return text.includes('[[批遮蔽物.md]]') &&
           text.includes('[同目标](批遮蔽物.md)') &&
           text.includes('[[批遮蔽物.md#深处小节|别名]]') ? text : undefined
@@ -14801,7 +14849,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       assert(!refA.includes('[[批遮蔽物#'), `裸短名锚边同样不得保留（实际 ${refA}` + '）')
       // 子目录引用乙的相对重算同样不得剥 .md（裸相对候选被根遮蔽物抢占）
       const refB = await poll('引用乙相对显式化改写', async () => {
-        const text = (await vscode.workspace.openTextDocument(wsUri('notes/batch-ref-b.md'))).getText()
+        const text = (await vscode.workspace.openTextDocument(wsUri('notes/p2-ref-b.md'))).getText()
         return text.includes('[[../批遮蔽物.md]]') ? text : undefined
       })
       assert(!refB.includes('[[../批遮蔽物]]'), `裸相对被遮蔽物抢占，不得保留（实际 ${refB}` + '）')
@@ -14814,18 +14862,17 @@ export const cases: Array<[string, () => Promise<void>]> = [
       // 反馈落账（did 通道尾部合并 will 暂存——poll 等待而非立即断言）
       await poll('改写反馈落账', async () => {
         const last = await lastRenameRefLog()
-        return last !== null && last.plannedEdits >= 5 ? last : undefined
+        return last !== null && last.moves.some((m) => normFsPath(m.oldFsPath) === normFsPath(targetUri.fsPath)) &&
+          last.plannedEdits >= 5 ? last : undefined
       })
     } finally {
-      // will 改写滞留的 dirty 缓存实例先清（无标签实例的还原走盘面覆盖，
-      // close 先于还原——#199 漂移用例同款顺序）
+      // 只清理本用例的磁盘文件，不依赖关闭标签时顺带销毁无标签模型。
       await Promise.resolve(vscode.commands.executeCommand('workbench.action.closeAllEditors')).catch(() => {})
       await Promise.resolve(vscode.workspace.fs.delete(wsUri('批遮蔽物')).then(() => undefined, () => undefined))
       await Promise.resolve(vscode.workspace.fs.delete(wsUri('notes/批遮蔽物')).then(() => undefined, () => undefined))
-      await Promise.resolve(vscode.workspace.fs.delete(wsUri('notes/p2-ref.md')).then(() => undefined, () => undefined))
-      await Promise.resolve(restoreRename(wsUri('批遮蔽物.md'), wsUri('批目标.md'))).catch(() => {})
-      await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('batch-ref-a.md'), Buffer.from(BATCH_REF_A_DOC_TEXT, 'utf8'))).catch(() => {})
-      await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('notes/batch-ref-b.md'), Buffer.from(BATCH_REF_B_DOC_TEXT, 'utf8'))).catch(() => {})
+      for (const rel of [...sources.keys(), `${target}.md`, '批遮蔽物.md', 'assets/p2-pic.png']) {
+        await Promise.resolve(vscode.workspace.fs.delete(wsUri(rel))).catch(() => {})
+      }
       // 排除恢复默认（覆盖范围重算，遮蔽物也已删除）
       await Promise.resolve(vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
         kind: 'index.resetPatterns',

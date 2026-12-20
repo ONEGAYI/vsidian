@@ -2,11 +2,126 @@
 // 机器码进 message 前缀）、资源去重键、marker 钩子解析、执行端挂起资源
 // 队列（去重/回填/超时/终结收口）与失败分态映射的 remote 分支。
 
-import { describe, expect, it } from 'vitest'
-import { encodePdfRemoteError, decodePdfRemoteError, pdfRemoteResourceKey } from '../../src/shared/pdfRemote'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExtensionContext } from 'vscode'
+import { encodePdfRemoteError, decodePdfRemoteError, pdfRemoteResourceKey, PDF_EXECUTOR_COMMANDS } from '../../src/shared/pdfRemote'
+import { activate } from '../../src/pdfExecutor/extension'
+import { createPdfRemoteAdapter } from '../../src/host/pdfExport/pdfRemoteAdapter'
 import { RemoteResourceQueue } from '../../src/pdfExecutor/resourceQueue'
 import { readPdfRemoteTestHooks } from '../../src/host/pdfExport/pdfRemoteTestHooks'
 import { PdfExportRemoteChannelError, mapBrowserErrorToFailReason } from '../../src/host/pdfExport/pdfExportJob'
+
+const { commands, writeFile, rename, launch, disposeBrowser } = vi.hoisted(() => ({
+  commands: new Map<string, (arg: unknown) => Promise<unknown>>(),
+  writeFile: vi.fn(async (_path: string, _bytes: Buffer) => undefined),
+  rename: vi.fn(async () => undefined),
+  launch: vi.fn(),
+  disposeBrowser: vi.fn(),
+}))
+
+vi.mock('node:fs', () => ({
+  existsSync: (file: string) => file !== 'missing.exe',
+  readdirSync: (dir: string) => dir.endsWith('chunks') ? ['chunk.js'] : ['onegayi.vsidian-1.2.3'],
+  readFileSync: () => '{"version":"1.2.3"}',
+}))
+vi.mock('../../src/host/pdfExport/pdfExportSession', () => ({ createBrowserExportSession: launch }))
+
+vi.mock('vscode', () => ({
+  extensions: { getExtension: () => ({ extensionPath: '/extensions/executor' }) },
+  commands: {
+    registerCommand(name: string, handler: (arg: unknown) => Promise<unknown>) {
+      commands.set(name, handler)
+      return { dispose: () => commands.delete(name) }
+    },
+  },
+  Uri: { file: (path: string) => path, joinPath: (path: string, segment: string) => path + '/' + segment },
+  workspace: { fs: { createDirectory: async () => undefined, writeFile, rename } },
+}))
+
+describe('本机执行端命令', () => {
+  const subscriptions: ExtensionContext['subscriptions'] = []
+  const deactivate = () => subscriptions.splice(0).forEach(d => d.dispose())
+  beforeEach(() => {
+    vi.useFakeTimers()
+    launch.mockReturnValue({ renderPage: async () => ({ ready: true }), dispose: disposeBrowser })
+    activate({ subscriptions } as ExtensionContext)
+  })
+
+  afterEach(() => {
+    deactivate()
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+
+  const request = { taskId: 'r', browserPath: 'chrome.exe', payload: {}, options: {}, knownDocFsPaths: [] }
+
+  it('显式路径解析期间同步到达的取消仍命中任务，解析返回后不再启动浏览器', async () => {
+    // 不延长发现过程：即使路径存在，真实 resolveExportBrowser 也有一次 await 边界。
+    const rendered = commands.get(PDF_EXECUTOR_COMMANDS.renderPage)!(request).catch(error => error)
+    const cancelled = await commands.get(PDF_EXECUTOR_COMMANDS.cancelTask)!(request)
+    const outcome = await rendered
+    expect(launch).not.toHaveBeenCalled()
+    expect(cancelled).toEqual({ cancelled: true })
+    expect(outcome).toBeInstanceOf(Error)
+    expect(await commands.get(PDF_EXECUTOR_COMMANDS.queryTask)!(request)).toMatchObject({ known: false })
+  })
+
+  it('浏览器解析失败后任务已从注册表移除', async () => {
+    await expect(commands.get(PDF_EXECUTOR_COMMANDS.renderPage)!({ ...request, browserPath: 'missing.exe' }))
+      .rejects.toThrow(/configured-path-missing/)
+    expect(await commands.get(PDF_EXECUTOR_COMMANDS.queryTask)!(request)).toMatchObject({ known: false })
+  })
+
+  it('停用释放等待打印的浏览器、挂起资源和未集齐的分块', async () => {
+    await commands.get(PDF_EXECUTOR_COMMANDS.renderPage)!(request)
+    const pending = launch.mock.calls[0]![1].resourceResolve.requestBytes('img.png', undefined)
+    await commands.get(PDF_EXECUTOR_COMMANDS.writeFileAtomic)!({
+      writeId: 'w', targetPath: 'out.pdf', seq: 0, total: 2, base64: 'AQ==',
+    })
+    deactivate()
+    expect(disposeBrowser).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await pending).toEqual({ ok: false, reason: 'inaccessible' })
+    expect(writeFile).not.toHaveBeenCalled()
+  })
+
+  it('跨宿主传输累计超过 60 秒但持续有进展：三块完整后只落位一次', async () => {
+    const adapter = createPdfRemoteAdapter({
+      exec: async (command, arg) => {
+        await new Promise(resolve => setTimeout(resolve, 35_000))
+        return commands.get(command)!(arg)
+      },
+      resolveResource: async () => ({ ok: false, reason: 'blocked' }),
+      readResourceBytes: async () => new Uint8Array(),
+      knownDocFsPaths: () => new Set(),
+      pageLabel: () => ({ pre: '', mid: '', post: '' }),
+      testHooks: () => undefined,
+    })
+    const bytes = Buffer.alloc(10 * 1024 * 1024, 7)
+    bytes[0] = 1
+    bytes[bytes.length - 1] = 2
+    const written = expect(adapter.writeFile('out.pdf', bytes, false)).resolves.toBeUndefined()
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(writeFile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(35_000)
+    await written
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    const [tmp, assembled] = writeFile.mock.calls[0]!
+    expect(assembled.equals(bytes)).toBe(true)
+    expect(rename).toHaveBeenCalledExactlyOnceWith(tmp, 'out.pdf', { overwrite: false })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('空闲超时后拒绝孤立续块，不重建残缺写入', async () => {
+    const write = commands.get(PDF_EXECUTOR_COMMANDS.writeFileAtomic)!
+    const first = { writeId: 'w', targetPath: 'out.pdf', seq: 0, total: 2, base64: 'AQ==' }
+    expect(await write(first)).toEqual({ assembling: true, received: 1, total: 2 })
+    await vi.advanceTimersByTimeAsync(61_000)
+    await expect(write({ ...first, seq: 1 })).rejects.toThrow(/bad-request/)
+    expect(writeFile).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
 
 describe('pdfRemote 错误编解码', () => {
   it('编码后 message 携带机器码前缀，解码还原 code 与原文', () => {

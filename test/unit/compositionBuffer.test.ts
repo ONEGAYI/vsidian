@@ -486,6 +486,21 @@ describe('组合期间外部增量缓冲', () => {
     expect(c.getView()!.state.doc.toString()).toBe('XabcY')
   })
 
+  it('组合缓冲全文落地前也要丢弃已被全文覆盖的低版本增量', async () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, 'abc')
+      startComposition(c)
+      c.handleHostMessage({ kind: 'doc.resync', version: 5, text: 'Xabc' })
+      c.handleHostMessage({ kind: 'doc.changed', version: 4, origin: 'external',
+        changes: [{ offset: 0, length: 0, text: '旧' }] })
+      endComposition(c)
+      await waitFlush()
+      expect(c.getView()!.state.doc.toString()).toBe('Xabc')
+    } finally { c.dispose() }
+  })
+
   it('组合缓冲全文落地后丢弃低版本迟到增量', async () => {
     const { bridge } = makeBridge()
     const c = mount(bridge)
@@ -627,6 +642,98 @@ describe('组合期间 webview 不发送重复请求', () => {
 })
 
 describe('B-1：暂停 + 组合中收到 doc.resync 的恢复', () => {
+  it.each([
+    { suspended: false, late: false }, { suspended: false, late: true },
+    { suspended: true, late: false }, { suspended: true, late: true },
+  ])('恢复全文到达后才上屏的普通 IME 输入可取回（已暂停 $suspended，结束后定稿 $late）', async ({ suspended, late }) => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, 'abc')
+      if (suspended) c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
+      startComposition(c)
+      c.handleHostMessage({ kind: 'doc.resync', version: 5, text: 'XYZ' })
+      c.handleHostMessage({ kind: 'doc.changed', version: 6, origin: 'external',
+        changes: [{ offset: 0, length: 0, text: '0' }] })
+      if (late) endComposition(c, '新')
+      commitCompositionText(c, 3, '新')
+      if (!late) endComposition(c, '新')
+      await waitFlush()
+      const view = c.getView()!
+      expect(view.state.doc.toString()).toBe('abc新')
+      expect(sent.filter(m => m.kind === 'conflict.report').at(-1)).toMatchObject({ text: 'abc新' })
+      view.dispatch({ changes: { from: 4, insert: '字' } })
+      expect(sent.filter(m => m.kind === 'conflict.report').at(-1)).toMatchObject({ text: 'abc新字' })
+      expect(sent.filter(m => m.kind === 'edit.request')).toHaveLength(0)
+      c.handleHostMessage({ kind: 'doc.resync', version: 6, text: '0XYZ' })
+      expect(view.state.doc.toString()).toBe('0XYZ')
+      view.dispatch({ changes: { from: 4, insert: '!' } })
+      expect(sent.at(-1)).toMatchObject({ kind: 'edit.request', baseVersion: 6 })
+    } finally { c.dispose() }
+  })
+
+  it('全文在缓冲时 IME 候选被取消，无净输入仍正常恢复', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, 'abc')
+      startComposition(c)
+      c.handleHostMessage({ kind: 'doc.resync', version: 5, text: 'XYZ' })
+      commitCompositionText(c, 3, 'n')
+      c.getView()!.dispatch({ changes: { from: 3, to: 4 }, userEvent: 'input.type.compose' })
+      endComposition(c)
+      await waitFlush()
+      expect(c.getView()!.state.doc.toString()).toBe('XYZ')
+      expect(sent.some(m => m.kind === 'conflict.report' || m.kind === 'edit.request')).toBe(false)
+    } finally { c.dispose() }
+  })
+
+  it('恢复后的撤销增量仍按粘贴历史恢复原选区', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, '草稿')
+      c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
+      startComposition(c)
+      c.handleHostMessage({ kind: 'doc.resync', version: 5, text: 'A新C' })
+      c.handleHostMessage({ kind: 'doc.changed', version: 6, origin: 'external', reason: 'undo',
+        changes: [{ offset: 1, length: 1, text: '旧' }],
+        paste: { sessionId: 's1', group: 'g', stage: 'single', hasTextStep: false,
+          before: { mainIndex: 0, ranges: [{ anchor: 1, head: 2 }] },
+          after: { mainIndex: 0, ranges: [{ anchor: 2, head: 2 }] } } })
+      endComposition(c)
+      await waitFlush()
+      const view = c.getView()!
+      expect(view.state.doc.toString()).toBe('A旧C')
+      expect(view.state.selection.main).toMatchObject({ anchor: 1, head: 2 })
+      view.dispatch(view.state.replaceSelection('改'))
+      expect(sent.at(-1)).toMatchObject({ kind: 'edit.request', baseVersion: 6,
+        changes: [{ offset: 1, length: 1, text: '改' }] })
+    } finally { c.dispose() }
+  })
+
+  it('恢复全文还在等组合结束时，新版本增量要跟随全文回放并推进写回基线', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, '草稿')
+      c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
+      startComposition(c)
+      c.handleHostMessage({ kind: 'doc.resync', version: 5, text: 'ABC' })
+      c.handleHostMessage({ kind: 'doc.changed', version: 6, origin: 'external',
+        changes: [{ offset: 0, length: 0, text: 'X' }] })
+      const view = c.getView()!
+      expect(view.state.doc.toString()).toBe('草稿')
+      endComposition(c)
+      await waitFlush()
+      c.handleHostMessage({ kind: 'doc.changed', version: 7, origin: 'external',
+        changes: [{ offset: 1, length: 1, text: 'Y' }] })
+      expect(view.state.doc.toString()).toBe('XYBC')
+      view.dispatch({ changes: { from: 4, insert: '!' } })
+      expect(sent.at(-1)).toMatchObject({ kind: 'edit.request', baseVersion: 7 })
+    } finally { c.dispose() }
+  })
+
   it('flush 后解除暂停并装载全文（resync 兼作恢复信号）', async () => {
     const { bridge, sent } = makeBridge()
     const c = mount(bridge)

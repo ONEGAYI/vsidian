@@ -3,7 +3,7 @@
 // renderPage 载荷装配与挂起资源回填循环、错误解码、取消命令、
 // 分块写盘与对话框钩子短路。
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createPdfRemoteAdapter, type PdfRemoteAdapterDeps } from '../../src/host/pdfExport/pdfRemoteAdapter'
 import { PdfExportBrowserError } from '../../src/host/pdfExport/pdfExportJob'
 import { PDF_EXECUTOR_COMMANDS, PDF_EXECUTOR_PROTOCOL_VERSION, encodePdfRemoteError, probeMainAssetsDir } from '../../src/shared/pdfRemote'
@@ -265,6 +265,62 @@ describe('会话（renderPage/finalizePrint/cancel）', () => {
     await expect(outcome).rejects.toMatchObject({ name: 'PdfExportRemoteChannelError' })
   })
 
+  it.each(['timeout', 'cancel', 'dispose'] as const)('%s：即使渲染命令永不返回，也停止轮询并只取消一次', async (end) => {
+    vi.useFakeTimers()
+    try {
+      const h = makeHarness()
+      const polls = vi.fn(() => ({ known: false, phase: 'done', pending: [] }))
+      h.setHandler(PDF_EXECUTOR_COMMANDS.renderPage, () => new Promise(() => undefined))
+      h.setHandler(PDF_EXECUTOR_COMMANDS.queryTask, polls)
+      h.setHandler(PDF_EXECUTOR_COMMANDS.cancelTask, () => ({ cancelled: true }))
+      const session = createPdfRemoteAdapter({ ...h.deps, budgets: fastBudgets }).createSession('x')
+      const outcome = session.renderPage({ payload: samplePayload(), options: {} as never }).catch(error => error)
+      await vi.advanceTimersByTimeAsync(end === 'timeout' ? fastBudgets.renderTimeoutMs : 12)
+      if (end !== 'timeout') session[end]()
+      const count = polls.mock.calls.length
+      expect(count).toBeGreaterThan(1) // 任务注册前的 unknown 不能提前停止服务
+      await vi.advanceTimersByTimeAsync(5 * fastBudgets.pollIntervalMs)
+      expect(polls).toHaveBeenCalledTimes(count)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await outcome).toMatchObject(end === 'timeout' ? { kind: 'unreachable' } : { code: 'launch' })
+      session.dispose()
+      expect(h.calls.filter(c => c.command === PDF_EXECUTOR_COMMANDS.cancelTask)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['query', 'resolve', 'read'])('取消发生在 %s 期间：迟到结果不再启动下一步资源处理', async stage => {
+    vi.useFakeTimers()
+    try {
+      const resolveResource = vi.fn(async () => {
+        if (stage === 'resolve') await sleep(10)
+        return { ok: true as const, fsPath: '/d/img.png', contentType: 'image/png' }
+      })
+      const readResourceBytes = vi.fn(async () => {
+        if (stage === 'read') await sleep(10)
+        return new Uint8Array([7])
+      })
+      const h = makeHarness({ resolveResource, readResourceBytes })
+      h.setHandler(PDF_EXECUTOR_COMMANDS.renderPage, () => new Promise(() => undefined))
+      h.setHandler(PDF_EXECUTOR_COMMANDS.queryTask, async () => {
+        if (stage === 'query') await sleep(10)
+        return { known: true, phase: 'rendering', pending: [{ key: 'k', src: 'img.png' }] }
+      })
+      const session = createPdfRemoteAdapter({ ...h.deps, budgets: fastBudgets }).createSession('x')
+      const rendering = session.renderPage({ payload: samplePayload(), options: {} as never }).catch(error => error)
+      await vi.advanceTimersByTimeAsync(fastBudgets.pollIntervalMs)
+      session.cancel()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(resolveResource).toHaveBeenCalledTimes(stage === 'query' ? 0 : 1)
+      expect(readResourceBytes).toHaveBeenCalledTimes(stage === 'read' ? 1 : 0)
+      expect(h.calls.some(c => c.command === PDF_EXECUTOR_COMMANDS.provideResources)).toBe(false)
+      expect(await rendering).toBeInstanceOf(PdfExportBrowserError)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('finalizePrint：base64 还原字节与书签报告；未知任务码收敛 launch 分态', async () => {
     const h = makeHarness()
     h.setHandler(PDF_EXECUTOR_COMMANDS.renderPage, () => ({ ready: true, readyState, failures: [], headings: [] }))
@@ -304,7 +360,7 @@ describe('会话（renderPage/finalizePrint/cancel）', () => {
 describe('写盘分块与对话框', () => {
   it('小产物单命令直写（total=1）', async () => {
     const h = makeHarness()
-    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, () => ({ written: true }))
+    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, () => ({ written: 'D:/out/a.pdf', bytes: 2 }))
     const adapter = createPdfRemoteAdapter({ ...h.deps, budgets: fastBudgets })
     await adapter.writeFile('D:/out/a.pdf', new Uint8Array([1, 2]))
     const writes = h.calls.filter((c) => c.command === PDF_EXECUTOR_COMMANDS.writeFileAtomic)
@@ -319,7 +375,7 @@ describe('写盘分块与对话框', () => {
 
   it('无覆盖提交：overwrite=false 随请求下传；执行端 target-exists 转领域错误', async () => {
     const h = makeHarness()
-    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, () => ({ written: true }))
+    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, () => ({ written: 'D:/out/a.pdf', bytes: 1 }))
     const adapter = createPdfRemoteAdapter({ ...h.deps, budgets: fastBudgets })
     await adapter.writeFile('D:/out/a.pdf', new Uint8Array([1]), false)
     const arg = h.calls.find((c) => c.command === PDF_EXECUTOR_COMMANDS.writeFileAtomic)!.arg as { overwrite: boolean }
@@ -347,7 +403,9 @@ describe('写盘分块与对话框', () => {
 
   it('大产物分块：块序完整、writeId 一致、拼接还原原文', async () => {
     const h = makeHarness()
-    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, () => ({ assembling: true }))
+    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, ({ seq }) => seq === 0
+      ? { assembling: true, received: 1, total: 2 }
+      : { written: 'D:/out/big.pdf', bytes: 4_800_000 })
     const adapter = createPdfRemoteAdapter({ ...h.deps, budgets: fastBudgets })
     // raw ≈ 4.8MB → base64 ≈ 6.4MB > 6MB 上限 → 2 块
     const bytes = Buffer.alloc(4_800_000)
@@ -358,12 +416,29 @@ describe('写盘分块与对话框', () => {
     expect(new Set(writes.map((w) => w.writeId)).size).toBe(1)
     expect(writes.map((w) => w.seq)).toEqual([0, 1])
     expect(writes.every((w) => w.total === 2)).toBe(true)
-    // 大缓冲逐字节深比较开销大——sha256 对读（拼接 base64 还原后与原文等值）
-    const { createHash } = await import('node:crypto')
     const reassembled = Buffer.from(writes.map((w) => w.base64).join(''), 'base64')
     expect(reassembled.length).toBe(bytes.length)
-    expect(createHash('sha256').update(reassembled).digest('hex')).toBe(createHash('sha256').update(bytes).digest('hex'))
+    expect(reassembled.equals(bytes)).toBe(true)
   }, 20_000)
+
+  it.each([
+    { written: 'other.pdf', bytes: 2 },
+    { written: 'a.pdf', bytes: 1 },
+  ])('执行端未确认正确路径与完整字节数时拒绝成功：%o', async reply => {
+    const h = makeHarness()
+    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, () => reply)
+    await expect(createPdfRemoteAdapter(h.deps).writeFile('a.pdf', new Uint8Array([1, 2])))
+      .rejects.toMatchObject({ name: 'PdfExportRemoteChannelError', kind: 'unreachable' })
+  })
+
+  it('旧 v3 执行端在两块间过期重建，末块仍报 assembling 时不能宣称已写盘', async () => {
+    const h = makeHarness()
+    const write = vi.fn(() => ({ assembling: true, received: 1, total: 2 }))
+    h.setHandler(PDF_EXECUTOR_COMMANDS.writeFileAtomic, write)
+    await expect(createPdfRemoteAdapter(h.deps).writeFile('a.pdf', Buffer.alloc(4_800_000)))
+      .rejects.toMatchObject({ name: 'PdfExportRemoteChannelError', kind: 'unreachable' })
+    expect(write).toHaveBeenCalledTimes(2)
+  })
 
   it('保存对话框钩子短路；无钩子走执行端命令，null = 取消', async () => {
     const hooked = makeHarness({ testHooks: () => ({ hooks: true, saveTarget: 'D:/hook/a.pdf' }) })

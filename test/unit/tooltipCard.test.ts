@@ -3,6 +3,8 @@
 // Esc 还焦、键位徽章结构化、竞态与生命周期。断言口径为用户可观察行为
 // （可见类、渲染文本、焦点落点），不探内部状态。
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { footnotePreview } from '../../src/webview/readingBlocks'
+import { renderReadingBlocks } from '../../src/webview/readingView'
 import {
   installTooltipCard,
   TOOLTIP_ATTR,
@@ -33,6 +35,32 @@ describe('悬停提示委托控制器（#300）', () => {
   afterEach(() => {
     vi.useRealTimers()
     document.body.innerHTML = ''
+  })
+
+  it('非虚拟阅读的重复脚注按所属文档恢复原文，悬停保留行内格式且不注入标签', () => {
+    vi.useFakeTimers()
+    const dispose = installTooltipCard({ showDelayMs: 0, footnotePreview })
+    try {
+      const root = document.createElement('div')
+      document.body.append(root)
+      const body = '**首条** & "><img src=x>\n续行'
+      renderReadingBlocks(root, '甲[^x]\n\n乙[^x]\n\n[^x]: ' + body.replace('\n', '\n  '))
+      const other = document.createElement('div')
+      renderReadingBlocks(other, '又[^x]见[^x]\n\n[^x]: 另一篇')
+      const refs = root.querySelectorAll('button.vsidian-footnote-ref')
+      expect([...refs].map(ref => ref.getAttribute(TOOLTIP_ATTR))).toEqual([body, body])
+      expect(other.querySelector('button.vsidian-footnote-ref')?.getAttribute(TOOLTIP_ATTR)).toBe('另一篇')
+      mouseover(refs[1]!)
+      vi.advanceTimersByTime(0)
+      expect(container().querySelector('strong')?.textContent).toBe('首条')
+      expect(container().textContent).toContain('续行')
+      // 文末正文正常渲染原生图片；按钮所在段落与悬停层不应产生额外图片。
+      expect(root.querySelectorAll('img')).toHaveLength(1)
+      expect(root.querySelector('.vsidian-footnotes img')).not.toBeNull()
+      expect(container().querySelector('img')).toBeNull()
+    } finally {
+      dispose()
+    }
   })
 
   it('悬停经延迟显示：延迟内不出现，到点呈现文案', async () => {

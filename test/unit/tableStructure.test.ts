@@ -13,10 +13,11 @@
 // - 插入列：在每行（含表头/分隔/数据行）的目标列位置以最小插入法插入空
 //   单元格（分隔行插入 --- 段，对齐默认）；不重建行、既有单元格文本（含
 //   转义管道与行内代码）逐字节保留。
-// - 删除列：每行删除该列单元格及其前管道（无首边界管道时删其后管道）；
+// - 删除列：每行删除该列单元格及其前管道（无首边界管道时删其后管道，单列补齐边界）；
 //   分隔行的对齐段同步删除；唯一列删整表，缺该列的行不动。
 // - 一切操作的变更只落在表格行区间内：表格外的文本逐字节不变。
 import { describe, it, expect } from 'vitest'
+import { parser, Table } from '@lezer/markdown'
 import {
   planTableEdit,
   planTableColumnMove,
@@ -79,6 +80,18 @@ function apply(doc: string, changes: Array<{ from: number; to: number; insert: s
 
 const at = (needle: string, from = 0): number => DOC.indexOf(needle, from)
 
+function expectSingleColumn(doc: string, header: string, separator: string, value: string, quoted = false) {
+  const root = parser.configure(Table).parse(doc).topNode
+  const table = (quoted ? root.getChild('Blockquote') : root)?.getChild('Table')
+  expect(table?.getChildren('TableRow')).toHaveLength(1)
+  for (const [kind, expected] of [['TableHeader', header], ['TableRow', value]] as const) {
+    const cells = table?.getChild(kind)?.getChildren('TableCell')
+    expect(cells?.map(cell => doc.slice(cell.from, cell.to))).toEqual([expected])
+  }
+  const delimiter = table!.getChild('TableDelimiter')!
+  expect(doc.slice(delimiter.from, delimiter.to)).toBe(separator)
+}
+
 describe('最后行列删除', () => {
   const minimal = '前\n\n| 唯一 |\n| --- |\n\n后'
   const minimalRows = rowsOf(minimal, [2, 3], ['header', 'delimiter'])
@@ -93,6 +106,14 @@ describe('最后行列删除', () => {
 })
 
 describe('插入式拖排列', () => {
+  it('无边界末格移动到首列时，末尾反斜杠不吞掉新分隔管道', () => {
+    const doc = 'a | b\\\n--- | ---\n1 | 2\\'
+    const rows = rowsOf(doc, [0, 1, 2], ['header', 'delimiter', 'row'])
+    const plan = planTableColumnMove(doc, rows, 1, 0, doc.indexOf('1'))!
+    const after = apply(doc, plan.changes)
+    expect(after).toBe('| b\\ |a |\n| ---|--- |\n| 2\\ |1 |')
+    expect(plan.selection).toBe(after.indexOf('1'))
+  })
   it('末列移到最左侧时，同步移动表头、每行内容和分隔行对齐信息', () => {
     const plan = planTableColumnMove(DOC, ROWS, 2, 0)!
     const after = apply(DOC, plan.changes)
@@ -381,6 +402,20 @@ describe('planTableEdit：插入列', () => {
 })
 
 describe('planTableEdit：删除列', () => {
+  it.each([
+    ['a', '| b|\n| ---|\n| 2|\n', 'b', '| ---|', '2'],
+    ['1', '| b|\n| ---|\n| 2|\n', 'b', '| ---|', '2'],
+    ['2', '|a |\n|--- |\n|1 |\n', 'a', '|--- |', '1'],
+  ])('省略边界管道的双列表：删 %s 后仍能解析出单列表与同列格值', (target, expected, header, separator, value) => {
+    const doc = 'a | b\n--- | ---\n1 | 2\n'
+    const rows = rowsOf(doc, [0, 1, 2], ['header', 'delimiter', 'row'])
+    const plan = planTableEdit(doc, rows, doc.indexOf(target) + 1, 'deleteColumn')!
+    const after = apply(doc, plan.changes)
+    expect(after).toBe(expected)
+    expectSingleColumn(after, header, separator, value)
+    expect(plan.selection).toBe(after.indexOf(target === 'a' ? header : value))
+  })
+
   it('删除中间列：每行移除该单元格及其前管道，分隔行对齐段同步删除', () => {
     const plan = planTableEdit(DOC, ROWS, at('数量') + 1, 'deleteColumn')!
     const after = apply(DOC, plan!.changes)
@@ -406,17 +441,6 @@ describe('planTableEdit：删除列', () => {
     const after = apply(DOC, plan!.changes)
     expect(after).toContain('| `x|y` | 4 |')
     expect(after).toContain('| --- | :---: |')
-  })
-
-  it('省略边界管道的行：首列删除不越界', () => {
-    const doc = 'a | b\n--- | ---\n1 | 2\n'
-    const rows = rowsOf(doc, [0, 1, 2], ['header', 'delimiter', 'row'])
-    const plan = planTableEdit(doc, rows, doc.indexOf('a') + 1, 'deleteColumn')!
-    const after = apply(doc, plan.changes)
-    const lines = after.split('\n')
-    expect(lines[0]!.trim()).toBe('b')
-    expect(lines[1]!.trim()).toBe('---')
-    expect(lines[2]!.trim()).toBe('2')
   })
 
   it('缺该列的行不动', () => {
@@ -530,7 +554,7 @@ describe('引用块内表格结构操作（#296）', () => {
     expect(apply(QDOC, plan.changes)).toBe('> | b | a |\n> | --- | --- |\n> | 2 | 1 |')
   })
 
-  it('拖排行：整行文本（含前缀）随行走', () => {
+  it('拖排行：两行的引用前缀保留，正文互换', () => {
     const plan = planTableRowMove(QDOC, qrows, 1, 0)!
     expect(apply(QDOC, plan.changes)).toBe('> | 1 | 2 |\n> | --- | --- |\n> | a | b |')
   })
@@ -568,7 +592,10 @@ describe('无边界引用行的结构操作（#296 审查轮）', () => {
 
   it('删列：删除区间不吞引用前缀，各行保持引用层级', () => {
     const plan = planTableEdit(NLDOC, nlRows, NLDOC.indexOf('a'), 'deleteColumn')!
-    expect(apply(NLDOC, plan.changes)).toBe('> | b\n> | ---\n> | d')
+    const after = apply(NLDOC, plan.changes)
+    expect(after).toBe('> | b|\n> | ---|\n> | d|')
+    expectSingleColumn(after, 'b', '| ---|', 'd', true)
+    expect(plan.selection).toBe(after.indexOf('b'))
   })
 
   it('列移动：格值不含前缀字符，行保持引用层级', () => {

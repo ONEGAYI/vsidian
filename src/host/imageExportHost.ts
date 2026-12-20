@@ -6,6 +6,7 @@
 // 由集成路径覆盖（先例 diagramExportHost / diagramExportValidate 分工）。
 import * as vscode from 'vscode'
 import { stat as localStat } from 'node:fs/promises'
+import { extname } from 'node:path'
 
 import { t } from '../shared/i18n'
 import { IMAGE_PASTE_LIMITS, type ImageExportFailReason, type ImageExportPayload } from '../shared/protocol'
@@ -138,35 +139,46 @@ export async function runImageExport(
     ? payload.fileName : source.path.slice(source.path.lastIndexOf('/') + 1))
   const docUri = vscode.Uri.parse(docUriStr)
   const dir = documentDirPath(docUri.path)
-  const defaultUri =
-    dir !== null
-      ? vscode.Uri.joinPath(docUri.with({ path: dir }), fileName)
-      : vscode.Uri.file(fileName)
-  const target2 = await vscode.window.showSaveDialog({
+  const suggest = (name: string) => dir !== null
+    ? vscode.Uri.joinPath(docUri.with({ path: dir }), name)
+    : vscode.Uri.file(name)
+  let defaultUri = suggest(fileName)
+  // 预填仅比较路径，不按 webview 的建议名探测磁盘；用户选定后再复核文件身份。
+  if (defaultUri.scheme === 'file' && samePath(source.fsPath, defaultUri.fsPath)) {
+    const ext = extname(fileName)
+    const copy = `${fileName.slice(0, fileName.length - ext.length)}-1${ext}`
+    defaultUri = suggest(copy.length <= IMAGE_EXPORT_LIMITS.fileNameMaxChars
+      ? copy : sanitizeImageExportFileName(`image-1${ext}`))
+  }
+  const destination = await vscode.window.showSaveDialog({
     defaultUri,
     filters: imageExportFilters(fileName),
   })
-  if (!target2) {
+  if (!destination) {
     finish({ ok: false, reason: 'cancelled' })
     return
   }
-  if (payload.workspaceFileId !== undefined && await sameLocalFile(source, target2)) {
+  if (await sameLocalFile(source, destination)) {
     finish({ ok: false, reason: 'invalid' })
     return
   }
   try {
-    await vscode.workspace.fs.writeFile(target2, data)
+    await vscode.workspace.fs.writeFile(destination, data)
     finish({ ok: true })
   } catch {
     finish({ ok: false, reason: 'writeFailed' })
   }
 }
 
-/** 文件栏预览只允许另存副本；大小写、符号链接和硬链接不应绕过原图保护。 */
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** 正文、嵌入和文件栏均只允许另存副本；大小写、符号链接和硬链接不应绕过原图保护。 */
 async function sameLocalFile(source: vscode.Uri, destination: vscode.Uri): Promise<boolean> {
   if (destination.scheme !== 'file') return false
-  const key = (p: string) => process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p
-  if (key(source.fsPath) === key(destination.fsPath)) return true
+  if (samePath(source.fsPath, destination.fsPath)) return true
   try {
     const [a, b] = await Promise.all([localStat(source.fsPath, { bigint: true }), localStat(destination.fsPath, { bigint: true })])
     return a.ino !== 0n && a.ino === b.ino && a.dev === b.dev

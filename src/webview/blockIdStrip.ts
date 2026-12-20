@@ -10,46 +10,29 @@
 //   均为原文坐标——锚点取行首/行尾偏移，行内偏移不参与，口径同
 //   stripHtmlComments）
 //
-// 识别同源于 shared/blockId（RE 与围栏状态机一致）。仅影响阅读渲染输入
+// 识别同源于 shared/blockId（跳过容器围栏与跨行行内代码）。仅影响阅读渲染输入
 // （splitBody 的 body 切片）：查找、写回、源码文本不经本函数。
-import {
-  BLOCK_ID_LINE_RE,
-  STANDALONE_BLOCK_ID_RE,
-  fenceMarkerOf,
-} from '../shared/blockId'
+import { scanBlockIdMarks } from '../shared/blockId'
 
 /** 阅读渲染输入的块 id 标记剥离：全文（body 切片）→ 删除标记。纯函数 */
 export function stripBlockIdMarks(text: string, onRemoved?: (from: number, to: number) => void): string {
   if (!text.includes('^')) {
     return text
   }
+  const lines = text.split('\n')
   const out: string[] = []
-  let fenceChar: string | null = null
-  let at = 0
-  for (const line of text.split('\n')) {
-    const lineFrom = at
-    at += line.length + 1
-    const marker = fenceMarkerOf(line)
-    if (fenceChar !== null) {
-      if (marker === fenceChar) {
-        fenceChar = null // 闭围栏：行尾标记照剥（下落处理）
-      } else {
-        out.push(line) // 围栏内部：代码内容原样
-        continue
-      }
-    } else if (marker !== null) {
-      fenceChar = marker
-      out.push(line) // 开围栏行：^ 属 info string，原样
-      continue
-    }
-    if (STANDALONE_BLOCK_ID_RE.test(line)) {
-      onRemoved?.(lineFrom, lineFrom + line.length)
-      out.push('') // 独立行：整行内容删除，保留换行
-      continue
-    }
-    const m = BLOCK_ID_LINE_RE.exec(line)
-    if (m !== null) onRemoved?.(lineFrom + m.index, lineFrom + line.length)
-    out.push(m !== null ? line.slice(0, m.index) : line)
+  let line = 0
+  let lineFrom = 0
+  let keptFrom = 0
+  for (const mark of scanBlockIdMarks(lines)) {
+    while (line < mark.line) lineFrom += lines[line++]!.length + 1
+    const from = lineFrom + mark.start
+    const to = lineFrom + lines[line]!.length
+    onRemoved?.(from, to)
+    out.push(text.slice(keptFrom, from))
+    keptFrom = to // 保留行末换行，后续标记始终按原文坐标处理
   }
-  return out.join('\n')
+  if (!out.length) return text
+  out.push(text.slice(keptFrom))
+  return out.join('')
 }

@@ -426,15 +426,25 @@ export class AddonRuntime {
         return { ok: false, reason: 'rejected' }
       }
     }
-    const handler = record.run?.handlers.get(topic) ?? record.setupHandlers.get(topic)
+    const run = record.run
+    const runHandler = run?.handlers.get(topic)
+    const handler = runHandler ?? record.setupHandlers.get(topic)
     if (!handler) {
       return { ok: false, reason: 'rejected' }
     }
+    // 等待期间可能停用再启用（复用 record）或重注册。按命中的通道归属
+    // 核对生命周期：setup 跨开关保留，run 必须仍是派发时的实例。
+    const isCurrent = () => this.isLive(record, addonId) && (!runHandler || record.run === run)
     let result: unknown
     try {
       result = await handler(payload)
     } catch (err) {
-      this.faultRecord(record, `通道回调异常（${topic}）：${String(err)}`, 'channel-callback')
+      if (isCurrent()) {
+        this.faultRecord(record, `通道回调异常（${topic}）：${String(err)}`, 'channel-callback')
+      }
+      return { ok: false, reason: 'rejected' }
+    }
+    if (!isCurrent()) {
       return { ok: false, reason: 'rejected' }
     }
     try {

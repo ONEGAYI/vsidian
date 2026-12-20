@@ -17,12 +17,11 @@
 //   「最近一笔」，会吃掉目标的无关输入，探针 case 3 反证）。
 import {
   blockIdOfLine,
-  blockRangeOfLine,
   collectBlockIds,
-  fenceMarkerOf,
   generateBlockId,
   planBlockIdInsertion,
-  scanFenceBlocks,
+  referableBlockOfLine,
+  scanBlockRanges,
   standaloneBlockIdAfterBlock,
   standaloneBlockIdOf,
 } from './blockId'
@@ -69,58 +68,27 @@ function frontmatterRange(text: string): { start: number; end: number } | null {
  * 空行）、围栏外按空行与围栏行分界、无空行连续行（连续列表等）整体
  * 一块。跨空行的独立 `^id` 标记行自身不是可引用块（它是上方块的标记，
  * 其归属已在 blockId 判定中体现）；文件头 frontmatter 不进入候选。
- * 无 id 块照常枚举（规格：不能偷换为仅列已有 id）。
+ * 未闭合围栏无法在代码外补写 id，不进入候选；其余无 id 块照常枚举。
  */
 export function enumerateReferableBlocks(text: string): WikilinkBlockEntry[] {
   const lines = strippedLines(text)
-  const fences = scanFenceBlocks(lines)
   const front = frontmatterRange(text)
-  const ranges: Array<{ start: number; end: number }> = []
-  const seen = new Set<string>()
-  const push = (start: number, end: number): void => {
-    const key = `${start}:${end}`
-    if (seen.has(key)) {
-      return
-    }
-    seen.add(key)
-    ranges.push({ start, end })
-  }
-  for (const fence of fences) {
-    if (front !== null && fence.start <= front.end) {
-      continue // frontmatter 内的围栏不参与
-    }
-    push(fence.start, fence.end)
-  }
-  let i = front !== null ? front.end + 1 : 0
-  while (i < lines.length) {
-    const line = lines[i]!
-    if (line.trim() === '' || fenceMarkerOf(line) !== null) {
-      i += 1
-      continue // 空行是块间缝隙；围栏行归围栏块（上方已收）
-    }
-    if (front === null || i > front.end) {
-      const range = blockRangeOfLine(lines, i)
-      if (range) {
-        // 跨空行孤立的独立标记行：单行区间且整行是 ^id 标记 → 不是内容块
-        const soloMarker = range.start === range.end && standaloneBlockIdOf(line) !== null
-        if (!soloMarker) {
-          push(range.start, range.end)
-        }
-        i = range.end + 1
-        continue
-      }
-    }
-    i += 1
-  }
-  ranges.sort((a, b) => a.start - b.start)
-  return ranges.map((range) => {
-    const firstLine = lines[range.start] ?? ''
-    const lastLine = lines[range.end] ?? ''
-    const blockId = blockIdOfLine(lastLine) ?? standaloneBlockIdOf(lastLine) ??
-      standaloneBlockIdAfterBlock(lines, range) ?? ''
+  const entries: WikilinkBlockEntry[] = []
+  for (const range of scanBlockRanges(lines, front ? front.end + 1 : 0)) {
+    if (range.unclosed) continue
+    const firstLine = lines[range.start]!
+    // 跨空行孤立的标记行归属上方块，不是内容块。
+    if (range.start === range.end && standaloneBlockIdOf(firstLine) !== null) continue
+    const blockId = existingBlockId(lines, range) ?? ''
     const snippet = firstLine.trim().slice(0, SNIPPET_MAX)
-    return { line: range.start + 1, lineCount: range.end - range.start + 1, snippet, blockId }
-  })
+    entries.push({ line: range.start + 1, lineCount: range.end - range.start + 1, snippet, blockId })
+  }
+  return entries
+}
+
+function existingBlockId(lines: readonly string[], range: { start: number; end: number }): string | null {
+  const last = lines[range.end]!
+  return blockIdOfLine(last) ?? standaloneBlockIdOf(last) ?? standaloneBlockIdAfterBlock(lines, range)
 }
 
 /**
@@ -169,7 +137,7 @@ function lineStartsOf(rawLines: readonly string[]): number[] {
  * 行 / 块尾之后跨空行首个非空行）任一在场即复用、零写入；否则在全文
  * 已有 id 集合（双形态）避让下生成 6 位随机 id，插入点 = 块尾行行尾
  * 序列之前（CRLF 时在 \r 之前），插入文本 LF 形态 '\n\n^id'。行越界或
- * 非可引用行（空行等）返回 null。
+ * 非可引用行（头区、空行、未闭合围栏）返回 null。
  */
 export function planTargetBlockId(
   text: string,
@@ -181,17 +149,17 @@ export function planTargetBlockId(
   if (idx < 0 || idx >= lines.length) {
     return null
   }
-  const block = blockRangeOfLine(lines, idx)
+  const front = frontmatterRange(text)
+  const from = front ? front.end + 1 : 0
+  const block = referableBlockOfLine(lines, idx, from)
   if (!block) {
     return null
   }
-  const lastLine = lines[block.end] ?? ''
-  const existing = blockIdOfLine(lastLine) ?? standaloneBlockIdOf(lastLine) ??
-    standaloneBlockIdAfterBlock(lines, block)
+  const existing = existingBlockId(lines, block)
   if (existing !== null) {
     return { kind: 'reused', id: existing }
   }
-  const id = generateBlockId(collectBlockIds(lines), random)
+  const id = generateBlockId(collectBlockIds(lines, from), random)
   // 宿主系插入点 = 块尾行行首 + 剥 \r 行文本长度 = 行尾序列（\r\n 或 \n）
   // 之前（\r 计入前文行宽——V01 探针 lineEndOffset 同口径）
   const rawStarts = lineStartsOf(text.split('\n'))

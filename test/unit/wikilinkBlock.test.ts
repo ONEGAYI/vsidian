@@ -2,7 +2,7 @@
 // 过滤、目标块补写计划（V01 探针 planTargetBlockId 的生产提炼）与撤回
 // 守卫判定。块边界与 id 形态学单一事实源在 src/shared/blockId.ts——本
 // 模块只在其上组合，不建第二套边界判定。
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   enumerateReferableBlocks,
   filterWikilinkBlocks,
@@ -55,10 +55,66 @@ describe('enumerateReferableBlocks：块边界矩阵', () => {
     expect(blocks[0]!.lineCount).toBe(4) // 开围栏 + 2 内容行 + 闭围栏
   })
 
-  it('未闭合围栏延伸到文件末行为一块', () => {
+  it('未闭合围栏及其内容不进入候选，保留前段落；补齐后才可选', () => {
     const text = '前段落\n\n```\n未闭合内容\n'
-    // 行 3-4（含尾部空行）属未闭合围栏——与宿主「其后内容全部跳过」同口径
-    expect(summary(text)).toEqual(['1:1:前段落', '3:3:```'])
+    expect(summary(text)).toEqual(['1:1:前段落'])
+    expect(planTargetBlockId(text, 3)).toBeNull()
+    const closed = text + '```'
+    expect(summary(closed)).toEqual(['1:1:前段落', '3:3:```'])
+    expect(planTargetBlockId(closed, 3)).toMatchObject({ kind: 'planned', insertOffset: closed.length })
+  })
+
+  it('长围栏内嵌示例只产一个候选，复用外层独立 id；后续正文不丢失', () => {
+    const text = '正文\n````md\n```js\ncode ^fake\n```\n````\n\n^outer\n\n后文'
+    expect(summary(text)).toEqual(['1:1:正文', '2:5:````md:^outer', '10:1:后文'])
+    expect(planTargetBlockId(text, 2)).toEqual({ kind: 'reused', id: 'outer' })
+  })
+
+  it('未闭合围栏末行仍是代码：不复用伪 id，也不能向代码内补写', () => {
+    for (const tail of ['code', 'code ^fake', '^fake', '~~~ ^fake', '- ~~~~', '    ~~~~']) {
+      const text = '~~~~md\n' + tail
+      expect(summary(text)).toEqual([])
+      expect(planTargetBlockId(text, 1)).toBeNull()
+    }
+  })
+
+  it('容器围栏自成一块，不误分列表闭栏、吞掉紧邻正文或复用代码中的 id', () => {
+    const text = '- ~~~\n  code ^fake\n  ~~~\ntext ^real'
+    expect(summary(text)).toEqual(['1:3:- ~~~', '4:1:text ^real:^real'])
+    expect(planTargetBlockId(text, 1, seeded(1))).toMatchObject({
+      kind: 'planned', insertOffset: text.indexOf('\ntext'),
+    })
+    const open = '> ~~~\n> code ^fake\nbody ^ok'
+    expect(summary(open)).toEqual(['3:1:body ^ok:^ok'])
+    expect(planTargetBlockId(open, 1)).toBeNull()
+  })
+
+  it('容器闭栏遵循实际嵌套深度：多一层引用或列表标记仍是代码，列表内合法缩进可闭合', () => {
+    for (const tail of ['> - ~~~~ ^fake', '> > ~~~~ ^fake', '>     ~~~~ ^fake']) {
+      const text = '> ~~~~\n' + tail
+      expect(summary(text)).toEqual([])
+      expect(planTargetBlockId(text, 1)).toBeNull()
+    }
+    const text = '- parent\n  ~~~\n  code ^fake\n    ~~~\nbody ^real'
+    expect(planTargetBlockId(text, 2, seeded(1))).toMatchObject({
+      kind: 'planned', insertOffset: text.indexOf('\nbody'),
+    })
+  })
+
+  it('增加段落不会重复扫描首行（按首行正则访问次数，不依赖墙钟）', () => {
+    function firstLineVisits(count: number): number {
+      const first = 'first-line-probe'
+      const exec = vi.spyOn(RegExp.prototype, 'exec')
+      try {
+        const blocks = enumerateReferableBlocks(first + '\n\n' + 'Foo\n\n'.repeat(count))
+        const visits = exec.mock.calls.filter(([line]) => line === first).length
+        expect(blocks).toHaveLength(count + 1)
+        return visits
+      } finally {
+        exec.mockRestore()
+      }
+    }
+    expect(firstLineVisits(64)).toBe(firstLineVisits(2))
   })
 
   it('已有 id 三落点：行尾、紧贴独立行（并入上方块）、跨空行独立行', () => {
@@ -90,6 +146,13 @@ describe('enumerateReferableBlocks：块边界矩阵', () => {
   it('文件头 frontmatter 不进入块候选，正文正常枚举', () => {
     const text = '---\ntitle: x\n---\n\n正文段落\n'
     expect(summary(text)).toEqual(['5:1:正文段落'])
+  })
+
+  it('正文紧贴 frontmatter：候选和补写均从正文起算，头区伪围栏不吞正文', () => {
+    const text = '---\n  ~~~~\n...\n正文 ^body\n\n后文'
+    expect(summary(text)).toEqual(['4:1:正文 ^body:^body', '6:1:后文'])
+    expect(planTargetBlockId(text, 4)).toEqual({ kind: 'reused', id: 'body' })
+    expect(planTargetBlockId(text, 2)).toBeNull()
   })
 
   it('frontmatter 未闭合（无第二 ---）时只按普通块处理', () => {

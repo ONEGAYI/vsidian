@@ -186,6 +186,7 @@ vsidian/
     │   ├── chromeContract.ts          # 界面域样式契约探针表
     │   ├── codeLangs.ts               # 代码块语言注册表与别名路由
     │   ├── contextMenu.ts             # 统一右键菜单内核纯函数单一事实源
+    │   ├── contextMenuIcons.ts        # 菜单与组件命令共用的图标键白名单
     │   ├── cssSnippetEnv.ts           # CSS 片段环境身份与分桶戳（#131）
     │   ├── cssSnippetImports.ts       # CSS 片段依赖导入形态学单一事实源
     │   ├── cssSnippets.ts             # CSS 片段纯逻辑单一事实源

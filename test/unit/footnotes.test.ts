@@ -3,6 +3,15 @@ import { splitReadingBlocks } from '../../src/webview/readingBlocks'
 import { markdownTreeParser } from '../../src/shared/markdownDoc'
 
 describe('脚注：以全文首次引用定序，源锚点仍指原文', () => {
+  it('重复引用只增加按钮和回链，块 HTML 不按引用数复制长定义', () => {
+    const refs = '段[^x]\n\n'.repeat(128)
+    const body = 'a'.repeat(16 * 1024)
+    const htmlSize = (value: string) => splitReadingBlocks(refs + '[^x]: ' + value)
+      .reduce((size, block) => size + block.html.length, 0)
+    // 定义增长时，只有文末列表的正文同步增长。
+    expect(htmlSize(body) - htmlSize('a')).toBe(body.length - 1)
+  })
+
   it('表格内转义管道与格外原始标签使用同一条注释', () => {
     const text = '| A | B |\n|---|---|\n| 格[^a\\|b] | X |\n\n外[^a|b]\n\n[^a|b]: 内容'
     const blocks = splitReadingBlocks(text)

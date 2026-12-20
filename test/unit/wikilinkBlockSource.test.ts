@@ -48,6 +48,21 @@ describe('queryWikilinkBlocks：目标解析与读取', () => {
     })
   })
 
+  it('只返回可确认的围栏：目标补闭之前搜索不到，补闭后按新版本返回', async () => {
+    const h = harness()
+    const file = '/vault/项目/方案.md'
+    const text = '正文\n\n```js\ncode ^fake\n'
+    h.existsPaths.set(file, file)
+    h.openDocs.set(file, { text, version: 3 })
+    const query = () => queryWikilinkBlocks('方案.md', 'js', CTX, h.ports)
+    expect(await query()).toMatchObject({ status: 'ready', targetVersion: 3, items: [] })
+    h.openDocs.set(file, { text: text + '```', version: 4 })
+    expect(await query()).toMatchObject({
+      status: 'ready', targetVersion: 4,
+      items: [{ line: 3, lineCount: 3, snippet: '```js', blockId: '' }],
+    })
+  })
+
   it('目标不存在 → target-not-found', async () => {
     const h = harness()
     const result = await queryWikilinkBlocks('不存在.md', '', CTX, h.ports)

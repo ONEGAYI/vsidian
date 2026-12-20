@@ -6,6 +6,26 @@ import { describe, expect, it } from 'vitest'
 import { stripBlockIdMarks } from '../../src/webview/blockIdStrip'
 
 describe('阅读侧块 id 剥离（stripBlockIdMarks）', () => {
+  it.each([
+    '> ~~~\n> code ^fake\n> ~~~',
+    '- ~~~\n  code ^fake\n  ~~~',
+    'a `foo ^fake\nb`',
+    'a ``foo\n^fake\nb``',
+  ])('保留容器围栏与跨行行内代码原文及查找坐标：%s', (sample) => {
+    const doc = sample + '\n\n正文 ^real'
+    const removed: number[][] = []
+    expect(stripBlockIdMarks(doc, (from, to) => removed.push([from, to]))).toBe(sample + '\n\n正文')
+    expect(removed).toEqual([[doc.indexOf(' ^real'), doc.length]])
+  })
+
+  it('短围栏后仍保留代码原文，删除区间只覆盖真闭栏与正文标记', () => {
+    const code = '  ~~~~md\n~~~\ncode ^fake\n^example\n  ~~~~~'
+    const doc = code + ' ^code-1\n正文 ^after'
+    const removed: string[] = []
+    expect(stripBlockIdMarks(doc, (from, to) => removed.push(doc.slice(from, to)))).toBe(code + '\n正文')
+    expect(removed).toEqual([' ^code-1', ' ^after'])
+  })
+
   it('行尾形态：删标记区间保正文与换行', () => {
     expect(stripBlockIdMarks('正文段落 ^abc123\n后文\n')).toBe('正文段落\n后文\n')
     expect(stripBlockIdMarks('正文\t^abc-def\n')).toBe('正文\n')

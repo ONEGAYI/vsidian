@@ -55,6 +55,13 @@ describe('变更分层：只豁免确证不受影响的检查', () => {
     expect(classifyChanges(['test/browser/fixtures2/a.js'])).toEqual(expected(...checks, browser))
   })
 
+  it('视口回归笔记是集成宿主输入，不因 Markdown 后缀豁免集成测试', () => {
+    const fixture = 'test/integration/viewport-mermaid.md'
+    expect(classifyChanges([fixture])).toEqual(expected(...checks, integration, appearance))
+    expect(classifyChanges([fixture, 'test/browser/groups.mjs'])).toEqual(expected(...all))
+    expect(classifyChanges(['test/integration/README.md'])).toEqual(expected(docs))
+  })
+
   it('契约文档只触发 docs-guard 与所属门禁；基线 guardManifest 的文档也必须覆盖', () => {
     for (const path of ['CHANGELOG.md', 'CHANGELOG-HISTORY.md']) {
       expect(classifyChanges([path])).toEqual(expected(docs, style))

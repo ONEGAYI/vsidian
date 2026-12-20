@@ -17,7 +17,7 @@
 // （#656/T05：「插入 → Callout → 类型」三级，规格 callout.md §7 修订），
 // 内核 children 数据结构与运行期注册仍支持任意嵌套。
 import type { MessageKey } from './locales/en'
-import { atxHeadingOf, blockRangeOfLine, scanFenceBlocks } from './blockId'
+import { atxHeadingOf, fenceRunOfBlockStart, referableBlockOfLine, scanFenceBlocks } from './blockId'
 import { parseLinePrefix } from './listPrefix'
 import { isRenderedFenceInfo } from './mermaid'
 import { formatBindingLabel, getEffectiveBindings, type KeybindingOverrides } from './keybindings'
@@ -273,27 +273,7 @@ export interface MenuItemDescriptor {
 export const CONTEXT_MENU_GROUP_ORDER = ['calloutOps', 'link', 'tableOps', 'graphicOps', 'blockFormat', 'clipboard'] as const
 export type ContextMenuGroupId = (typeof CONTEXT_MENU_GROUP_ORDER)[number]
 
-/** 图标 key 表：40 枚菜单接线 key + 3 枚备用记账 key。#441 已补齐
- *  表格簇 10 枚与图形簇 3 枚的明暗资产及 CSS 接线；KEYS 另服务快速
- *  操作条/查找面板等非菜单消费方，两表保持包含关系。未接线的备用
- *  key 沿 data-icon 透明遮罩留空降级。 */
-export const CONTEXT_MENU_ICON_KEYS = [
-  // 复用现有快速操作图标资产
-  'link', 'bold', 'italic', 'strikethrough', 'highlight', 'inlineCode', 'inlineMath',
-  'clearInline', 'bulletList', 'orderedList', 'taskList', 'quote', 'table',
-  'horizontalRule', 'codeBlock', 'blockMath',
-  // 需 AI 新生成（接线）
-  'externalLink', 'textFormat', 'paragraphStyle', 'insertPlus', 'normalText',
-  'cut', 'copy', 'paste', 'pastePlain', 'selectAll', 'comment',
-  // #438 图形专属簇新登记（资产生成与 CSS 接线归图标票 #441——渲染层
-  // 无规则时留空降级，资产后补即生效）
-  'popupPreview', 'exportSvg', 'exportPng',
-  // media 备用，脚注与 Callout 已接线
-  'media', 'footnote', 'callout',
-  // #437 表格专属簇（资产归 #441 后补；渲染层无规则时留空降级）
-  'insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight',
-  'deleteRow', 'deleteColumn', 'deleteTable', 'selectRow', 'selectColumn', 'removeQuote',
-] as const
+export { CONTEXT_MENU_ICON_KEYS } from './contextMenuIcons'
 
 /** 结构敏感区谓词（表格单元格/围栏代码/图形块——写操作置灰的矩阵单元） */
 const structureSensitive = (ctx: MenuContextSnapshot): boolean => ctx.zone !== 'normal'
@@ -909,7 +889,7 @@ export function contextMenuKeybindingHints(
 
 /**
  * 块目标命中（迁自 blockMenu.blockMenuTargetAt，断言语义不变）：行 → 行
- * 所属块（围栏块整块、空行分界）+ 命中行自身是否 ATX 标题行。头区与空行
+ * 所属块（围栏块整块、空行分界）+ 命中行自身是否 ATX 标题行。头区、未闭合围栏与块间空行
  * 返回 null（块链接两项据此隐藏；空行仍接管菜单——全域接管）。
  */
 export function contextMenuBlockTargetAt(
@@ -920,13 +900,12 @@ export function contextMenuBlockTargetAt(
   if (lineIndex <= fmEndLine) {
     return null // 头区不接管：成型卡片只读；降级源码行写 ^id 只会破坏 YAML
   }
-  const block = blockRangeOfLine(lines, lineIndex)
+  const block = referableBlockOfLine(lines, lineIndex, fmEndLine + 1)
   if (block === null) {
-    return null // 空行/越界不属于任何块
+    return null // 未闭合时末行仍属代码，不能复用或补写 ^id
   }
-  const inFence = scanFenceBlocks(lines).some(
-    (fence) => lineIndex >= fence.start && lineIndex <= fence.end,
-  )
+  // 围栏自成一块，块首即可判定，无需再扫全文。
+  const inFence = fenceRunOfBlockStart(lines[block.start]!) !== null
   const heading = inFence ? null : atxHeadingOf(lines[lineIndex]!)
   return { block, heading }
 }
@@ -993,7 +972,7 @@ export function contextMenuZoneAt(
   if (lineIndex < 0 || lineIndex >= lines.length || lineIndex <= fmEndLine) {
     return null
   }
-  for (const fence of scanFenceBlocks(lines)) {
+  for (const fence of scanFenceBlocks(lines, fmEndLine + 1)) {
     if (lineIndex >= fence.start && lineIndex <= fence.end) {
       return isRenderedFenceInfo(fenceInfoOf(lines[fence.start]!)) ? 'graphic' : 'fence'
     }

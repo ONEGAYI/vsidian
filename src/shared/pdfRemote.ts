@@ -193,6 +193,11 @@ export interface PdfRemoteWriteFileRequest {
   overwrite?: boolean
 }
 
+/** v3 现有回包：只有 rename 成功后才返回 written 与完整字节数。 */
+export type PdfRemoteWriteFileResult =
+  | { assembling: true; received: number; total: number }
+  | { written: string; bytes: number }
+
 export interface PdfRemoteStatFilesRequest {
   paths: string[]
 }

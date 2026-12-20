@@ -625,6 +625,82 @@ describe('T02 故障暂停：可归因异常暂停全部注册贡献', () => {
     expect(ran).toBe(1)
   })
 
+  it.each(['成功', '抛错', '不可序列化'])('旧 run 通道迟到%s：拒绝回执，不暂停新 run', async (outcome) => {
+    const h = harness()
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    const disposed: number[] = []
+    let runs = 0
+    // 两次 enable 复用同一 handler，函数身份不能代表运行代次。
+    const handler = async (payload: unknown) => {
+      if (payload === 'fresh') return 'current'
+      await pending
+      if (outcome === '抛错') throw new Error('late failure')
+      return outcome === '成功' ? 'stale' : () => {}
+    }
+    h.register({
+      enable(context) {
+        const run = ++runs
+        context.pages.registerEditor(EDITOR_ENTRY)
+        context.channel.handle('rev.topic', handler)
+        context.onDispose(() => disposed.push(run))
+      },
+    })
+    const request = (payload: string) => h.runtime.dispatchChannelRequest(
+      'fixture.demo', 'rev.topic', payload, h.runtime.desiredEditorLoads()[0],
+    )
+    const old = request('old')
+    h.runtime.setUserEnabled('fixture.demo', false)
+    h.runtime.setUserEnabled('fixture.demo', true)
+    expect(await request('fresh')).toEqual({ ok: true, result: 'current' })
+    finish()
+    expect(await old).toEqual({ ok: false, reason: 'rejected' })
+    expect(disposed).toEqual([1])
+    expect(h.runtime.runtimeStatus('fixture.demo')?.runState).toBe('enabled')
+  })
+
+  it('setup 通道跨开关仍有效：成功照常回执，当前注册的异步异常仍暂停组件', async () => {
+    const h = harness()
+    h.register({
+      setup(context) {
+        context.settings.registerPage(SETTINGS_ENTRY)
+        context.channel.handle('rev.read', async () => 'settings')
+        context.channel.handle('rev.fail', async () => { throw new Error('setup channel failed') })
+      },
+      enable(context) { context.pages.registerEditor(EDITOR_ENTRY) },
+    })
+    expect(h.runtime.openSettingsPage('fixture.demo')).toBe('ok')
+    const from = h.runtime.desiredSettingsLoad()!
+    const read = h.runtime.dispatchChannelRequest('fixture.demo', 'rev.read', null, from)
+    h.runtime.setUserEnabled('fixture.demo', false)
+    expect(await read).toEqual({ ok: true, result: 'settings' })
+    const fail = h.runtime.dispatchChannelRequest('fixture.demo', 'rev.fail', null, from)
+    h.runtime.setUserEnabled('fixture.demo', true)
+    expect(await fail).toEqual({ ok: false, reason: 'rejected' })
+    expect(h.runtime.runtimeStatus('fixture.demo')).toMatchObject({
+      runState: 'faulted', faultReason: expect.stringContaining('setup channel failed'),
+    })
+  })
+
+  it('setup 通道在重注册后才完成：旧成功与旧异常均拒绝，不再触发故障清理', async () => {
+    const h = harness()
+    h.register({
+      setup(context) {
+        context.channel.handle('rev.read', async () => 'old')
+        context.channel.handle('rev.fail', async () => { throw new Error('old error') })
+      },
+    })
+    const read = h.runtime.dispatchChannelRequest('fixture.demo', 'rev.read', null)
+    const fail = h.runtime.dispatchChannelRequest('fixture.demo', 'rev.fail', null)
+    h.registry.release('fixture.demo')
+    h.register({ enable(context) { context.pages.registerEditor(EDITOR_ENTRY) } })
+    expect(await Promise.all([read, fail])).toEqual([
+      { ok: false, reason: 'rejected' }, { ok: false, reason: 'rejected' },
+    ])
+    expect(h.storageReleases).toEqual(['fixture.demo'])
+    expect(h.logs.some((log) => log.startsWith('fault/'))).toBe(false)
+  })
+
   it('通道回调抛错 → rejected 回执 + fault 暂停', async () => {
     const h = harness()
     h.register({

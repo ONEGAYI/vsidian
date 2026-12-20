@@ -1,6 +1,7 @@
 // 批量 PDF 导出执行器（T04/#624）：按清单逐文件复用 T02 单文档两段式链路。
 //
 // 语义（规格 §2.1/§2.2/§2.5）：
+// - 生成前固定所有参与项的正文与嵌入，按需集中预检；生成期间不再读取源文。
 // - 逐文件 renderPage（装配 + 就绪 + 失败清单）→（缺资源且未选 resumeAll
 //   时）awaiting-resources 等用户选择 → finalizePrint → 写盘；每文件一个
 //   独立浏览器会话与资源服务，失败面语义与单文档一致（T02 job 同款分态）。
@@ -158,28 +159,21 @@ export class PdfBatchJob {
       }
       const executablePath = resolved.browser.executablePath
       const results: PdfBatchResultEntry[] = []
-      const capture = async (item: PdfBatchItem) => {
+      // 固定输入是整批的约定，与是否安装预检组件无关。失败项按清单顺序
+      // 在生成循环中登记，不能在生成途中重读；跳过项不读取、不申请权限。
+      const fixed = new Map<string, PdfExportInputPayload>()
+      for (const item of plan.items) {
+        if (this.cancelRequested) break
+        const mapping = plan.mapping.get(item.id)
+        if (!mapping || mapping.action === 'skip') continue
         try {
           const entry = await this.ports.captureDoc(item.fsPath)
-          if ('payload' in entry) return entry
+          if ('payload' in entry) fixed.set(item.id, entry.payload)
         } catch { /* 单项失败在结果表登记，继续其余文档。 */ }
       }
-      // 有预检消费者时才需要提前固定全批。未参与输出的跳过项不读取、不申请。
-      const fixed = new Map<string, PdfBatchCapturedDoc | undefined>()
-      if (this.ports.graphics?.converters.hasPreflight()) {
-        const payloads: PdfExportInputPayload[] = []
-        for (const item of plan.items) {
-          const mapping = plan.mapping.get(item.id)
-          if (!mapping || mapping.action === 'skip') continue
-          if (this.cancelRequested) break
-          const entry = await capture(item)
-          fixed.set(item.id, entry)
-          if (entry) payloads.push(entry.payload)
-        }
-        if (!await graphics.prepare(payloads, plan.options)) {
-          this.setState({ phase: 'cancelled' })
-          return finish()
-        }
+      if (this.cancelRequested || !await graphics.prepare([...fixed.values()], plan.options)) {
+        this.setState({ phase: 'cancelled' })
+        return finish()
       }
       for (let index = 0; index < plan.items.length; index++) {
         if (this.cancelRequested) {
@@ -197,8 +191,8 @@ export class PdfBatchJob {
           this.setState({ results: [...results] })
           continue
         }
-        // ---- 准备阶段固定输入（已打开未保存权威文本 / 工作区读取通道）----
-        const captured = fixed.has(item.id) ? fixed.get(item.id) : await capture(item)
+        const captured = fixed.get(item.id)
+        fixed.delete(item.id) // 当前项交给本轮局部变量，不让清单持续持有已处理正文。
         if (!captured) {
           results.push({ ...base, status: 'failed', failReason: 'capture-failed' })
           this.setState({ results: [...results] })
@@ -210,7 +204,7 @@ export class PdfBatchJob {
         let bytes: Buffer
         let resourceIssues: PdfExportFailureItem[]
         try {
-          const payload = await graphics.render(captured.payload)
+          const payload = await graphics.render(captured)
           if (!graphics.current()) throw new BatchCancelled()
           const rendered = await session.renderPage({
             payload: { ...payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },

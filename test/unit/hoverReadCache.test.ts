@@ -51,12 +51,13 @@ interface Harness {
 function makeHarness(opts?: {
   outcome?: (target: string) => RefReadOutcome
   cacheLimits?: { entryLimit?: number; byteLimit?: number }
+  isWindowsHost?: boolean
 }): Harness {
   const out: HostToWebview[] = []
   const reads = new Map<string, number>()
   const session = new DocumentSession(new StaticDoc('# A\n'), {
     docUri: DOC_URI,
-    isWindowsHost: true,
+    isWindowsHost: opts?.isWindowsHost ?? true,
     hoverReadCache: opts?.cacheLimits,
   })
   const panelId = session.attachPanel({
@@ -203,7 +204,7 @@ describe('悬停读取缓存：失效与世代守卫', () => {
     expect(t.reads.get('wikilink:b')).toBe(1) // 缓存仍在
   })
 
-  it('在途跨失效窗口完成不回写缓存（世代守卫）：下一请求重新读取', async () => {
+  it.each([B_PATH, 'd:/Notes/B.md'])('在途跨失效窗口（%s）完成不回写缓存（世代守卫）：下一请求重新读取', async (eventPath) => {
     const out: HostToWebview[] = []
     const reads = { count: 0 }
     const releaseRead: Array<(o: RefReadOutcome) => void> = []
@@ -220,7 +221,7 @@ describe('悬停读取缓存：失效与世代守卫', () => {
     await send({ kind: 'ready' })
     await send(hoverRequest(1, 'hover-1'))
     // 在途期间目标失效（外部改写已到达）
-    session.invalidateHoverReads(B_PATH)
+    session.invalidateHoverReads(eventPath)
     releaseRead.pop()!({
       ok: true,
       fsPath: B_PATH,
@@ -638,5 +639,21 @@ describe('#344 hasCachedHoverTarget：事件转发门控的缓存目标查询', 
     expect(t.session.hasCachedHoverTarget('D:/Notes/配置.JSON')).toBe(true)
     // 归一不引入误报：不同目标仍不命中
     expect(t.session.hasCachedHoverTarget('D:\\notes\\其他.json')).toBe(false)
+    t.session.invalidateHoverReads('d:/notes/配置.json')
+    expect(t.session.hasCachedHoverTarget(truth)).toBe(false)
+    await t.send(hoverRequest(2, 'hover-2'))
+    expect(t.reads.get('wikilink:b')).toBe(2)
+  })
+
+  it('非 Windows 的异大小写路径不命中、不失效', async () => {
+    const t = makeHarness({ isWindowsHost: false })
+    await ready(t)
+    await t.send(hoverRequest(1, 'hover-1'))
+    expect(t.session.hasCachedHoverTarget(B_PATH.toUpperCase())).toBe(false)
+    t.session.invalidateHoverReads(B_PATH.toUpperCase())
+    await t.send(hoverRequest(2, 'hover-2'))
+    expect(t.reads.get('wikilink:b')).toBe(1)
+    t.session.invalidateHoverReads(B_PATH)
+    expect(t.session.hasCachedHoverTarget(B_PATH)).toBe(false)
   })
 })

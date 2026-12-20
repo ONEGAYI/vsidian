@@ -683,12 +683,46 @@ describe('命中判定（contextMenuBlockTargetAt，自 blockMenu 迁移）', ()
     })
   })
 
+  it('列表项内围栏命中整个代码块，不提供伪标题复制目标', () => {
+    const lines = ['- ~~~', '  # Fake', '  ~~~', '', '# Real']
+    expect(contextMenuBlockTargetAt(lines, 1, -1)).toEqual({ block: { start: 0, end: 2 }, heading: null })
+    expect(contextMenuBlockTargetAt(lines, 4, -1)?.heading).toEqual({ level: 1, text: 'Real' })
+  })
+
+  it('容器围栏按实际闭合状态决定是否提供复制块目标', () => {
+    const unclosed = ['> ~~~~', '> - ~~~~ ^fake']
+    expect(contextMenuBlockTargetAt(unclosed, 1, -1)).toBeNull()
+    const closed = ['- parent', '  ~~~', '  code ^fake', '    ~~~', 'body ^real']
+    expect(contextMenuBlockTargetAt(closed, 2, -1)).toEqual({ block: { start: 1, end: 3 }, heading: null })
+  })
+
+  it('未闭合围栏仍属代码区，但不提供会向代码补写或复用伪 id 的块目标', () => {
+    for (const lines of [['~~~~'], ['~~~~md', '~~~', 'code ^fake'], ['~~~~md', 'code', '']]) {
+      const last = lines.length - 1
+      expect(contextMenuZoneAt(lines, last, -1)).toBe('fence')
+      expect(contextMenuBlockTargetAt(lines, 0, -1)).toBeNull()
+      expect(contextMenuBlockTargetAt(lines, last, -1)).toBeNull()
+    }
+    expect(contextMenuBlockTargetAt(['~~~~md', '~~~', '  ~~~~~ ^ok'], 1, -1)).toEqual({
+      block: { start: 0, end: 2 }, heading: null,
+    })
+  })
+
   it('frontmatter 头区（含结束行）不接管；头区后的正文照常', () => {
     expect(contextMenuBlockTargetAt(DOC, 0, 2)).toBeNull()
     expect(contextMenuBlockTargetAt(DOC, 1, 2)).toBeNull()
     expect(contextMenuBlockTargetAt(DOC, 2, 2)).toBeNull()
     expect(contextMenuBlockTargetAt(DOC, 3, 2)).toBeNull()
     expect(contextMenuBlockTargetAt(DOC, 4, 2)).not.toBeNull()
+  })
+
+  it('头区伪围栏不干扰紧贴正文的块、标题和图形区判断', () => {
+    const lines = ['---', 'description: |', '  ~~~~', '...', '# 正文', '~~~mermaid', 'A-->B', '~~~']
+    expect(contextMenuBlockTargetAt(lines, 4, 3)).toEqual({
+      block: { start: 4, end: 4 }, heading: { level: 1, text: '正文' },
+    })
+    expect(contextMenuZoneAt(lines, 4, 3)).toBe('normal')
+    expect(contextMenuZoneAt(lines, 6, 3)).toBe('graphic')
   })
 
   it('空行与越界：无块目标', () => {

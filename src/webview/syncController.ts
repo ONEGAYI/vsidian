@@ -413,7 +413,6 @@ import {
 import {
   blockIdOfLine,
   collectBlockIds,
-  fenceMarkerOf,
   generateBlockId,
   planBlockIdInsertion,
   scanFenceBlocks,
@@ -648,6 +647,14 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
 type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean; pos: number }
+
+/** 菜单命中与块 id 查重共用正文起点，避免 YAML 多行值里的围栏吞掉正文。 */
+function menuDocumentLines(doc: Text): { lines: string[]; bodyStart: number } {
+  const text = doc.toString()
+  const fm = frontmatterRange(text)
+  // CM6 行号从 1 开始，头区末行号即下一行的 0-based 索引。
+  return { lines: text.split('\n'), bodyStart: fm ? doc.lineAt(fm.end).number : 0 }
+}
 
 type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'graphicOps' }>['command']
 const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
@@ -1519,8 +1526,22 @@ export class WebviewSyncController {
       // 显式关闭链路与正文嵌入同源（同一 EmbedCardManager——票面「后续
       // 浮窗使用同一目标操作和结果」）
       mountPopupRoot: (args) => this.embedCards?.mountPopupRoot(args) ?? null,
-      // T06（#355）：浮层关闭收口 → 悬停只读句柄注销
-      onPopupClosed: (instanceId) => this.addonViews?.unregister(`hover:${instanceId}`),
+      onReadonlyContent: (instanceId, loaded) => {
+        if (!this.addonViews) return
+        const id = `hover:${instanceId}`
+        if (!loaded) {
+          this.addonViews.unregister(id)
+          return
+        }
+        this.addonViews.registerReadonly({
+          viewType: 'hover',
+          instanceId: id,
+          targetDocUri: `file:///${loaded.fsPath.replace(/\\/g, '/')}`,
+          targetFsPath: loaded.fsPath,
+          text: loaded.text,
+          version: loaded.version,
+        })
+      },
       onPdfPopupChanged: () => this.keybindingRouter.cancel(),
     })
     // #299 跳转目标提示上下文：与悬停预览同源装配（session/send 同款）；
@@ -3344,20 +3365,6 @@ export class WebviewSyncController {
         // 卡片同消息通道。消费者回报是否消费；两者均未命中才释放来源
         // 租约，避免未命中的浮层提前释放仍应交给卡片的成功回包。
         const consumed = notifyHoverResult(message) || this.embedCards?.notifyResult(message)
-        // T06（#355）悬停只读句柄注册：浮层成功消费 markdown/text 载荷
-        // 时登记（快照为读取到的目标文本；浮层关闭经 onPopupClosed 注销）
-        if (consumed && message.ok && this.addonViews &&
-            (message.contentKind === undefined || message.contentKind === 'markdown' || message.contentKind === 'text')) {
-          this.addonViews.registerReadonly({
-            viewType: 'hover',
-            instanceId: `hover:${message.instanceId}`,
-            targetDocUri: `file:///${message.target.fsPath.replace(/\\/g, '/')}`,
-            // T05（#544）引用请求来源身份（hover.result 送达的目标 fsPath）
-            targetFsPath: message.target.fsPath,
-            text: message.text,
-            version: message.version,
-          })
-        }
         this.diagnostics.record('hover.applied', { reqId: message.reqId, instanceId: message.instanceId,
           consumed: consumed === true })
         if (!consumed && message.ok && message.sourceLeaseId !== undefined && this.sessionId && this.docUri) {
@@ -8719,10 +8726,8 @@ export class WebviewSyncController {
     if (pos < 0 || pos > view.state.doc.length) {
       return null
     }
-    const text = view.state.doc.toString()
-    const lines = text.split('\n')
-    const fm = frontmatterRange(text)
-    const fmEndLine = fm === null ? -1 : text.slice(0, fm.end).split('\n').length - 1
+    const { lines, bodyStart } = menuDocumentLines(view.state.doc)
+    const fmEndLine = bodyStart - 1
     const lineIndex = view.state.doc.lineAt(pos).number - 1
     const zone = contextMenuZoneAt(lines, lineIndex, fmEndLine)
     if (zone === null) {
@@ -8757,7 +8762,7 @@ export class WebviewSyncController {
       line: zone === 'normal' ? menuLineStructureOf(lines[lineIndex] ?? '') : PLAIN_MENU_LINE,
       ...(selectionLines !== undefined ? { selectionLines } : {}),
       ...(zone === 'table' ? { table: this.tableMenuHitAt(view, pos) } : {}),
-      ...(zone === 'graphic' ? { graphic: this.graphicMenuHitAt(view, lines, lineIndex) } : {}),
+      ...(zone === 'graphic' ? { graphic: this.graphicMenuHitAt(view, lines, lineIndex, bodyStart) } : {}),
       ...(zone === 'normal' ? { link: menuLinkHitAtPos(view, pos) ?? undefined } : {}),
       // #656（T05）callout 命中负载：normal 区采集（最内层目标类型 + 标题行
       // 判定——类型菜单 when/checked 谓词数据面与执行期定位输入）
@@ -8838,12 +8843,11 @@ export class WebviewSyncController {
    *  源码取开闭围栏行之间内容（未闭合围栏到末行）；svg 能力按 live 模式
    *  生效渲染器（effectiveGraphicSvgExport——#438 弹窗/导出 gate 同口径）；
    *  #438 渲染成功态经 DOM 探针（graphicRenderStateAt）补进负载 */
-  private graphicMenuHitAt(view: EditorView, lines: readonly string[], lineIndex: number): GraphicMenuHit {
-    const fence = scanFenceBlocks(lines).find((f) => lineIndex >= f.start && lineIndex <= f.end)!
+  private graphicMenuHitAt(view: EditorView, lines: readonly string[], lineIndex: number, bodyStart: number): GraphicMenuHit {
+    const fence = scanFenceBlocks(lines, bodyStart).find((f) => lineIndex >= f.start && lineIndex <= f.end)!
     const language = fenceInfoOf(lines[fence.start]!).trim()
-    // 未闭合围栏（end = 末行）没有闭围栏行：内容延伸到末行
-    const closed = fenceMarkerOf(lines[fence.end]!) === fence.char
-    const code = lines.slice(fence.start + 1, closed ? fence.end : fence.end + 1).join('\n')
+    // 闭栏由扫描器按容器缩进判定；未闭合时最后一行仍是源码。
+    const code = lines.slice(fence.start + 1, fence.closed ? fence.end : fence.end + 1).join('\n')
     const rendered = this.graphicRenderStateAt(view, language, code)
     return {
       lines: { start: fence.start, end: fence.end },
@@ -9883,7 +9887,7 @@ export class WebviewSyncController {
    *  链接归属目标文档） */
   private copyBlockLinkOf(target: ContextMenuBlockTarget, view: EditorView, docUri: string): void {
     const doc = view.state.doc
-    const lines = doc.toString().split('\n')
+    const { lines, bodyStart } = menuDocumentLines(doc)
     const lastLine = target.block.end
     const lineText = lines[lastLine] ?? ''
     // 已有 id 三个落点：块尾行行尾（行尾形态）、块尾行自身（紧贴独立行被
@@ -9900,7 +9904,7 @@ export class WebviewSyncController {
       return
     }
     if (this.isHibernateWriteBlocked()) return
-    const id = generateBlockId(collectBlockIds(lines))
+    const id = generateBlockId(collectBlockIds(lines, bodyStart))
     const insert = planBlockIdInsertion(id)
     const lineInfo = doc.line(lastLine + 1)
     try {

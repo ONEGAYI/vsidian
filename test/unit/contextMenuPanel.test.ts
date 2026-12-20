@@ -7,7 +7,7 @@
 // 有 id 直接 linkBlock 零写回）、剪贴板四项（cut/copy = 选区文本桥写 +
 // cut 单笔删除；paste = clipboard.read 桥往返插入；selectAll = 纯选区
 // 事务）、Esc/外点/命令后关闭、锚点过期防御、测试钩子（contextMenu.test.*）。
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
@@ -741,6 +741,26 @@ describe('复制块链接（linkBlock 变体，自 blockMenuPanel 迁移）', ()
     expect(ids.length, '应有三个 6 位 id（两个既有 + 一个生成）').toBe(3)
     expect(new Set(ids).size, 'id 不得重复').toBe(ids.length)
   })
+
+  it('YAML 伪围栏不遮蔽正文已有 id：生成碰撞时重试，写入与复制同一个新 id', () => {
+    const h = makeBridge()
+    const doc = '---\ndescription: |\n  ~~~~\n...\n已有段落 ^aaaaaa\n\n目标段落'
+    const { c } = mountPanel(h, doc)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: doc.indexOf('目标段落') })
+    // 第一次生成 aaaaaa，与正文碰撞；重试生成 bbbbbb。
+    let draws = 0
+    const random = vi.spyOn(Math, 'random').mockImplementation(() => draws++ < 6 ? 0 : 1 / 36)
+    try {
+      c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'copyBlockLink' })
+    } finally {
+      random.mockRestore()
+    }
+    expect(c.getView()!.state.doc.toString()).toBe(doc + '\n\n^bbbbbb')
+    expect(h.sent).toContainEqual({
+      kind: 'clipboard.write',
+      linkBlock: { docUri: DOC_URI, blockId: 'bbbbbb' },
+    })
+  })
 })
 
 describe('快捷键入口（同一命令的两个入口汇到同一执行）', () => {
@@ -783,6 +803,19 @@ describe('快捷键入口（同一命令的两个入口汇到同一执行）', (
     expect(c.getView()!.state.doc.toString()).toMatch(/正文段落内容\n\n\^[a-z0-9]{6}/)
     expect(h.sent.some((m) => m.kind === 'clipboard.write' && 'linkBlock' in m)).toBe(true)
     expect(h.sent.filter((m) => m.kind === 'edit.request')).toHaveLength(1)
+  })
+
+  it('blockLink.copy 消息：光标在长围栏展示的短围栏内，只在外层闭栏后补写', () => {
+    const h = makeBridge()
+    const doc = '~~~~md\n~~~js\ncode\n~~~\n~~~~\n后文'
+    const { c } = mountPanel(h, doc)
+    c.getView()!.dispatch({ selection: { anchor: doc.indexOf('code') } })
+    h.sent.length = 0
+    c.handleHostMessage({ kind: 'blockLink.copy' })
+    const edits = h.sent.filter((m) => m.kind === 'edit.request')
+    expect(edits).toHaveLength(1)
+    expect(edits[0]!.changes[0]!.offset).toBe(doc.indexOf('\n后文'))
+    expect(c.getView()!.state.doc.toString()).toMatch(/~~~~\n\n\^[a-z0-9]{6}\n后文$/)
   })
 
   it('光标在 frontmatter 头区或空行：静默不执行（零写回零剪贴板）', () => {
@@ -1228,6 +1261,44 @@ describe('场景命中负载采集（表格/链接/图形块进快照，#436）'
       const snap = snapshotAt(c, text.indexOf('graph'))!
       expect(snap.graphic).toEqual({
         lines: { start: 0, end: 2 },
+        language: 'mermaid',
+        code: 'graph TD\nA-->B',
+        svgExport: true,
+      })
+    })
+
+    it('图形围栏末行的短标记仍是源码，不当作闭栏丢弃', () => {
+      const text = '~~~~mermaid\nA-->B\n~~~'
+      const { c } = mountPanel(makeBridge(), text)
+      const snap = snapshotAt(c, text.indexOf('A-->B'))!
+      expect(snap.graphic).toEqual({
+        lines: { start: 0, end: 2 },
+        language: 'mermaid',
+        code: 'A-->B\n~~~',
+        svgExport: true,
+      })
+    })
+
+    it('列表图形块按容器内缩进闭合，四空格闭栏不混入源码', () => {
+      const text = '- parent\n  ~~~mermaid\n  graph TD\n    ~~~\nafter'
+      const { c } = mountPanel(makeBridge(), text)
+      const snap = snapshotAt(c, text.indexOf('graph'))!
+      expect(snap.zone).toBe('graphic')
+      expect(snap.graphic).toEqual({
+        lines: { start: 1, end: 3 },
+        language: 'mermaid',
+        code: '  graph TD',
+        svgExport: true,
+      })
+    })
+
+    it('YAML 多行字符串中的同语言伪围栏不参与正文图形命中', () => {
+      const text = '---\ndescription: |\n  ~~~~mermaid\n...\n```mermaid\ngraph TD\nA-->B\n```'
+      const { c } = mountPanel(makeBridge(), text)
+      const snap = snapshotAt(c, text.indexOf('A-->B'))!
+      expect(snap.zone).toBe('graphic')
+      expect(snap.graphic).toEqual({
+        lines: { start: 4, end: 7 },
         language: 'mermaid',
         code: 'graph TD\nA-->B',
         svgExport: true,

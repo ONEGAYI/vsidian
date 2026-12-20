@@ -84,3 +84,51 @@ it('拒绝只回给发起者，不残留待写值，不阻塞后续键', async (
   await next
   expect(values.get('good')).toBe(2)
 })
+
+it.each(['成功', '失败'])('停用遇到首笔设置在途：首笔%s后仍等到下一笔 overlay 落地', async outcome => {
+  const { context, raw, values, drain } = fixture()
+  const settings = new SettingsService(context.globalState, PRODUCTION_SETTING_DEFINITIONS)
+  let start!: () => void
+  let release!: () => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const held = new Promise<void>(resolve => { release = resolve })
+  raw.update.mockImplementationOnce(async (key, value) => {
+    start()
+    await held
+    if (outcome === '失败') throw new Error('storage failed')
+    values.set(key, value)
+  })
+  const firstPatch = { 'editor.lineNumbers': false }
+  const secondPatch = { 'editor.minimapWidth': 150 }
+  const first = settings.apply(firstPatch)
+  await started
+  const second = settings.apply(secondPatch)
+  const done = drain(settings)
+  release()
+  await done
+  const expected = outcome === '成功' ? { ...firstPatch, ...secondPatch } : secondPatch
+  expect(values.get(SETTINGS_STORAGE_KEY)).toEqual(expected)
+  expect(await first).toMatchObject(outcome === '成功' ? { ok: true } : { ok: false, reason: 'storage' })
+  expect(await second).toMatchObject({ ok: true, values: expected })
+})
+
+it('停用等待设置回读触发的补写，再排空成功通知带来的其他全局写入', async () => {
+  const { context, raw, values, drain } = fixture()
+  const settings = new SettingsService(context.globalState, PRODUCTION_SETTING_DEFINITIONS)
+  // 首次写入虽已确认，却回读到旧整表。后续全局键在下一轮事件循环才落地。
+  raw.update.mockResolvedValueOnce(undefined)
+  settings.onChange(() => {
+    raw.update.mockImplementationOnce(async (key, value) => {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      values.set(key, value)
+    })
+    void context.globalState.update('prefs', 1)
+  })
+  const patch = { 'editor.lineNumbers': false }
+  const saved = settings.apply(patch)
+  await drain(settings)
+  expect(values.get(SETTINGS_STORAGE_KEY)).toEqual(patch)
+  expect(values.get('prefs')).toBe(1)
+  expect(raw.update).toHaveBeenCalledTimes(3)
+  expect(await saved).toMatchObject({ ok: true, values: patch })
+})

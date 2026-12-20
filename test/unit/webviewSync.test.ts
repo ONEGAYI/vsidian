@@ -7,6 +7,7 @@
 // - seq 经 bridge.setState 持久化，webview 重载后继续编号（宿主按 seq 去重）
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { AddonViewRegistry } from '../../src/webview/addonViews'
 import { mountTestController } from './mountTestController'
 import { EditorSelection, StateField, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
@@ -1478,6 +1479,8 @@ describe('宿主明暗主题初始装配（#110）', () => {
 it('#242 源租约先交到实际容器；双方均未命中的迟到回包只释放一次', () => {
   const { bridge, sent } = makeBridge()
   const c = mount(bridge)
+  const views = new AddonViewRegistry()
+  c.attachAddonViews(views)
   init(c, '![[B]]\n\n正文\n')
   c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
   const req = sent.find((m): m is Extract<WebviewToHost, { kind: 'hover.request' }> => m.kind === 'hover.request')!
@@ -1495,6 +1498,7 @@ it('#242 源租约先交到实际容器；双方均未命中的迟到回包只�
   const refreshed = sent.filter((m) => (m.kind === 'hover.watch' || m.kind === 'hover.source.release') && m.sourceLeaseId === 'same-target-refresh')
   // #244 同 fsPath 的新版本须续交来源关系，后续子引用才可验证新的 B 快照。
   expect(refreshed.map((m) => m.kind)).toEqual(['hover.watch'])
+  expect(views.list().filter((v) => v.viewType === 'hover')).toEqual([])
   const anchor = document.createElement('a')
   document.body.appendChild(anchor)
   openHoverPopupForKeyboard(anchor, { target: 'B', sourceStart: 0, sourceEnd: 1 })
@@ -1505,7 +1509,10 @@ it('#242 源租约先交到实际容器；双方均未命中的迟到回包只�
   c.handleHostMessage(hoverResult)
   const hoverTransfer = sent.filter((m) => (m.kind === 'hover.watch' || m.kind === 'hover.source.release') && m.sourceLeaseId === 'hover-lease')
   expect(hoverTransfer[0]?.kind).toBe('hover.watch')
+  const hoverId = `hover:${hoverReq.instanceId}`
+  expect(views.snapshotOf(hoverId)).toMatchObject({ ok: true, snapshot: { text: '# B\n', version: 1 } })
   closeHoverPopup()
+  expect(views.infoOf(hoverId)).toBeUndefined()
   const before = sent.length
   c.handleHostMessage({ ...result, reqId: req.reqId + 100, sourceLeaseId: 'late-lease' })
   expect(sent.slice(before).filter((m) => m.kind === 'hover.source.release')).toEqual([
@@ -1514,8 +1521,75 @@ it('#242 源租约先交到实际容器；双方均未命中的迟到回包只�
   const cancelled = sent.length
   c.handleHostMessage({ ...hoverResult, sourceLeaseId: 'closed-hover-lease' })
   expect(sent.slice(cancelled).filter((m) => m.kind === 'hover.source.release')).toHaveLength(1)
+  expect(views.infoOf(hoverId)).toBeUndefined()
   anchor.remove()
   c.dispose()
+})
+
+it.each(['detach', 'dispose'] as const)('#355 悬停回包定位时锚点脱树或装载后面板销毁（%s），不残留只读句柄和订阅', (exit) => {
+  const { bridge, sent } = makeBridge()
+  const c = mount(bridge)
+  const views = new AddonViewRegistry()
+  c.attachAddonViews(views)
+  init(c, '[[B]]\n')
+  const anchor = document.createElement('a')
+  document.body.appendChild(anchor)
+  try {
+    openHoverPopupForKeyboard(anchor, { target: 'B', sourceStart: 0, sourceEnd: 5 })
+    const req = sent.find((m): m is Extract<WebviewToHost, { kind: 'hover.request' }> => m.kind === 'hover.request')!
+    if (exit === 'detach') anchor.remove()
+    c.handleHostMessage({ kind: 'hover.result', instanceId: req.instanceId, reqId: req.reqId, ok: true,
+      sourceLeaseId: 'popup-b', target: { fsPath: 'D:/notes/B.md', relPath: 'B.md' },
+      version: 3, text: '# B\n', range: { start: 0, end: 4 }, scope: { kind: 'full' } })
+    expect(hoverPopupProbe().open).toBe(exit === 'dispose')
+    if (exit === 'dispose') expect(views.infoOf(`hover:${req.instanceId}`)).toBeDefined()
+  } finally {
+    c.dispose()
+    anchor.remove()
+  }
+  expect(views.list().filter((v) => v.viewType === 'hover')).toEqual([])
+  expect(sent.filter((m) => m.kind === 'hover.unwatch')).toHaveLength(1)
+})
+
+it.each(['deleted', 'stale'] as const)('#224 重读期间收到 %s：迟到成功只释放租约，恢复后才重新登记悬停视图', (status) => {
+  const { bridge, sent } = makeBridge()
+  const c = mount(bridge)
+  const views = new AddonViewRegistry()
+  c.attachAddonViews(views)
+  init(c, '[[B]]\n')
+  const anchor = document.createElement('a')
+  document.body.appendChild(anchor)
+  const target = { fsPath: 'D:/notes/B.md', relPath: 'B.md' }
+  const latest = () => [...sent].reverse().find((m): m is Extract<WebviewToHost, { kind: 'hover.request' }> =>
+    m.kind === 'hover.request' && m.target === 'B')!
+  try {
+    openHoverPopupForKeyboard(anchor, { target: 'B', sourceStart: 0, sourceEnd: 5 })
+    const { instanceId, reqId } = latest()
+    const id = `hover:${instanceId}`
+    const result: HostToWebview = { kind: 'hover.result', instanceId, reqId, ok: true,
+      sourceLeaseId: 'initial', target, version: 3, text: '# B\n', range: { start: 0, end: 4 }, scope: { kind: 'full' } }
+    c.handleHostMessage(result)
+    c.handleHostMessage({ kind: 'hover.invalidated', fsPath: target.fsPath, status: 'changed', generation: 1 })
+    const pending = latest()
+    expect(pending.reqId).toBeGreaterThan(reqId)
+    expect(views.infoOf(id)).toBeDefined()
+    c.handleHostMessage({ kind: 'hover.invalidated', fsPath: target.fsPath, status, generation: 2 })
+    c.handleHostMessage({ ...result, reqId: pending.reqId, sourceLeaseId: 'late', version: 4 })
+    expect(hoverPopupProbe().state).toBe('error')
+    expect(views.infoOf(id)).toBeUndefined()
+    expect(sent.filter((m) => (m.kind === 'hover.watch' || m.kind === 'hover.source.release') &&
+      m.sourceLeaseId === 'late').map((m) => m.kind)).toEqual(['hover.source.release'])
+    c.handleHostMessage({ kind: 'hover.invalidated', fsPath: target.fsPath, status: 'changed', generation: 3 })
+    const recovery = latest()
+    expect(recovery.reqId).toBeGreaterThan(pending.reqId)
+    c.handleHostMessage({ ...result, reqId: recovery.reqId, sourceLeaseId: 'restored', version: 1 })
+    expect(hoverPopupProbe().state).toBe('content')
+    expect(views.snapshotOf(id)).toMatchObject({ ok: true, snapshot: { version: 1 } })
+  } finally {
+    closeHoverPopup()
+    c.dispose()
+    anchor.remove()
+  }
 })
 
 it('#245 悬停 B 内独占 C 递归请求沿 B 来源且仍只有一个浮窗', () => {
@@ -1559,6 +1633,8 @@ it('#245 悬停 B 内独占 C 递归请求沿 B 来源且仍只有一个浮窗',
 it('#245 悬停根目标解析超树预算时挂载前拒绝并释放来源租约', () => {
   const { bridge, sent } = makeBridge()
   const c = mount(bridge)
+  const views = new AddonViewRegistry()
+  c.attachAddonViews(views)
   init(c, '[[Huge]]\n')
   const anchor = document.createElement('a')
   document.body.appendChild(anchor)
@@ -1575,6 +1651,7 @@ it('#245 悬停根目标解析超树预算时挂载前拒绝并释放来源租�
     expect(sent.filter((m) => m.kind === 'hover.watch' && m.fsPath === 'D:/notes/Huge.md')).toHaveLength(0)
     expect(sent.filter((m) => m.kind === 'hover.source.release' &&
       m.sourceLeaseId === 'huge-popup-lease')).toHaveLength(1)
+    expect(views.infoOf(`hover:${root.instanceId}`)).toBeUndefined()
   } finally {
     closeHoverPopup()
     c.dispose()

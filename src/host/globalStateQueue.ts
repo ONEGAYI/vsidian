@@ -42,5 +42,11 @@ export function withSerializedGlobalState(host: ExtensionContext) {
     },
   }
   const context: ExtensionContext = Object.create(host, { globalState: { value: globalState, enumerable: true } })
-  return { context, drain: () => tail }
+  // 上游设置服务可能还要提交后续保存或补写。先在队列外等它完成，再取
+  // 最新队尾；把等待本身串进 tail 会与上游的 update 互等。
+  async function drain(producer?: { drainWrites(): Promise<void> }): Promise<void> {
+    if (producer) await producer.drainWrites()
+    await tail
+  }
+  return { context, drain }
 }

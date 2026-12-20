@@ -5,11 +5,29 @@
 // 被测模块不依赖 vscode/DOM（node 直驱；末尾 notifyOf 装配段单独 stub vscode 驱动）。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+function buffer(fsPath: string, isDirty = true) {
+  return {
+    uri: { fsPath, scheme: 'file', toString: () => `file://${fsPath}` },
+    version: 2, isDirty, text: '[[old]]',
+    getText() { return this.text },
+  }
+}
+
+type Replacement = { fsPath: string; start: number; end: number; replacement: string }
+
 const renameWiringHost = vi.hoisted(() => ({
   willHandlers: [] as Array<(event: { files: Array<{ oldUri: { fsPath: string }; newUri: { fsPath: string } }>; token: { isCancellationRequested: boolean }; waitUntil(p: Promise<unknown>): void }) => void>,
   didHandlers: [] as Array<(event: { files: Array<{ oldUri: { fsPath: string }; newUri: { fsPath: string } }> }) => void>,
   warnings: [] as string[],
   infos: [] as string[],
+  documents: [] as ReturnType<typeof buffer>[],
+  applied: [] as Replacement[][],
+  applyResult: vi.fn(async () => true),
+  disk: new Map<string, string>(),
+  directoryFiles: new Map<string, string[]>(),
+  onDiskRead: vi.fn<() => void>(),
+  beforeDid: vi.fn<(clearIncoming: () => void) => void>(),
+  probe: vi.fn<() => void>(),
 }))
 
 vi.mock('vscode', () => ({
@@ -18,16 +36,40 @@ vi.mock('vscode', () => ({
     file: (fsPath: string) => ({ fsPath, scheme: 'file', toString: () => `file://${fsPath}` }),
     joinPath: (base: { fsPath: string }, seg: string) => ({ fsPath: `${base.fsPath}/${seg}`, scheme: 'file', toString: () => `file://${base.fsPath}/${seg}` }),
   },
-  WorkspaceEdit: class { replace() {} },
-  Range: class {},
+  WorkspaceEdit: class {
+    edits: Replacement[] = []
+    replace(uri: { fsPath: string }, range: { start: number; end: number }, replacement: string) {
+      this.edits.push({ fsPath: uri.fsPath, ...range, replacement })
+    }
+  },
+  Range: class {
+    constructor(_line: number, public start: number, _endLine: number, public end: number) {}
+  },
   workspace: {
     workspaceFolders: [{ uri: { fsPath: '/vault', toString: () => 'file:///vault' } }],
-    textDocuments: [],
+    textDocuments: renameWiringHost.documents,
+    applyEdit: async ({ edits }: { edits: Replacement[] }) => {
+      if (!await renameWiringHost.applyResult()) return false
+      renameWiringHost.applied.push(edits)
+      for (const { fsPath, start, end, replacement } of edits) {
+        const doc = renameWiringHost.documents.find((d) => d.uri.fsPath === fsPath)
+        if (doc) doc.text = doc.text.slice(0, start) + replacement + doc.text.slice(end)
+      }
+      return true
+    },
     getWorkspaceFolder: () => ({ uri: { fsPath: '/vault', toString: () => 'file:///vault' } }),
     fs: {
       stat: async () => ({ type: 1 }),
-      readFile: async () => { throw new Error('unreadable') },
-      readDirectory: async () => [],
+      readFile: async ({ fsPath }: { fsPath: string }) => {
+        renameWiringHost.onDiskRead()
+        const text = renameWiringHost.disk.get(fsPath)
+        if (text === undefined) throw new Error('unreadable')
+        return Buffer.from(text)
+      },
+      readDirectory: async ({ fsPath }: { fsPath: string }) => {
+        renameWiringHost.probe()
+        return (renameWiringHost.directoryFiles.get(fsPath) ?? []).map((name) => [name, 1])
+      },
     },
     onWillRenameFiles: (cb: typeof renameWiringHost.willHandlers[number]) => {
       renameWiringHost.willHandlers.push(cb)
@@ -55,7 +97,7 @@ vi.mock('vscode', () => ({
 import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
-import { installRenameRefUpdater } from '../../src/host/vaultRenameWiring'
+import { getRenameRefLog, installRenameRefUpdater } from '../../src/host/vaultRenameWiring'
 import {
   expandRenameMoves,
   lfOffsetToLineCol,
@@ -812,6 +854,19 @@ describe('vaultRename：三审 P2 存在性预取计划（外部不扫描，定�
 })
 
 describe('vaultRename：四审 P2-2 预取候选覆盖待规划边（未移动目标遮蔽探测）', () => {
+  it.each(['/vault/old/foo.md', '/vault/data/foo.md'])('移动来源时以原目录复核同名精确候选，不用新目录判定旧链接：%s', (resolved) => {
+    const moves = [{ oldFsPath: '/vault/old/ref.md', newFsPath: '/vault/new/ref.md' }]
+    const docs = [refDoc('/vault/new/ref.md', '[[foo]]', [
+      edge({ target: 'foo', resolved, kind: 'wikilink', start: 0, end: 7 }),
+    ], '/vault')]
+    const probes = planRenameExistsProbes(false, ['/vault'], moves, docs, () => true)
+    expect(probes.statFiles).toContain('/vault/old/foo')
+    const plan = planVaultRenameRewrites({
+      rootFsPaths: ['/vault'], isWindowsHost: false, moves, targetExists: (p) => p === '/vault/old/foo',
+    }, docs)
+    expect(plan.docs).toEqual([])
+  })
+
   it('来源单独移出根、目标未动：目标目录的裸名/显式候选进定点集（目录集覆盖不到）', () => {
     const plan = planRenameExistsProbes(
       false,
@@ -1624,13 +1679,239 @@ describe('#607 表格格内双链的改写（转义管道保真）', () => {
   })
 })
 
-describe('vaultRenameWiring：跳过列表通知拼接（host.renameRefsListSeparator / renameRefsSkipMore）', () => {
+describe('vaultRenameWiring：引用写回与跳过列表通知', () => {
   afterEach(() => {
     renameWiringHost.willHandlers.length = 0
     renameWiringHost.didHandlers.length = 0
     renameWiringHost.warnings.length = 0
     renameWiringHost.infos.length = 0
+    renameWiringHost.documents.length = 0
+    renameWiringHost.applied.length = 0
+    renameWiringHost.applyResult.mockReset()
+    renameWiringHost.disk.clear()
+    renameWiringHost.directoryFiles.clear()
+    renameWiringHost.onDiskRead.mockReset()
+    renameWiringHost.beforeDid.mockReset()
+    renameWiringHost.probe.mockReset()
     installLocale('zh-cn', zhCn)
+  })
+
+  async function rename(refs: string[], refresh = () => {}, outgoing: VaultEdge[] = [], refEdges?: VaultEdge[]) {
+    installLocale('zh-cn', zhCn)
+    const incoming = refs.map((fsPath) => ({
+      fsPath, edgeRootFsPath: '/vault',
+      edges: refEdges ?? [edge({ target: 'old', resolved: '/vault/old.md', kind: 'wikilink', start: 0, end: 7 })],
+    }))
+    installRenameRefUpdater({
+      renameCandidatesOf: () => ({ status: 'ready', rootFsPath: '/vault', outgoing, incoming }),
+      refreshRenamedBatch: async () => refresh(),
+      documentClosed: () => {},
+      shortnameLookup: () => null,
+      catalogHasFile: () => false,
+    } as never, false)
+    const files = [{ oldUri: { fsPath: '/vault/old.md' }, newUri: { fsPath: '/vault/new.md' } }]
+    let will!: Promise<unknown>
+    renameWiringHost.willHandlers.at(-1)!({
+      files, token: { isCancellationRequested: false }, waitUntil: (p) => { will = p },
+    })
+    const edit = await will as { edits: Replacement[] }
+    renameWiringHost.beforeDid(() => { incoming.length = 0 })
+    renameWiringHost.didHandlers.at(-1)!({ files })
+    await vi.waitFor(() => expect(renameWiringHost.warnings.length + renameWiringHost.infos.length).toBe(1))
+    return { will: edit.edits, log: getRenameRefLog().at(-1)! }
+  }
+
+  it.each([
+    ['old', '[[../old]] [url](../old) ![[../old]] [[../new.md]]', 1],
+    ['new', '[[../new.md]] [url](../new.md) ![[../new.md]] [[../new.md]]', 4],
+  ] as const)('无扩展 %s 被排除在索引外：旧目标按实际候选校验，新目标按遮蔽显式化', async (shadow, expected, count) => {
+    const fsPath = '/vault/notes/ref.md'
+    const text = '[[../old]] [url](../old) ![[../old]] [[../old.md]]'
+    renameWiringHost.disk.set(fsPath, text)
+    renameWiringHost.directoryFiles.set('/vault', ['old.md', shadow])
+    const edges = extractVaultEdges('notes/ref.md', text, {
+      docDir: '/vault/notes', rootDir: '/vault', isWindowsHost: false,
+    }, (p) => p === '/vault/old.md' ? p : null)
+    expect(edges.map((e) => e.resolvedTarget)).toEqual(Array(4).fill('/vault/old.md'))
+    const { will, log } = await rename([fsPath], undefined, [], edges)
+    expect(applyEdits(text, will)).toBe(expected)
+    expect(log.plannedEdits).toBe(count)
+  })
+
+  it('will 到 did 之间旧桶被清空：保留原边，同时跳过版本已变化的脏文档', async () => {
+    const a = buffer('/vault/a.md')
+    const b = buffer('/vault/b.md')
+    b.text = '[[old]] dirty'
+    renameWiringHost.documents.push(a, b)
+    renameWiringHost.beforeDid.mockImplementationOnce((clearIncoming) => {
+      // 文件移动后 watcher 或核验可先于 did 清空旧目标反链桶。
+      clearIncoming()
+      a.text += ' typing'
+      a.version++
+    })
+    const { log } = await rename([a.uri.fsPath, b.uri.fsPath])
+    expect(a.text).toBe('[[old]] typing')
+    expect(b.text).toBe('[[new]] dirty')
+    expect(log).toMatchObject({
+      plannedFiles: 1, plannedEdits: 1, notice: 'host.renameRefsPartiallyUpdated',
+      skipped: [{ fsPath: a.uri.fsPath, reason: 'edge-stale' }],
+    })
+  })
+
+  it('刷新索引时用户插入文本：保护脏文档，同批未漂移引用照常改写且只计一次', async () => {
+    const a = buffer('/vault/a.md')
+    const b = buffer('/vault/b.md')
+    renameWiringHost.documents.push(a, b)
+    const { log } = await rename([a.uri.fsPath, b.uri.fsPath], () => {
+      a.text = '123456[[old]]'
+      a.version++
+    })
+    expect(a.text).toBe('123456[[old]]')
+    expect(b.text).toBe('[[new]]')
+    expect(renameWiringHost.applied).toHaveLength(1)
+    expect(log).toMatchObject({
+      plannedFiles: 1, plannedEdits: 1, notice: 'host.renameRefsPartiallyUpdated',
+      skipped: [{ fsPath: a.uri.fsPath, reason: 'edge-stale' }],
+    })
+    expect(renameWiringHost.warnings[0]).toContain('a.md')
+  })
+
+  it('will 最后一次目标探测期间：剔除转脏、关闭、同版本重开和读盘后打开的引用者', async () => {
+    const a = buffer('/vault/a.md', false)
+    const b = buffer('/vault/b.md', false)
+    const c = buffer('/vault/c.md', false)
+    renameWiringHost.documents.push(a, b, c)
+    renameWiringHost.disk.set('/vault/d.md', '[[old]]')
+    renameWiringHost.disk.set('/vault/stable.md', '[[old]]')
+    renameWiringHost.probe.mockImplementationOnce(() => {
+      a.text = '123456[[old]]'
+      a.version++
+      a.isDirty = true
+      renameWiringHost.documents.splice(1, 2, buffer(c.uri.fsPath, false), buffer('/vault/d.md'))
+    })
+    const changed = [a.uri.fsPath, b.uri.fsPath, c.uri.fsPath, '/vault/d.md']
+    const { will, log } = await rename([...changed, '/vault/stable.md'])
+    expect(will).toEqual([{ fsPath: '/vault/stable.md', start: 2, end: 5, replacement: 'new' }])
+    expect(log).toMatchObject({
+      plannedFiles: 1, plannedEdits: 1, notice: 'host.renameRefsPartiallyUpdated',
+      skipped: changed.map((fsPath) => ({ fsPath, reason: 'edge-stale' })),
+    })
+  })
+
+  it('will 探测期间外部改写或删除未打开的文档：跳过并告警，仍更新稳定盘面', async () => {
+    const changed = '/vault/changed.md'
+    const removed = '/vault/removed.md'
+    const stable = '/vault/stable.md'
+    const refs = [changed, removed, stable]
+    for (const path of refs) renameWiringHost.disk.set(path, '[[old]]')
+    renameWiringHost.probe.mockImplementationOnce(() => {
+      renameWiringHost.disk.set(changed, '123456[[old]]')
+      renameWiringHost.disk.delete(removed)
+    })
+    const { will, log } = await rename(refs)
+    expect(will).toEqual([{ fsPath: stable, start: 2, end: 5, replacement: 'new' }])
+    expect(log).toMatchObject({
+      plannedFiles: 1, plannedEdits: 1, notice: 'host.renameRefsPartiallyUpdated',
+      skipped: [changed, removed].map((fsPath) => ({ fsPath, reason: 'edge-stale' })),
+    })
+    expect(renameWiringHost.warnings[0]).toContain('changed.md')
+  })
+
+  it('同批盘面复读时又有输入：仍在最后一次 await 后检查打开的文档', async () => {
+    const open = buffer('/vault/open.md', false)
+    renameWiringHost.documents.push(open)
+    const fsPath = '/vault/disk.md'
+    renameWiringHost.disk.set(fsPath, '[[old]]')
+    renameWiringHost.probe.mockImplementationOnce(() => {
+      renameWiringHost.onDiskRead.mockImplementationOnce(() => {
+        open.text = '123456[[old]]'
+        open.isDirty = true
+        open.version++
+      })
+    })
+    const { will, log } = await rename([open.uri.fsPath, fsPath])
+    expect(will).toEqual([{ fsPath, start: 2, end: 5, replacement: 'new' }])
+    expect(log.skipped).toEqual([{ fsPath: open.uri.fsPath, reason: 'edge-stale' }])
+  })
+
+  it('未打开的 UTF-8 BOM 文档：首行目标按索引去 BOM 后的列号改写', async () => {
+    const fsPath = '/vault/bom.md'
+    renameWiringHost.disk.set(fsPath, '\ufeff[[old]]')
+    const { will, log } = await rename([fsPath])
+    expect(will).toEqual([{ fsPath, start: 2, end: 5, replacement: 'new' }])
+    expect(log).toMatchObject({ plannedEdits: 1, skipped: [], notice: 'host.renameRefsUpdated' })
+  })
+
+  it('did 出链刚读盘就被打开：只向内容一致的干净新模型写回', async () => {
+    const moved = buffer('/vault/new.md', false)
+    renameWiringHost.disk.set(moved.uri.fsPath, moved.text)
+    renameWiringHost.probe.mockImplementationOnce(() => { renameWiringHost.documents.push(moved) })
+    const { log } = await rename([], undefined, [
+      edge({ target: 'old', resolved: '/vault/old.md', kind: 'wikilink', start: 0, end: 7 }),
+    ])
+    expect(moved.text).toBe('[[new]]')
+    expect(log).toMatchObject({
+      plannedFiles: 1, plannedEdits: 1, notice: 'host.renameRefsUpdated', skipped: [],
+    })
+  })
+
+  it('读盘后出现干净但内容不同的新模型，拒绝使用旧区间', async () => {
+    const ref = buffer('/vault/ref.md', false)
+    renameWiringHost.disk.set(ref.uri.fsPath, ref.text)
+    ref.text = '123456[[old]]'
+    renameWiringHost.probe.mockImplementationOnce(() => { renameWiringHost.documents.push(ref) })
+    const { will, log } = await rename([ref.uri.fsPath])
+    expect(will).toEqual([])
+    expect(log.skipped).toEqual([{ fsPath: ref.uri.fsPath, reason: 'edge-stale' }])
+  })
+
+  it('did 移动文档出链：探测期间输入后撤销，版本已变仍整篇跳过并告警', async () => {
+    const moved = buffer('/vault/new.md')
+    renameWiringHost.documents.push(moved)
+    renameWiringHost.probe.mockImplementationOnce(() => { moved.version += 2 })
+    const { log } = await rename([], undefined, [
+      edge({ target: 'old', resolved: '/vault/old.md', kind: 'wikilink', start: 0, end: 7 }),
+    ])
+    expect(renameWiringHost.applied).toEqual([])
+    expect(log).toMatchObject({
+      plannedFiles: 0, plannedEdits: 0, notice: 'host.renameRefsSkippedAll',
+      skipped: [{ fsPath: moved.uri.fsPath, reason: 'edge-stale' }],
+    })
+    expect(renameWiringHost.warnings[0]).toContain('new.md')
+    expect(renameWiringHost.infos).toEqual([])
+  })
+
+  it('did 出链 applyEdit 拒绝：不阻断后续脏引用改写，只计成功批次并告警', async () => {
+    const moved = buffer('/vault/new.md')
+    const ref = buffer('/vault/ref.md')
+    renameWiringHost.documents.push(moved, ref)
+    renameWiringHost.applyResult.mockRejectedValueOnce(new Error('edit rejected'))
+    const { log } = await rename([ref.uri.fsPath], undefined, [
+      edge({ target: 'old', resolved: '/vault/old.md', kind: 'wikilink', start: 0, end: 7 }),
+    ])
+    expect(moved.text).toBe('[[old]]')
+    expect(ref.text).toBe('[[new]]')
+    expect(log).toMatchObject({
+      plannedFiles: 1, plannedEdits: 1, notice: 'host.renameRefsPartiallyUpdated',
+      skipped: [{ fsPath: moved.uri.fsPath, reason: 'apply-failed' }],
+    })
+    expect(renameWiringHost.warnings[0]).toContain('new.md')
+    expect(renameWiringHost.warnings[0]).toContain(zhCn['host.renameRefsSkipApplyFailed'])
+    expect(renameWiringHost.warnings[0]).not.toContain(zhCn['host.renameRefsSkipEdgeStale'])
+  })
+
+  it('did 脏引用 applyEdit 返回 false：文本批次全部记写入失败，不静默、不报成功', async () => {
+    const refs = [buffer('/vault/a.md'), buffer('/vault/b.md')]
+    renameWiringHost.documents.push(...refs)
+    renameWiringHost.applyResult.mockResolvedValueOnce(false)
+    const { log } = await rename(refs.map((doc) => doc.uri.fsPath))
+    expect(renameWiringHost.applyResult).toHaveBeenCalledTimes(1)
+    expect(log).toMatchObject({
+      plannedFiles: 0, plannedEdits: 0, notice: 'host.renameRefsSkippedAll',
+      skipped: refs.map((doc) => ({ fsPath: doc.uri.fsPath, reason: 'apply-failed' })),
+    })
+    expect(renameWiringHost.warnings[0]).toContain(zhCn['host.renameRefsSkipApplyFailed'])
+    expect(renameWiringHost.infos).toEqual([])
   })
 
   it.each([

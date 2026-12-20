@@ -1,5 +1,5 @@
 import { cellWithSpacing, escapeCellText, isEscapedAt, parseTableDelimiter, scanCodeSpans, tableRowCellsForColumns, type TableCellRange } from '../shared/tableCells'
-import { prefixLenOf, type PlannedTableEdit, type TableRowInfo } from './tableStructure'
+import { boundedTableRow, planTableHeaderPromotion, prefixLenOf, type PlannedTableEdit, type TableRowInfo } from './tableStructure'
 
 /** 表头和数据行使用连续索引；分隔行不计入矩形。端点始终规范化为升序。 */
 export interface TableRegion {
@@ -173,7 +173,7 @@ export function planTableRegionDelete(doc: string, rows: TableRowInfo[], selecte
   const allColumns = region.columnFrom === 0 && region.columnTo === parts.columns - 1
   const blockFrom = rows[0]!.lineFrom
   const blockTo = rows.at(-1)!.lineTo
-  if (allRows && allColumns || allRows && parts.columns === 1) {
+  if (allRows && allColumns) {
     return { changes: [{ from: blockFrom, to: blockTo, insert: '' }], selection: blockFrom }
   }
   if (allColumns) {
@@ -184,29 +184,24 @@ export function planTableRegionDelete(doc: string, rows: TableRowInfo[], selecte
       const selection = bodyOf(parts.cells[region.rowFrom - 1]![0]!).from
       return { changes: [{ from, to: parts.content[region.rowTo]!.lineTo, insert: '' }], selection }
     }
-    const promoted = parts.content[region.rowTo + 1]!
-    const headerPrefix = doc.slice(blockFrom, blockFrom + prefixLenOf(rows[0]!))
-    const delimiter = doc.slice(rows[1]!.lineFrom, rows[1]!.lineTo)
-    return { changes: [
-      { from: blockFrom, to: promoted.lineFrom + prefixLenOf(promoted), insert: headerPrefix },
-      { from: promoted.lineTo, to: promoted.lineTo, insert: '\n' + delimiter },
-    ], selection: blockFrom }
+    const next = region.rowTo + 1
+    return planTableHeaderPromotion(doc, rows[0]!, rows[1]!, parts.content[next]!, bodyOf(parts.cells[next]![0]!).from)
   }
   if (allRows) {
-    if (region.columnFrom === 0 && region.columnTo === parts.columns - 1) {
-      return { changes: [{ from: blockFrom, to: blockTo, insert: '' }], selection: blockFrom }
-    }
-    const line = (cells: TableCellRange[]) => '|' + cells.map((cell) => doc.slice(cell.from, cell.to)).join('|') + '|'
+    const line = (cells: TableCellRange[]) => boundedTableRow(cells.map(cell => doc.slice(cell.from, cell.to)))
     const keep = (cells: TableCellRange[]) => cells.filter((_cell, index) =>
       index < region.columnFrom || index > region.columnTo)
     // 列重建整块替换：各行携带自身容器前缀（#296），前缀不参与列运算
     const prefix = (r: TableRowInfo) => doc.slice(r.lineFrom, r.lineFrom + prefixLenOf(r))
-    const rebuilt = [prefix(rows[0]!) + line(keep(parts.cells[0]!)),
+    const header = keep(parts.cells[0]!)
+    const rebuilt = [prefix(rows[0]!) + line(header),
       prefix(rows[1]!) + line(keep(tableRowCellsForColumns(doc.slice(rows[1]!.lineFrom, rows[1]!.lineTo),
         rows[1]!.lineFrom, parts.columns, prefixLenOf(rows[1!]))!)),
       ...parts.content.slice(1).map((row, index) =>
         prefix(row) + line(keep(parts.cells[index + 1]!)))].join('\n')
-    return { changes: [{ from: blockFrom, to: blockTo, insert: rebuilt }], selection: blockFrom }
+    const first = header[0]!
+    const selection = blockFrom + prefixLenOf(rows[0]!) + 1 + (bodyOf(first).from - first.from)
+    return { changes: [{ from: blockFrom, to: blockTo, insert: rebuilt }], selection }
   }
   const changes: PlannedTableEdit['changes'] = []
   for (let r = region.rowFrom; r <= region.rowTo; r++) {

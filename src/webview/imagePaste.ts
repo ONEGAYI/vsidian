@@ -13,19 +13,33 @@
 // 一次粘贴只处理首个图片项，图片优先于同剪贴板文本（preventDefault 后
 // 默认文本粘贴不再发生）。模板：tableEditing 的 copy handler（#12）。
 import { EditorView } from '@codemirror/view'
-import type { Extension } from '@codemirror/state'
-import type { WebviewToHost } from '../shared/protocol'
+import type { EditorSelection, Extension, Text } from '@codemirror/state'
+import type { ImagePastePayload } from '../shared/protocol'
+
+type PasteSession = Pick<ImagePastePayload, 'sessionId' | 'docUri'>
+
+/** 与富文本粘贴同口径：锁定事件时的目标，不复制全文，也不按新选区重定向。 */
+export interface ImagePasteTarget extends PasteSession {
+  doc: Text
+  selection: EditorSelection
+}
+
+export function imagePasteTargetCurrent(target: ImagePasteTarget, view: EditorView, session: PasteSession): boolean {
+  return session.sessionId === target.sessionId && session.docUri === target.docUri &&
+    view.state.doc === target.doc && view.state.selection.eq(target.selection) && !view.compositionStarted
+}
 
 export interface ImagePasteDeps {
   /** 拦截前置守卫：总开关开 + live 模式 + 非暂停（controller 状态注入） */
   isEnabled(): boolean
   /** 当前会话标识；init 前为 null（无出站对象） */
-  getSession(): { sessionId: string; docUri: string } | null
+  getSession(): PasteSession | null
   /** 面板内自增 reqId（与 image.paste.result 配对路由） */
   nextReqId(): number
   /** 从事件被接管起保护异步读图，直到放弃或把保护交给已出站请求。 */
   beginRead?(): () => void
-  post(message: WebviewToHost): void
+  onTargetChanged?(): void
+  post(message: ImagePastePayload, target: ImagePasteTarget): void
 }
 
 /** Uint8Array → base64（分块避免大数组 spread 栈溢出） */
@@ -90,9 +104,11 @@ export function createImagePaste(deps: ImagePasteDeps): Extension {
         return false
       }
       const file = item.getAsFile()
-      if (!file) {
+      const session = deps.getSession()
+      if (!file || !session) {
         return false
       }
+      const target = { ...session, doc: view.state.doc, selection: view.state.selection }
       const mime = item.type
       const fileNameHint = file.name
       // preventDefault 必须在事件同步窗口内（返回后不可再改）；命中即
@@ -103,19 +119,22 @@ export function createImagePaste(deps: ImagePasteDeps): Extension {
       void file
         .arrayBuffer()
         .then((buffer) => {
-          const session = deps.getSession()
-          if (!session) {
-            return // init 前/已失联：丢弃（不产生孤立出站）
+          const current = deps.getSession()
+          if (!current) return
+          if (!imagePasteTargetCurrent(target, view, current) || !deps.isEnabled() ||
+              view.state.readOnly || !view.state.facet(EditorView.editable)) {
+            deps.onTargetChanged?.()
+            return
           }
           deps.post({
             kind: 'image.paste',
-            sessionId: session.sessionId,
-            docUri: session.docUri,
+            sessionId: target.sessionId,
+            docUri: target.docUri,
             reqId: deps.nextReqId(),
             mime,
             dataBase64: bytesToBase64(new Uint8Array(buffer)),
             fileNameHint,
-          })
+          }, target)
         })
         .catch(() => {
           // 读取失败：静默放弃（剪贴板数据不可用时无用户可行动的提示面）

@@ -82,6 +82,26 @@ async function waitForPosted(h: Harness, count: number): Promise<void> {
 }
 
 describe('paste 拦截（#161）', () => {
+  it.each(['会话', '文档 URI', '文本', '选区'])('读图期间%s变化：不向宿主发出落盘请求', async (change) => {
+    let session = { sessionId: 's1', docUri: 'file:///d/a.md' }
+    let finish!: () => void
+    const finished = new Promise<void>((resolve) => { finish = resolve })
+    const onTargetChanged = vi.fn()
+    const h = createHarness({ getSession: () => session, beginRead: () => finish, onTargetChanged })
+    try {
+      const event = makePasteEvent([{ name: 'a.png', type: 'image/png', bytes: PNG_BYTES }])
+      h.post(event)
+      expect(event.defaultPrevented).toBe(true)
+      if (change === '会话') session = { ...session, sessionId: 's2' }
+      if (change === '文档 URI') session = { ...session, docUri: 'file:///d/b.md' }
+      if (change === '文本') h.view.dispatch({ changes: { from: 5, insert: '!' } })
+      if (change === '选区') h.view.dispatch({ selection: { anchor: 1, head: 3 } })
+      await finished
+      expect(h.posted).toEqual([])
+      expect(onTargetChanged).toHaveBeenCalledOnce()
+    } finally { h.view.destroy() }
+  })
+
   it('image/* 项命中：preventDefault、图片优先于同剪贴板文本、出站载荷形态', async () => {
     const h = createHarness()
     h.view.dispatch({ selection: { anchor: 5 } })

@@ -2,7 +2,7 @@
 // 与 webview 复制块链接入口同源的单一事实源。宿主系行为（offset 含 \r、
 // 多命中取首等）由 wikilinkTarget.test.ts 钉住；本文件钉共享层的行级
 // 形态学、块区间、id 收集/生成/插入计划。
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   atxHeadingOf,
   blockIdOfLine,
@@ -11,10 +11,12 @@ import {
   fenceMarkerOf,
   generateBlockId,
   planBlockIdInsertion,
+  scanBlockIdMarks,
   scanFenceBlocks,
   standaloneBlockIdAfterBlock,
   standaloneBlockIdOf,
 } from '../../src/shared/blockId'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
 
 describe('行尾块 id 标记（blockIdOfLine）', () => {
   it('正文 + 空格 + ^id + 行尾：命中', () => {
@@ -68,21 +70,51 @@ describe('围栏扫描（fenceMarkerOf / scanFenceBlocks）', () => {
     expect(fenceMarkerOf('``')).toBeNull() // 不足 3 个
     expect(fenceMarkerOf('text ```')).toBeNull() // 前缀仅容空格
   })
+  it('行首三反引号的 info 含反引号时不是开栏，波浪线 info 则允许反引号', () => {
+    expect(fenceMarkerOf('```code```')).toBeNull()
+    expect(fenceMarkerOf('  ```example `x`')).toBeNull()
+    expect(fenceMarkerOf('~~~example `x`')).toBe('~')
+    const lines = ['```code```', '', '# Real', '', 'value ^v']
+    expect(scanFenceBlocks(lines)).toEqual([])
+    expect(collectBlockIds(lines)).toEqual(new Set(['v']))
+  })
   it('成对围栏产出区间；开闭字符须一致', () => {
     const lines = ['```js', 'code', '```', 'para', '~~~', 'a ^x', '~~~']
     expect(scanFenceBlocks(lines)).toEqual([
-      { start: 0, end: 2, char: '`' },
-      { start: 4, end: 6, char: '~' },
+      { start: 0, end: 2, char: '`', closed: true },
+      { start: 4, end: 6, char: '~', closed: true },
     ])
     // ``` 未闭合（~~~ 不闭合 ```）
     expect(scanFenceBlocks(['```js', 'code', '~~~'])).toEqual([
-      { start: 0, end: 2, char: '`' },
+      { start: 0, end: 2, char: '`', closed: false },
     ])
   })
   it('未闭合围栏延伸到文件末行', () => {
     expect(scanFenceBlocks(['para', '```', 'code', 'more'])).toEqual([
-      { start: 1, end: 3, char: '`' },
+      { start: 1, end: 3, char: '`', closed: false },
     ])
+  })
+  it('容器闭合状态：列表内四空格闭栏有效，引用中的额外列表前缀不是闭栏', () => {
+    const lines = ['- parent', '  ~~~mermaid', '  graph TD', '    ~~~', 'after', '', '> ~~~', '> - ~~~']
+    expect(scanFenceBlocks(lines)).toEqual([
+      { start: 1, end: 3, char: '~', closed: true },
+      { start: 6, end: 7, char: '~', closed: false },
+    ])
+  })
+  it.each(['`', '~'])('%s 长围栏内短围栏与带 info 行均不闭合，较长闭栏的 id 有效', (char) => {
+    const run = char.repeat(4)
+    const lines = [
+      'before ^first', run + 'md ^info', char.repeat(3) + ' ^short', '^inside',
+      run + 'ts ^not-close', 'code ^fake', '   ' + run + char + '\t^outer  ', 'after ^last',
+    ]
+    expect(scanFenceBlocks(lines)).toEqual([{ start: 1, end: 6, char, closed: true }])
+    expect(blockRangeOfLine(lines, 3)).toEqual({ start: 1, end: 6 })
+    expect(collectBlockIds(lines)).toEqual(new Set(['first', 'outer', 'last']))
+  })
+  it('未闭合长围栏：短围栏与其后直到文件末的 id 都是代码', () => {
+    const lines = ['before ^real', '~~~~', '~~~', '', '^fake']
+    expect(blockRangeOfLine(lines, 3)).toEqual({ start: 1, end: 4 })
+    expect(collectBlockIds(lines)).toEqual(new Set(['real']))
   })
 })
 
@@ -144,7 +176,58 @@ describe('独立行块 id 标记（standaloneBlockIdOf，#163 验收反馈增集
   })
 })
 
+describe('块标记扫描复用语法树（scanBlockIdMarks）', () => {
+  it('无候选时脚注和数学上标不触发解析', () => {
+    const parse = vi.spyOn(markdownTreeParser, 'parse')
+    try {
+      expect([...scanBlockIdMarks(['> ~~~', '> foo', '> ~~~', '', 'body [^1]', '$x^2$'])]).toEqual([])
+      expect(parse).not.toHaveBeenCalled()
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('有候选时复用含头区的全文树，排除容器及跨行行内代码内的标记', () => {
+    const lines = ['---', 'title: x ^yaml', '---', '> ~~~', '> code ^fake', '> ~~~', '',
+      'a `foo ^inside', 'b` ^real', '', '  ^solo']
+    const tree = markdownTreeParser.parse(lines.join('\n'))
+    const parse = vi.spyOn(markdownTreeParser, 'parse')
+    try {
+      expect([...scanBlockIdMarks(lines, 3, tree)]).toEqual([
+        { line: 8, id: 'real', start: 2, standalone: false },
+        { line: 10, id: 'solo', start: 0, standalone: true },
+      ])
+      expect(parse).not.toHaveBeenCalled()
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('原始树与块标记语义不同时保留闭栏 id 和正文，不被头区伪围栏遮蔽', () => {
+    const lines = ['---', 'description: |', '  ~~~~', '...', '> ~~~', '> code ^fake', '> ~~~ ^outer', '', '正文 ^after']
+    const tree = markdownTreeParser.parse(lines.join('\n'))
+    expect([...scanBlockIdMarks(lines, 4, tree)].map(m => m.id)).toEqual(['outer', 'after'])
+  })
+})
+
 describe('已有 id 收集与唯一 id 生成（collectBlockIds / generateBlockId）', () => {
+  it.each([
+    '> ~~~\n> code ^fake\n> ~~~',
+    '- ~~~\n  code ^fake\n  ~~~',
+    '- parent\n  ~~~\n  code ^fake',
+    '> ~~~\n> code ^fake',
+  ])('容器围栏内不收集标记，退出容器后可紧贴正文：%s', (code) => {
+    const lines = (code + '\ntext ^real').split('\n')
+    expect(collectBlockIds(lines)).toEqual(new Set(['real']))
+    const last = lines.length - 1
+    expect(blockRangeOfLine(lines, last)).toEqual({ start: last, end: last })
+  })
+
+  it('跨行行内代码不收集行尾或独立伪 id，保留闭合后的正文和兼容闭栏 id', () => {
+    const lines = ['~~~', 'code ^fake1', '~~~ ^fence', 'a ``foo ^fake2', '^fake3', 'b`` ^real', 'unmatched ` ^also-real']
+    expect(collectBlockIds(lines)).toEqual(new Set(['fence', 'real', 'also-real']))
+  })
+
   it('收集：双形态并存——行尾、闭围栏行行尾与围栏外独立行都计入；围栏内部与开围栏行不计', () => {
     const lines = [
       '---',

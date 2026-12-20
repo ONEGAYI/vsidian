@@ -161,7 +161,7 @@ export function activate(host: vscode.ExtensionContext): VsidianAddonExports {
     try {
       await provider.dispose()
     } finally {
-      await drain()
+      await drain(settingsService)
     }
   }
   // #350 T01：启动附加组件发现协调（fire-and-forget，不阻塞激活返回）

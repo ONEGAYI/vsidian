@@ -23,10 +23,12 @@ import { createTableControls } from '../../src/webview/tableControls'
 import { selectTableRegion, tableRegionField } from '../../src/webview/tableRegionSelection'
 import { tableBoundaryField } from '../../src/webview/tableBoundary'
 import {
+  editableGridCellAt,
   tableEditing,
   tableTabForward,
   tableTabBackward,
   runTableEdit,
+  runTableEditAt,
   runTableRowMove,
   runTableColumnMove,
   tableRowsAt,
@@ -125,6 +127,95 @@ const tabKeydown = (view: EditorView, shift = false): void => {
     new KeyboardEvent('keydown', { key: 'Tab', shiftKey: shift, bubbles: true, cancelable: true }),
   )
 }
+
+describe('引用内列表表格的结构编辑', () => {
+  // 数据行多一格缩进，验证光标按正文而非整行的偏移跟随。
+  const source = '> - | a | b |\n>   | --- | ---: |\n>    | 111 | 2 |'
+
+  function expectListTable(view: EditorView, expected: string, caret: number) {
+    expect(view.state.doc.toString()).toBe(expected)
+    const tree = view.state.field(liveDecorationsField).tree
+    const table = tree.topNode.getChild('Blockquote')?.getChild('BulletList')?.getChild('ListItem')?.getChild('Table')
+    expect(table?.to).toBe(expected.length)
+    expect(table?.getChildren('TableRow')).toHaveLength(expected.split('\n').length - 2)
+    expect(view.state.selection.main.head).toBe(caret)
+  }
+
+  it.each(['111', 'b'])('数据行拖到表头，列表标记留在首行，光标跟随 %s', (value) => {
+    const view = makeEditView(source, source.indexOf(value) + 1)
+    try {
+      expect(runTableRowMove(view, source.indexOf('111'), 0)).toBe(true)
+      const expected = '> - | 111 | 2 |\n>   | --- | ---: |\n>    | a | b |'
+      expectListTable(view, expected, expected.indexOf(value) + 1)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('菜单删表头后保留列表标记，光标落在升格行的同列', () => {
+    const view = makeEditView(source, source.indexOf('111'))
+    try {
+      expect(runTableEditAt(view, source.indexOf('b'), 'deleteRow')).toBe(true)
+      const expected = '> - | 111 | 2 |\n>   | --- | ---: |'
+      expectListTable(view, expected, expected.indexOf('2'))
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('格区删表头后光标落在升格行首格，不进入列表前缀', () => {
+    const view = makeEditView(source, source.indexOf('a'))
+    try {
+      selectTableRegion(view, { tableFrom: 0, rowFrom: 0, rowTo: 0, columnFrom: 0, columnTo: 1 })
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
+      const expected = '> - | 111 | 2 |\n>   | --- | ---: |'
+      expectListTable(view, expected, expected.indexOf('111'))
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it.each(['b', 'b\\'])('格区删首列，单列表保留末格 %s 和列表层级，光标落在剩余格', (value) => {
+    const doc = '> - a | ' + value + '\n>   --- | ---:\n>    1 | 2'
+    const view = makeEditView(doc, doc.indexOf('a'))
+    try {
+      selectTableRegion(view, { tableFrom: 0, rowFrom: 0, rowTo: 1, columnFrom: 0, columnTo: 0 })
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
+      const expected = (value === 'b' ? '> - | b|' : '> - | b\\ |') + '\n>   | ---:|\n>    | 2|'
+      expectListTable(view, expected, expected.indexOf('b'))
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it.each([
+    ['1', '> - | b\\ |\n>   | ---:|\n>    | 2\\ |', '2'],
+    ['2', '> - |a |\n>   |:--- |\n>    |1 |', '1'],
+  ])('菜单删 %s 所在列，单列表保留对齐、格值与列表层级', (target, expected, value) => {
+    const doc = '> - a | b\\\n>   :--- | ---:\n>    1 | 2\\'
+    const view = makeEditView(doc, doc.indexOf('a'))
+    try {
+      expect(runTableEditAt(view, doc.indexOf(target), 'deleteColumn')).toBe(true)
+      expectListTable(view, expected, expected.indexOf(value))
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('菜单删列时，无边界空白行也保留一个可编辑格', () => {
+    const doc = '> - a | b\n>   --- | ---\n>    | | '
+    const view = makeEditView(doc, doc.indexOf('a'))
+    try {
+      expect(editableGridCellAt(view.state, doc.lastIndexOf('|'))?.cells).toHaveLength(2)
+      expect(runTableEditAt(view, doc.indexOf('a'), 'deleteColumn')).toBe(true)
+      const expected = '> - | b|\n>   | ---|\n>    | |'
+      expect(editableGridCellAt(view.state, expected.lastIndexOf('|'))?.cells).toHaveLength(1)
+      expectListTable(view, expected, expected.indexOf('b'))
+    } finally {
+      view.destroy()
+    }
+  })
+})
 
 describe('格区状态退出', () => {
   it('程序化定位到表外时取消旧区域，复制和删除不再指向旧表格', () => {
