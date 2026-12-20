@@ -17355,14 +17355,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '暂停后 B 权威文本保持外部版本（旧版本请求未写入——目标文本断言）')
     assert(bDocNow.getText().includes('CRLF编辑'), '此前已保存的 CRLF 编辑仍在（外部只覆盖 [0,6)）')
 
-    // 现场还原：切回 Reading 释放端口 → 激活 B → 无参 revert 回保存内容
+    // postToPanel 返回仅代表消息已发出。隐藏 A 会卸载 webview，须先确认暂停端口已在宿主释放。
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'embed.test.mode', inner: 'p204-CRLF目标', mode: 'reading',
     })
+    await poll('激活 B 前释放 CRLF 暂停端口', async () => {
+      const stats = await vscode.commands.executeCommand<{ portIds: string[] }>('onegayi.vsidian._test.refPortStats')
+      return !stats.portIds.includes(port) ? true : undefined
+    })
+    // 无参 revert 只作用于当前编辑器。保持 B 在场直到文档恢复，再关闭已验证的干净标签。
     await vscode.window.showTextDocument(bDocNow, { preview: true })
+    const editor = await waitActiveTextEditor('p204-CRLF目标.md')
+    assert(editor.document === bDocNow, 'revert 前活动编辑器为 B')
     await vscode.commands.executeCommand('workbench.action.files.revert')
+    await poll('B 回到已保存内容', () => !bDocNow.isDirty && bDocNow.getText() === savedDisk ? true : undefined)
+    assert(vscode.window.activeTextEditor === editor, '关闭前仍激活 CRLF 目标')
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
-    await poll('B 回到已保存内容', () => bDocNow.getText() === savedDisk ? true : undefined)
+    assert(bDocNow.getText() === savedDisk, '关闭后仍保留已保存的 CRLF 内容')
     console.log('[P2-04] CRLF 坐标保真 + 不可安全写回暂停（目标文本断言）通过')
   }],
 
