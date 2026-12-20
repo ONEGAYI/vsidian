@@ -1716,7 +1716,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       localization: 'label、description、preview 接受字符串或语言映射；未提供 badge 或 preview 时使用随界面语言切换的内置示例。',
     },
     verification: ['test/unit/addonThemeService.test.ts', 'test/unit/editorThemes.test.ts', 'test/browser/settingsPage.mjs', 'test/integration/suite/addonThemeCases.ts'],
-    introduced: '开发中',
+    introduced: 'API 1.13.0（#902）',
   },
   {
     id: 'diagram-theme-previews',
@@ -1735,7 +1735,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       errors: '两张图片必须是 PNG、WebP、JPEG 或 SVG 的 Base64 数据 URI，每张最多 262144 字符；源码最多 8192 字符，语言必须属于本主题。声明非法整批拒绝。取图失败仅影响预览。',
     },
     verification: ['test/unit/addonThemeService.test.ts', 'test/unit/themeSettings.test.ts', 'test/browser/addonThemes.mjs', 'test/browser/addonThemeSettingsHost.mjs'],
-    introduced: '开发中',
+    introduced: 'API 1.13.0（#902）',
   },
   {
     id: 'themes-register',
@@ -2219,6 +2219,14 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
     releasedAt: '2026-12-19',
     summary:
       '新增能力与兼容性修订（随 Vsidian 1.25.0 发布，#895）：输入联想新增键盘快照与组合键/控件键订阅、查询与面板分离的会话信号、确认返回自有命令的来源与真实候选上下文、初始高亮策略、禁用候选提示及搜索框网格导航；命令默认绑定逐段保护历史键与退出键（新增 history-forbidden / escape-forbidden 拒绝码）；新增实验入口 suggestionCell 1.0.0（原生单元格自绘，首次随 Vsidian 1.25.0 发行）。既有接口保持兼容。',
+    experimental: [],
+  },
+  {
+    version: '1.13.0',
+    status: 'released',
+    releasedAt: '2026-12-20',
+    summary:
+      '随 Vsidian 1.26.0 发行：context.themes.register 支持登记编辑器主题、灯牌与预设笔记，图表主题可选提供灯牌及样图（#902）。组件停用或重新注册后，旧运行实例迟到的通道结果不再生效（#904）。既有接口保持兼容，无新增实验入口。',
     experimental: [],
   },
 ]
