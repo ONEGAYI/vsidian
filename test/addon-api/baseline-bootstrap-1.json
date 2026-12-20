@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "7c42b9d578d3f64297eaed66e366c0613e8d145b",
-      "ref": "7c42b9d578d3f64297eaed66e366c0613e8d145b",
+      "sha": "253ef698dfd64a1b6d332ab0f67ccc72831df102",
+      "ref": "253ef698dfd64a1b6d332ab0f67ccc72831df102",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1925,6 +1925,90 @@
       "introduced": "#358（T09）、#546（T07 主题例外）"
     },
     {
+      "id": "editor-themes-register",
+      "group": "renderers",
+      "title": "编辑器主题、灯牌与预设笔记",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "host"
+      ],
+      "purpose": "在 enable 中调用 context.themes.register，传入 kind 为 editor 的声明。内置与组件共用登记面、排版、灯牌及只读 Markdown 预览。无需注册页面渲染器。",
+      "semantics": {
+        "lifecycle": "与图表主题同批提交，按组件整批替换。dispose、停用或故障撤下候选；保留 appearance.editorTheme 首选并暂时跟随 VS Code，恢复后重新应用。",
+        "autoRules": "新增主题只提供候选，用户点击或用键盘选择才应用；悬停仅预览。按当前明暗状态选色，不改变图表主题 appearance.theme。",
+        "errors": "每批至多 32 个编辑器主题，themeId 最长 64 字符、预设笔记每语言最多 8192 字符。格式错误或同类 ID 重复时返回 invalid-theme 或 duplicate-theme，保留上次成功登记。",
+        "localization": "label、description、preview 接受字符串或语言映射；未提供 badge 或 preview 时使用随界面语言切换的内置示例。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/editorThemes.ts",
+          "symbols": [
+            "EDITOR_THEME_IDS",
+            "EditorThemePreset",
+            "EditorThemePalette",
+            "EditorThemeTypography",
+            "EditorThemeStyle",
+            "EditorThemeBadge",
+            "EditorThemeDeclaration"
+          ]
+        },
+        {
+          "module": "src/shared/addonThemes.ts",
+          "symbols": [
+            "AddonThemesRegistrationFacet",
+            "AddonThemeRegisterOutcome"
+          ]
+        }
+      ],
+      "verification": [
+        "test/unit/addonThemeService.test.ts",
+        "test/unit/editorThemes.test.ts",
+        "test/browser/settingsPage.mjs",
+        "test/integration/suite/addonThemeCases.ts"
+      ],
+      "introduced": "API 1.13.0（#902）"
+    },
+    {
+      "id": "diagram-theme-previews",
+      "group": "renderers",
+      "title": "图表主题灯牌与预览",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "host",
+        "editor-page"
+      ],
+      "purpose": "在 context.themes.register 的图表主题声明中可选提供 badge 和 preview。内置与组件共用灯牌交互；悬停或聚焦预览不改变 appearance.theme。",
+      "semantics": {
+        "lifecycle": "明暗静态图由设置页直接显示。源码样图在已打开的编辑器通过所属组件当前代次的 exportSvg 取图，不挂载到笔记；只调用声明 SVG 导出且无需文档来源的提供者。切换候选、释放或关闭预览后丢弃迟到结果。",
+        "autoRules": "缺省灯牌使用样图缩略图或流程图标。未提供预览的 Mermaid 主题可使用内置示例源码；其他未提供样图的主题仍可选择。",
+        "errors": "两张图片必须是 PNG、WebP、JPEG 或 SVG 的 Base64 数据 URI，每张最多 262144 字符；源码最多 8192 字符，语言必须属于本主题。声明非法整批拒绝。取图失败仅影响预览。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonThemes.ts",
+          "symbols": [
+            "DiagramThemeDeclaration",
+            "DiagramThemePreview",
+            "AddonThemeDeclaration",
+            "AddonThemesRegistrationFacet"
+          ]
+        },
+        {
+          "module": "src/shared/editorThemes.ts",
+          "symbols": [
+            "EditorThemeBadge"
+          ]
+        }
+      ],
+      "verification": [
+        "test/unit/addonThemeService.test.ts",
+        "test/unit/themeSettings.test.ts",
+        "test/browser/addonThemes.mjs",
+        "test/browser/addonThemeSettingsHost.mjs"
+      ],
+      "introduced": "API 1.13.0（#902）"
+    },
+    {
       "id": "themes-register",
       "group": "renderers",
       "title": "主题目录登记与唯一选择",
@@ -2307,7 +2391,7 @@
       "ADDON_IDENTITY_MANIFEST_VERSION": "/** 身份声明格式版本（与公开 API 版本分开） */\nexport const ADDON_IDENTITY_MANIFEST_VERSION = 1",
       "AddonIdentityDeclaration": "/** 合法身份声明形状 */\nexport interface AddonIdentityDeclaration {\n  /** 声明格式版本（当前仅支持 1） */\n  manifestVersion: number\n  /** 支持的稳定 API 范围（semver range 子集，如 '^1.0.0'） */\n  api: string\n  /** 确有使用时才声明的实验入口兼容范围（入口名 → 版本范围） */\n  experimental?: Readonly<Record<string, string>>\n}",
       "AddonDeclarationParseResult": "/** 声明解析结果：none = 普通扩展（无声明，不入组件列表） */\nexport type AddonDeclarationParseResult =\n  | { kind: 'none' }\n  | {\n      kind: 'invalid'\n      /** 拒绝原因（呈现层组句用） */\n      reason: 'field-not-object' | 'manifest-version-unsupported' | 'api-invalid' | 'experimental-invalid'\n    }\n  | { kind: 'ok'; declaration: AddonIdentityDeclaration }",
-      "ADDON_API_VERSION": "/**\n * 宿主当前稳定 API 版本（`^1.0.0` 语义的基准）。自 1.1.0\n * （2026-10-16）起随 Vsidian 本体发行并产生兼容承诺——附加组件声明的\n * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随\n * 携带 API 变更的本体发布同笔升版。\n */\nexport const ADDON_API_VERSION = '1.12.0'",
+      "ADDON_API_VERSION": "/**\n * 宿主当前稳定 API 版本（`^1.0.0` 语义的基准）。自 1.1.0\n * （2026-10-16）起随 Vsidian 本体发行并产生兼容承诺——附加组件声明的\n * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随\n * 携带 API 变更的本体发布同笔升版。\n */\nexport const ADDON_API_VERSION = '1.13.0'",
       "AddonCompatibilityHost": "/** 兼容判定的宿主侧输入 */\nexport interface AddonCompatibilityHost {\n  /** 宿主当前提供的稳定 API 版本 */\n  apiVersion: string\n  /** 宿主当前支持的实验入口表（入口名 → 宿主侧版本范围；未发布的入口不在表内） */\n  experimental: Readonly<Record<string, string>>\n}",
       "AddonCompatibility": "export type AddonCompatibility =\n  | { compatible: true }\n  | {\n      compatible: false\n      reason: 'api-range' | 'experimental-unsupported' | 'experimental-incompatible'\n      /** experimental 拒绝时点名入口名 */\n      entry?: string\n    }",
       "checkAddonCompatibility": "/** 兼容判定：声明范围须包含宿主稳定 API 版本；声明的实验入口须宿主已提供\n *  且版本匹配。当前宿主实验入口表为空——任何 experimental 声明都会被判\n *  experimental-unsupported（如实反映「实验入口未发布」）。 */\nexport function checkAddonCompatibility(\n  declaration: AddonIdentityDeclaration,\n  host: AddonCompatibilityHost,\n): AddonCompatibility {\n  if (!satisfiesSemverRange(declaration.api, host.apiVersion)) {\n    return { compatible: false, reason: 'api-range' }\n  }\n  for (const [entry, range] of Object.entries(declaration.experimental ?? {})) {\n    const hosted = host.experimental[entry]\n    if (hosted === undefined) {\n      return { compatible: false, reason: 'experimental-unsupported', entry }\n    }\n    if (!satisfiesSemverRange(range, hosted)) {\n      return { compatible: false, reason: 'experimental-incompatible', entry }\n    }\n  }\n  return { compatible: true }\n}",
@@ -2488,10 +2572,12 @@
       "addonThemeEnvironmentOf": "/** 四态 → 快照（纯函数；「亮色高对比不误判为暗」的单一判定点） */\nexport function addonThemeEnvironmentOf(kind: AddonThemeEnvironmentKind): AddonThemeEnvironment {\n  switch (kind) {\n    case 'dark':\n      return { dark: true, highContrast: false }\n    case 'high-contrast':\n      return { dark: true, highContrast: true }\n    case 'high-contrast-light':\n      return { dark: false, highContrast: true }\n    case 'light':\n      return { dark: false, highContrast: false }\n  }\n}",
       "addonThemeEnvironmentEqual": "/** 快照相等（重复值不广播的判据） */\nexport function addonThemeEnvironmentEqual(a: AddonThemeEnvironment, b: AddonThemeEnvironment): boolean {\n  return a.dark === b.dark && a.highContrast === b.highContrast\n}",
       "isAddonThemeEnvironmentPayload": "/** 宿主 → 编辑器 webview 明暗快照消息载荷守卫 */\nexport function isAddonThemeEnvironmentPayload(value: unknown): value is AddonThemeEnvironment {\n  return (\n    isRecord(value) &&\n    typeof value['dark'] === 'boolean' &&\n    typeof value['highContrast'] === 'boolean'\n  )\n}",
-      "AddonThemeDeclaration": "/** 组件声明的一个主题（enable 注册载荷的可序列化形状） */\nexport interface AddonThemeDeclaration {\n  /** 组件内稳定主题 ID（非空；与组件 ID 组成持久主题身份 themeRef） */\n  themeId: string\n  /** 多语言显示名（直值或语言映射，全链路透传不预解析——渲染时按页面语言选值） */\n  label: AddonThemeLocalizedText\n  /** 关联的本组件渲染提供者（局部 rendererId；平台组合 providerId，不能跨组件） */\n  rendererId: string\n  /** 主题对该提供者生效的语言（trim 后全等口径，与 RENDERED_FENCE_LABELS 同源） */\n  languages: readonly string[]\n}",
-      "AddonThemeCandidate": "/** 宿主目录条目（声明 + 归属组件注入） */\nexport interface AddonThemeCandidate {\n  addonId: string\n  themeId: string\n  /** 稳定主题身份：`${addonId}/${themeId}`（持久首选与目录寻址键） */\n  themeRef: string\n  label: AddonThemeLocalizedText\n  rendererId: string\n  /** 稳定提供者 ID：`${addonId}/${rendererId}` */\n  providerId: string\n  languages: readonly string[]\n}",
       "AddonThemesRegistrationFacet": "/** enable 上下文的主题注册面（组件宿主代码声明主题元数据——目录与\n *  选择归平台，实际渲染执行仍归页面 renderers 注册） */\nexport interface AddonThemesRegistrationFacet {\n  register(declarations: readonly unknown[]): AddonThemeRegisterOutcome\n}",
       "AddonThemeRegisterOutcome": "/** 主题注册结果：ok=false 时 dispose 为 no-op（登记校验与批内重复拒绝属普通 API 结果，不算组件故障） */\nexport type AddonThemeRegisterOutcome =\n  | { ok: true; dispose(): void }\n  | { ok: false; reason: 'invalid-theme' | 'duplicate-theme'; dispose(): void }",
+      "DiagramThemeDeclaration": "/** 图表主题沿用原声明；灯牌图案与悬停样图均为可选项。 */\nexport interface DiagramThemeDeclaration extends AddonThemeDeclaration {\n  badge?: EditorThemeBadge\n  preview?: DiagramThemePreview\n}",
+      "DiagramThemePreview": "/** 主题作者可提供明暗两张内嵌图片，或让已打开的编辑器对预设源码取 SVG。 */\nexport type DiagramThemePreview = { light: string; dark: string } | { language: string; code: string }",
+      "AddonThemeDeclaration": "/** 组件声明的一个主题（enable 注册载荷的可序列化形状） */\nexport interface AddonThemeDeclaration {\n  /** 组件内稳定主题 ID（非空；与组件 ID 组成持久主题身份 themeRef） */\n  themeId: string\n  /** 多语言显示名（直值或语言映射，全链路透传不预解析——渲染时按页面语言选值） */\n  label: AddonThemeLocalizedText\n  /** 关联的本组件渲染提供者（局部 rendererId；平台组合 providerId，不能跨组件） */\n  rendererId: string\n  /** 主题对该提供者生效的语言（trim 后全等口径，与 RENDERED_FENCE_LABELS 同源） */\n  languages: readonly string[]\n}",
+      "AddonThemeCandidate": "/** 宿主目录条目（声明 + 归属组件注入） */\nexport interface AddonThemeCandidate {\n  addonId: string\n  themeId: string\n  /** 稳定主题身份：`${addonId}/${themeId}`（持久首选与目录寻址键） */\n  themeRef: string\n  label: AddonThemeLocalizedText\n  rendererId: string\n  /** 稳定提供者 ID：`${addonId}/${rendererId}` */\n  providerId: string\n  languages: readonly string[]\n}",
       "addonThemeRefOf": "/** 稳定主题身份（themeRef） */\nexport function addonThemeRefOf(addonId: string, themeId: string): string {\n  return `${addonId}/${themeId}`\n}",
       "validateAddonThemeBatch": "/**\n * 批内校验（普通 API 结果的判据）：任一条目形状非法 → invalid-theme；\n * 同批 themeId 重复（同一主题两次声明）→ duplicate-theme。整批拒绝。\n */\nexport function validateAddonThemeBatch(declarations: readonly unknown[]): 'ok' | 'invalid-theme' | 'duplicate-theme' {\n  if (!Array.isArray(declarations)) return 'invalid-theme'\n  const seenThemeIds = new Set<string>()\n  for (const value of declarations) {\n    if (!isAddonThemeDeclaration(value)) {\n      return 'invalid-theme'\n    }\n    const decl = value as AddonThemeDeclaration\n    if (seenThemeIds.has(decl.themeId)) {\n      return 'duplicate-theme'\n    }\n    seenThemeIds.add(decl.themeId)\n  }\n  return 'ok'\n}",
       "CODEX_THEME_ID": "/**\n * 内核过渡 Codex 主题身份（v1.1.0 已发行导出）。\n *\n * @deprecated #535 T08 内核 Codex 退役：'codex' 不再是内置主题身份，\n * 本常量仅为 v1.1.0 调用形状兼容保留（弃用与移除受双门槛约束：两个\n * 后续 API 次版本且满 30 天）。存量旧值在扩展激活时经原始 overlay\n * 迁移回落 default 并引导（shared/codexMigration）；新代码不要引用。\n */\nexport const CODEX_THEME_ID = 'codex'",
@@ -2592,6 +2678,15 @@
       "AddonReferenceRead": "export type AddonReferenceRead = { status: 'allowed'; bytes: Uint8Array } | { status: AddonReferenceFailure }",
       "AddonReferenceFailure": "/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */\nexport type AddonReferenceFailure =\n  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'",
       "AddonRendererDependencyChange": "/** 屏外先作废结果；回到视口时以 visible: true 补送最近一次状态。恢复可读也属于 changed。 */\nexport interface AddonRendererDependencyChange {\n  readonly kind: 'changed' | 'deleted' | 'inaccessible'\n  readonly visible: boolean\n}"
+    },
+    "src/shared/editorThemes.ts": {
+      "EDITOR_THEME_IDS": "export const EDITOR_THEME_IDS = [\n  'default', 'refraction',\n  'ricepaper', 'gazette', 'blueprint', 'herbarium', 'signal',\n  'sonata', 'carbon', 'sorbet', 'transit', 'letterpress',\n] as const",
+      "EditorThemePreset": "/** 预设提供完整的正文层级、标题装饰、浮层与控件样式。 */\nexport type EditorThemePreset = (typeof EDITOR_THEME_IDS)[number]",
+      "EditorThemePalette": "/** 各通道为 #RRGGBB，省略时沿用预设。 */\nexport interface EditorThemePalette {\n  paper?: string\n  ink?: string\n  accent?: string\n  secondary?: string\n  muted?: string\n  rule?: string\n  raised?: string\n  panel?: string\n  marker?: string\n}",
+      "EditorThemeTypography": "/** CSS 本地字体列表，字号为相对 VS Code 正文字号的像素增量。 */\nexport interface EditorThemeTypography {\n  font?: string\n  display?: string\n  mono?: string\n  sizeOffset?: number\n  weight?: number\n  lineHeight?: number\n  tracking?: number\n}",
+      "EditorThemeStyle": "/** 默认与折光保留原样；其余十套预设可进一步自定义。 */\nexport interface EditorThemeStyle {\n  preset: EditorThemePreset\n  light?: EditorThemePalette\n  dark?: EditorThemePalette\n  typography?: EditorThemeTypography\n}",
+      "EditorThemeBadge": "/** 两段排版字样，或 160 × 48 坐标系内以强调色填充的 SVG 路径数据（不接受标记）。 */\nexport type EditorThemeBadge = { heading: string; text: string } | { path: string }",
+      "EditorThemeDeclaration": "/** context.themes.register 的编辑器条目；preview 是只读 Markdown 示例。 */\nexport interface EditorThemeDeclaration {\n  kind: 'editor'\n  themeId: string\n  label: LocalizedText\n  style: EditorThemeStyle\n  badge?: EditorThemeBadge\n  preview?: LocalizedText\n  description?: LocalizedText\n}"
     },
     "src/shared/addonExportApi.ts": {
       "AddonExportFormat": "/** 同一扩展宿主中的导出转换提供者契约。 */\nexport type AddonExportFormat = 'svg' | 'png'",
@@ -2765,6 +2860,12 @@
       "version": "1.12.0",
       "status": "released",
       "releasedAt": "2026-12-19",
+      "experimental": []
+    },
+    {
+      "version": "1.13.0",
+      "status": "released",
+      "releasedAt": "2026-12-20",
       "experimental": []
     }
   ],

@@ -46,6 +46,8 @@ out/pdfExecutor-dist/**
 out/samples/**
 # 本地工单草稿目录（#128 CSS 片段工单拆分留档）仅作过程留证，非运行时资产。
 out/css-snippets-tickets/**
+# 主题预览按需加载 editorThemePreview.js 和 main.css，不加载构建附带的同名样式。
+out/webview/editorThemePreview.css
 **/*.map
 # 主编辑器/PDF 导出页共享 ESM（chunks/*.js）与 Mermaid ESM（mermaid-chunks/*.js）随包；上面的规则继续排除其 source map。
 .gitignore

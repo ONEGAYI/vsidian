@@ -8,9 +8,13 @@
 
 ## Unreleased - 开发中
 
-- 图表主题可在 `context.themes.register` 中提供 `badge` 和 `preview`，支持明暗样图或预设图表源码。已有 Mermaid 渲染器支持无来源 SVG 导出时，悬停可请求一张示例图。见[图表主题灯牌](docs/addons/guide/renderers-and-themes.md#图表主题与主题环境)。
+## 1.13.0 - 2026-12-20
 
+随 Vsidian 1.26.0 发行。主题登记新增编辑器主题与图表预览能力，已有图表主题声明无需修改（[#902](https://github.com/ONEGAYI/vsidian/pull/902)）。
+
+- 图表主题可在 `context.themes.register` 中提供 `badge` 和 `preview`，支持明暗样图或预设图表源码。已有 Mermaid 渲染器支持无来源 SVG 导出时，悬停可请求一张示例图。见[图表主题灯牌](docs/addons/guide/renderers-and-themes.md#图表主题与主题环境)。
 - 宿主 `enable` 中的 `context.themes.register` 支持 `kind: 'editor'` 声明：指定主题名称、明暗色板、排版、灯牌文字或矢量路径，以及悬停时展示的 Markdown。与图表主题可混合登记、独立选择；再次登记仍整批替换。见[调用示例](docs/addons/guide/renderers-and-themes.md#登记编辑器主题)。
+- 运行实例失效后，尚未完成的通道请求返回 `{ ok: false, reason: 'rejected' }`，旧回调抛错不再暂停新实例。`setup` 注册的通道仍可跨启停使用（[#904](https://github.com/ONEGAYI/vsidian/pull/904)）。
 
 ## 1.12.0 - 2026-12-19
 

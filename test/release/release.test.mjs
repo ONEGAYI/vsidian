@@ -95,6 +95,7 @@ function makeEntries() {
     { size: 1756000, name: 'extension/out/webview/chunks/chunk-ABCD1234.js' },
     { size: 5683, name: 'extension/out/webview/settings.js' },
     { size: 902, name: 'extension/out/webview/settings.css' },
+    { size: 698, name: 'extension/out/webview/editorThemePreview.js' },
     // #60 Mermaid 独立产物（minify 后实测 2,727,077 B 的代表值；低于 3MB
     // 单文件警告线与 4MB 上限）
     { size: 2727077, name: 'extension/out/webview/mermaid.js' },
@@ -583,6 +584,14 @@ test('VSIX 检查：完整合法集合通过且零警告（#60 后单文件警�
   // 单文件 < 3MB——合法基线不再有预期警告（#59 期 main.js 超 700KB
   // 警告线的口径作废）
   assert.deepEqual(result.warnings, [])
+})
+
+test('VSIX 检查：主题预览必需独立脚本，样式复用 main.css', () => {
+  const script = 'extension/out/webview/editorThemePreview.js'
+  const missing = inspectVsixEntries(makeEntries().filter(entry => entry.name !== script))
+  assert.ok(missing.errors.some(error => error === `缺少运行时资产 ${script}`))
+  const extra = inspectVsixEntries([...makeEntries(), { size: 1650, name: 'extension/out/webview/editorThemePreview.css' }])
+  assert.ok(extra.errors.some(error => error.includes('未登记产物 extension/out/webview/editorThemePreview.css')))
 })
 
 test('包体预算：瘦身后实测 14,051 KB 在警告线以下，总量两线 15.0/15.5 MiB、单文件红线 4 MiB', () => {
