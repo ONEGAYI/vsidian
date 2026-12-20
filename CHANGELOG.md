@@ -15,13 +15,20 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.26.1 - 2026-12-20
+
+Vsidian 1.26.1 让 Markdown 引用浮窗默认以阅读模式打开。想改哪段就单击那里的文字，切回阅读时也能接着看。
+
 ### 改进
 
-- Markdown 引用浮窗默认以阅读模式打开。单击正文可在点击处临时编辑，点顶栏返回阅读；用右上角按钮切换则记住该处引用的模式。
+**在引用浮窗里就地编辑**（[#906](https://github.com/ONEGAYI/vsidian/pull/906)）
+
+- 单击正文文字，光标会落在单击处，临时进入实时预览。单击顶栏空白处即可返回阅读。
+- 想让某处引用下次直接进入编辑状态，用浮窗右上角的按钮切换模式。每处引用分别记住你的选择。
 
 ### 修复
 
-- 引用浮窗内切换阅读和实时预览时，保留当前阅读位置，不再跳回开头或引用锚点。
+- 在引用浮窗里来回切换阅读和实时预览时，保留当前滚动位置，不再跳回开头或引用锚点（[#906](https://github.com/ONEGAYI/vsidian/pull/906)）。
 
 ## 1.26.0 - 2026-12-20
 
@@ -709,4 +716,5 @@ Vsidian 1.8.0 支持配合 Vsidian Agent Bridge 从富文本粘贴中还原行�
 1.24.0: https://github.com/ONEGAYI/vsidian/compare/v1.23.0...v1.24.0
 1.25.0: https://github.com/ONEGAYI/vsidian/compare/v1.24.0...v1.25.0
 1.26.0: https://github.com/ONEGAYI/vsidian/compare/v1.25.0...v1.26.0
+1.26.1: https://github.com/ONEGAYI/vsidian/compare/v1.26.0...v1.26.1
 -->
