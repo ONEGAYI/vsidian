@@ -326,6 +326,87 @@ for (const [failedFile, hasHistory] of [
   })
 }
 
+function concurrentSaveFixture(t, hasHistory = true) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-archive-save-'))
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const primary = path.join(dir, 'CHANGELOG.md')
+  const history = path.join(dir, 'CHANGELOG-HISTORY.md')
+  const stage = path.join(dir, '.changelog-archive')
+  const before = makeChangelog({
+    sections: [makeSection('1.2.0', '2026-12-01'), makeSection('1.1.0', '2026-09-01')],
+  })
+  const previous = hasHistory ? makeHistory({ sections: [makeSection('1.0.0', '2026-06-01')] }) : ''
+  writeFileSync(primary, before)
+  if (hasHistory) writeFileSync(history, previous)
+  const apply = () => {
+    syncBuiltinESMExports()
+    applyChangelogArchiveAtRoot(dir, { keepCount: 1, keepMinors: 1 })
+  }
+  return { primary, history, stage, before, previous, apply }
+}
+
+test('历史交付后主日志被编辑器保存：保留编辑、回滚未变的历史并提示暂存目录', (t) => {
+  const { primary, history, stage, before, previous, apply } = concurrentSaveFixture(t)
+  const rename = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to)
+    if (from === path.join(stage, 'history')) fs.appendFileSync(primary, '新修改')
+  })
+  assert.throws(apply, error => error.message.includes(primary) && error.message.includes(stage))
+  assert.equal(readFileSync(primary, 'utf8'), before + '新修改')
+  assert.equal(readFileSync(history, 'utf8'), previous)
+  assert.ok(existsSync(path.join(stage, 'primary')))
+})
+
+for (const hasHistory of [true, false]) {
+  test(`暂存时另存了历史，不覆盖也不缩短主日志（已有历史：${hasHistory}）`, (t) => {
+    const { primary, history, stage, before, previous, apply } = concurrentSaveFixture(t, hasHistory)
+    const write = fs.writeFileSync
+    t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+      write(file, ...args)
+      if (file === path.join(stage, 'history')) write(history, previous + '新修改')
+    })
+    assert.throws(apply, error => error.message.includes(history) && error.message.includes(stage))
+    assert.equal(readFileSync(primary, 'utf8'), before)
+    assert.equal(readFileSync(history, 'utf8'), previous + '新修改')
+    assert.ok(existsSync(path.join(stage, 'history')))
+  })
+
+  test(`主日志失败后不回滚已被编辑的历史（已有历史：${hasHistory}）`, (t) => {
+    const { primary, history, stage, before, previous, apply } = concurrentSaveFixture(t, hasHistory)
+    const rename = fs.renameSync
+    let saved
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to !== primary) return rename(from, to)
+      saved = readFileSync(history, 'utf8') + '新修改'
+      writeFileSync(history, saved)
+      throw Error('模拟主日志占用')
+    })
+    assert.throws(apply, error => error instanceof AggregateError && error.message.includes(stage)
+      && error.errors[0].message.includes('模拟主日志占用') && error.errors[1].message.includes(history))
+    assert.equal(readFileSync(primary, 'utf8'), before)
+    assert.equal(readFileSync(history, 'utf8'), saved)
+    assert.ok(existsSync(path.join(stage, 'primary')))
+    if (hasHistory) assert.equal(readFileSync(path.join(stage, 'previous'), 'utf8'), previous)
+  })
+}
+
+test('历史在两次替换之间又被保存：不再缩短主日志，不覆盖新历史', (t) => {
+  const { primary, history, stage, before, apply } = concurrentSaveFixture(t)
+  const rename = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to)
+    if (from === path.join(stage, 'history')) writeFileSync(history, '新历史')
+  })
+  assert.throws(apply, error => error.message.includes(stage))
+  assert.equal(readFileSync(primary, 'utf8'), before)
+  assert.equal(readFileSync(history, 'utf8'), '新历史')
+})
+
 test('同一目录同时归档：第二次不能抢先交付后再被第一次回滚抹掉', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-archive-overlap-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

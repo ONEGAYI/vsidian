@@ -462,39 +462,54 @@ export function applyChangelogArchiveAtRoot(root, opts = {}) {
   const primary = path.join(stage, 'primary')
   const history = path.join(stage, 'history')
   const backup = path.join(stage, 'previous')
-  let keepBackup = false
-  try {
-    // 锁内复核计划的两份输入，防止另一轮在规划期间已经交付。
-    if (readFileSync(result.primaryPath, 'utf8') !== primaryMd ||
-        (existsSync(result.historyPath) ? readFileSync(result.historyPath, 'utf8') : null) !== historyMd) {
-      throw new Error('变更日志在归档准备期间已修改，请重新检查后归档。')
+  let keepStage = false
+  // 目录锁只串行化归档脚本。普通编辑器不取锁，逐次贴近替换/回滚复核原文；
+  // 最后一次读取与 rename/rm 之间仍非原子，归档时应避免同时编辑这两份文件。
+  function requireUnchanged(file, expected) {
+    let actual
+    try {
+      actual = readFileSync(file, 'utf8')
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      actual = null
     }
+    if (actual !== expected) {
+      keepStage = true
+      throw new Error(`归档期间 ${file} 已变动，已停止写入。请核对暂存目录：${stage}`)
+    }
+  }
+  try {
     // 先让历史接住旧版本，再缩短主日志。第二次替换失败时恢复原始换行。
     if (changePrimary) writeFileSync(primary, result.nextPrimaryMd)
     if (changeHistory) {
       writeFileSync(history, result.nextHistoryMd)
       if (changePrimary && historyMd !== null) writeFileSync(backup, historyMd)
+      requireUnchanged(result.primaryPath, primaryMd)
+      requireUnchanged(result.historyPath, historyMd)
       renameSync(history, result.historyPath)
       wroteHistory = true
     }
     if (changePrimary) {
+      requireUnchanged(result.historyPath, wroteHistory ? result.nextHistoryMd : historyMd)
+      requireUnchanged(result.primaryPath, primaryMd)
       renameSync(primary, result.primaryPath)
       wrotePrimary = true
     }
   } catch (error) {
     if (wroteHistory) {
       try {
+        requireUnchanged(result.historyPath, result.nextHistoryMd)
         if (historyMd === null) rmSync(result.historyPath)
         else renameSync(backup, result.historyPath)
       } catch (rollbackError) {
-        keepBackup = historyMd !== null
-        const recovery = keepBackup ? `原归档保留在 ${backup}` : `请核对新建的 ${result.historyPath}`
+        keepStage = true
+        const recovery = historyMd !== null ? `原归档保留在 ${backup}` : `请核对新建的 ${result.historyPath} 与暂存目录 ${stage}`
         throw new AggregateError([error, rollbackError], `主日志未写入，历史回滚失败：${recovery}`)
       }
     }
     throw error
   } finally {
-    if (!keepBackup) rmSync(stage, { recursive: true, force: true })
+    if (!keepStage) rmSync(stage, { recursive: true, force: true })
   }
 
   return { ...result, wrotePrimary, wroteHistory }
