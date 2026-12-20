@@ -158,6 +158,18 @@ function hasCurrentCloseConfirmation(confirmed: RefCloseConfirmations | undefine
     !live.suspended && live.instance?.hasPendingLocalInput() !== true
 }
 
+function scrollEdge(el: HTMLElement): 'start' | 'end' | null {
+  if (el.scrollTop <= 0) return 'start'
+  return el.scrollTop + el.clientHeight >= el.scrollHeight - 1 ? 'end' : null
+}
+
+/** 切模式前从仍可测量的旧视图取位置。光标可能早已滚出视口。 */
+function popupLiveTop(view: EditorView | null | undefined): number | 'start' | 'end' | null {
+  if (!view || !view.scrollDOM.clientHeight) return null
+  const box = view.scrollDOM.getBoundingClientRect()
+  return scrollEdge(view.scrollDOM) ?? view.posAtCoords({ x: box.left + box.width / 2, y: box.top + 1 }, false)
+}
+
 function embedDeletionSource(tr: Transaction) {
   const prepared = tableCellPreparedInput.get(tr.startState)
   return prepared
@@ -265,7 +277,7 @@ export interface HoverPopupRootMountArgs {
 
 /** P2-06 悬停浮窗根引用会话：浮窗侧对端口/模式/关闭链路的窄操作面 */
 export interface HoverPopupRootSession {
-  /** 生效内部模式（覆盖优先；缺省跟随根面板当前模式） */
+  /** 浮窗缺省阅读；手动选择按位置记忆，单击正文只在本次打开期间生效。 */
   effectiveMode(): 'reading' | 'live'
   /** 手动切换内部模式（头部按钮；按引用位置记忆，父模式切换不回滚） */
   toggleMode(): void
@@ -441,6 +453,16 @@ interface EmbedEntry {
   /** P2-06 浮窗根宿主回调（mountPopupRoot 注入、session.close 清空——
    *  浮窗关闭后不得再触达其 DOM/意图） */
   popupHost: {
+    temporaryCaret?: { at: number; inset: number }
+    pendingReturn?: boolean
+    viewport?: number | 'start' | 'end'
+    /** 同一次打开中配对两种排版的精确位置；只有离开此位置才重新跨模式投影。 */
+    scrollPair?: {
+      version: number
+      readingTop: number
+      liveTop?: number
+      snapshot?: ReturnType<EditorView['scrollSnapshot']>
+    }
     reloadContent(silent: boolean): void
     onExplicitCloseSettled?(intent: CloseIntent): void
     onExplicitCloseCanceled?(): void
@@ -1170,6 +1192,36 @@ export class EmbedCardManager {
       popupChrome: { dirtyClass: args.dirtyClass, actionsEl: args.headerActionsEl },
     }
     this.active.set(args.container, handle)
+    // Chromium 单击已有选区内部时，click 到达时选区可能仍未折叠。
+    let press: { x: number; y: number } | null = null
+    content.listen(args.contentEl, 'mousedown', event => {
+      press = { x: event.clientX, y: event.clientY }
+    })
+    content.listen(args.container, 'click', event => {
+      const start = press
+      press = null
+      const target = event.target
+      if (!(target instanceof Element) || event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+          target.closest('a, button, input, select, textarea, summary, [role="button"], .vsidian-embed-card')) return
+      const host = entry.popupHost
+      if (!host || !entry.loaded || !isRefLoadedMarkdown(entry.loaded)) return
+      if (host.temporaryCaret !== undefined) {
+        if (args.liveEl.contains(target)) {
+          host.pendingReturn = false
+        } else if (!args.contentEl.contains(target)) {
+          this.toggleMode(entry)
+        }
+        return
+      }
+      if (!args.contentEl.contains(target) || this.effectiveMode(entry) !== 'reading' ||
+          (document.getSelection()?.isCollapsed === false &&
+            (!start || start.x !== event.clientX || start.y !== event.clientY))) return
+      const at = content.sourceCaretAt(event.clientX, event.clientY)
+      if (at === null) return
+      host.temporaryCaret = { at, inset: event.clientY - args.scrollEl.getBoundingClientRect().top }
+      this.applyInternalMode(entry)
+    })
     this.refreshModeChrome(handle)
     return { session: this.popupRootSessionOf(entry), content }
   }
@@ -1806,9 +1858,11 @@ export class EmbedCardManager {
     if (entry.content.source.readOnly || entry.markdownPreview || isTextLoaded(entry.loaded)) {
       return 'reading'
     }
+    if (entry.popupHost?.temporaryCaret !== undefined) return 'live'
     if (entry.modeOverride) {
       return entry.modeOverride
     }
+    if (entry.popupRoot) return 'reading'
     const parentId = entry.content.source.parentInstanceId
     if (parentId === undefined) {
       return this.context.parentMode?.() ?? 'reading'
@@ -1824,6 +1878,19 @@ export class EmbedCardManager {
     if (entry.content.source.readOnly || entry.markdownPreview || isTextLoaded(entry.loaded)) {
       return
     }
+    const host = entry.popupHost
+    if (host && this.effectiveMode(entry) === 'live') {
+      if (entry.live?.suspended) return
+      if (entry.live?.instance?.hasPendingLocalInput()) {
+        host.pendingReturn = true
+        return
+      }
+      if (host.temporaryCaret !== undefined) {
+        host.temporaryCaret = undefined
+        this.applyInternalMode(entry)
+        return
+      }
+    }
     entry.modeOverride = this.effectiveMode(entry) === 'live' ? 'reading' : 'live'
     this.applyInternalMode(entry)
   }
@@ -1833,7 +1900,22 @@ export class EmbedCardManager {
   private applyInternalMode(entry: EmbedEntry): void {
     const mode = this.effectiveMode(entry)
     const handles = [...this.active.values()].filter((h) => h.entry === entry)
+    const popup = entry.popupHost
+    const view = popup && mode === 'reading' ? entry.live?.instance?.getView() : null
+    const pair = popup?.scrollPair
+    const samePosition = pair && view && pair.version === entry.live?.lastSeenVersion &&
+      (pair.liveTop === undefined || pair.liveTop === view.scrollDOM.scrollTop)
+    const position = samePosition ? { scrollTop: pair.readingTop } : popupLiveTop(view)
+    const snapshot = view?.scrollSnapshot()
     for (const handle of handles) {
+      if (popup && mode === 'live' && entry.loaded && !entry.live && handle.scrollEl.clientHeight > 0) {
+        const readingTop = handle.scrollEl.scrollTop
+        const reuse = pair && pair.readingTop === readingTop && pair.version === entry.loaded.version && !popup.temporaryCaret
+        popup.scrollPair = { readingTop, version: entry.loaded.version, snapshot: reuse ? pair.snapshot : undefined }
+        if (!popup.temporaryCaret) {
+          popup.viewport = scrollEdge(handle.scrollEl) ?? handle.content.readingTop() ?? undefined
+        }
+      }
       this.applyInternalDom(handle, mode)
       this.refreshModeChrome(handle)
     }
@@ -1843,7 +1925,19 @@ export class EmbedCardManager {
       }
       // 未装载：等待装载完成（applyLoaded 的 Live 分支再绑定）
     } else if (entry.live) {
+      // 编辑确认可能早于订阅失效通知；不能把过期的阅读快照留在浮窗里。
+      if (popup && entry.loaded && entry.live.lastSeenVersion > entry.loaded.version) {
+        entry.pendingReadingRefresh = true
+      }
       this.teardownLive(entry)
+      if (popup) this.refreshLiveChrome(entry)
+      const handle = handles[0]
+      if (popup && handle && position !== null) {
+        handle.content.restoreReadingTop(position)
+        popup.scrollPair = entry.loaded && !entry.pendingReadingRefresh
+          ? { version: entry.loaded.version, readingTop: handle.scrollEl.scrollTop, snapshot }
+          : undefined
+      }
       this.restoreReadingDisplay(entry)
     }
     for (const child of this.entries.values()) {
@@ -1992,6 +2086,10 @@ export class EmbedCardManager {
         // 手动覆盖（避免每次重挂都失败重试的循环），就地提示
         entry.live = null
         entry.modeOverride = null
+        if (entry.popupHost) {
+          entry.popupHost.temporaryCaret = undefined
+          entry.popupHost.viewport = undefined
+        }
         this.applyInternalMode(entry)
         const note = t(message.reason === 'source' ? 'hover.errorSourceExpired' : 'embed.liveBindFailed')
         for (const handle of this.active.values()) {
@@ -2092,6 +2190,11 @@ export class EmbedCardManager {
       // P2-06（#283）兼作保活重估信号（在途落定后 dirty 语义重算——浮窗
       // 侧 reevaluateLiveKeepAlive 恢复常规关闭）
       onLocalInputSettled: () => {
+        if (entryRef.popupHost?.pendingReturn) queueMicrotask(() => {
+          if (entryRef.live !== instanceLive || !entryRef.popupHost?.pendingReturn) return
+          entryRef.popupHost.pendingReturn = false
+          this.toggleMode(entryRef)
+        })
         this.retryPendingClose(entryRef)
         this.refreshLiveChrome(entryRef)
         this.retryPendingMarkdownPreview(entryRef, instanceLive)
@@ -2457,6 +2560,24 @@ export class EmbedCardManager {
     }
     live.initialLocation = 'done'
     const loaded = entry.loaded
+    const popup = entry.popupHost
+    const caret = popup?.temporaryCaret
+    const position = popup?.viewport
+    if (popup) popup.viewport = undefined
+    const pair = popup?.scrollPair
+    if (pair && pair.version === live.lastSeenVersion) {
+      // CM6 在测量帧尾执行滚动，不能把 init 时尚未滚动的 0 当作用户起点。
+      requestAnimationFrame(() => {
+        if (entry.live === live && popup?.scrollPair === pair) pair.liveTop = view.scrollDOM.scrollTop
+      })
+    }
+    if (caret) {
+      const at = Math.min(caret.at, view.state.doc.length)
+      const yMargin = Math.max(0, caret.inset - view.defaultLineHeight / 2)
+      view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'start', yMargin }) })
+      view.focus()
+      return
+    }
     // #338/#341：EmbedLoaded 联合收宽后此处只对 markdown 形态定位（text
     // 装载无 Markdown 选择器/端口、PDF 无文本坐标——live 视图本就不为
     // 二者建立，locateLiveInstance 只在 live 端口 init 后到达，结构性
@@ -2467,19 +2588,24 @@ export class EmbedCardManager {
       loaded.range.start > 0 && loaded.range.start <= view.state.doc.length) {
       const at = loaded.range.start
       // 默认的最近边缘定位可能只露出开围栏。块引用从块首向下展示正文。
-      const isBlock = loaded.scope === 'block'
+      const isBlock = loaded.scope === 'block' && position === undefined
       if (isBlock) live.initialLocation = 'block-scroll'
       view.dispatch({
         selection: { anchor: at },
-        effects: EditorView.scrollIntoView(at, { y: isBlock ? 'start' : 'nearest' }),
+        effects: position === undefined ? EditorView.scrollIntoView(at, { y: isBlock ? 'start' : 'nearest' }) : [],
       })
-      return
-    }
-    if (entry.liveSelection) {
+    } else if (entry.liveSelection) {
       const { anchor, head } = entry.liveSelection
       if (anchor <= view.state.doc.length && head <= view.state.doc.length) {
         view.dispatch({ selection: { anchor, head } })
       }
+    }
+    // 新建的编辑器已在顶部；显式滚到 0 反而会滚掉首行上方内边距。
+    if (pair?.snapshot && pair.version === live.lastSeenVersion) {
+      view.dispatch({ effects: pair.snapshot })
+    } else if (position !== undefined && position !== 'start') {
+      const at = position === 'end' ? view.state.doc.length : Math.min(position, view.state.doc.length)
+      view.dispatch({ effects: EditorView.scrollIntoView(at, { y: position === 'end' ? 'end' : 'start' }) })
     }
   }
 
@@ -3244,6 +3370,7 @@ export class EmbedCardManager {
     if (intent !== 'delete') {
       entry.pendingCloseIntent = null
       if (entry.live) {
+        if (entry.popupHost) entry.popupHost.temporaryCaret = undefined
         entry.modeOverride = 'reading'
         this.applyInternalMode(entry)
       }

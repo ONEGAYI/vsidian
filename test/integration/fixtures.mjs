@@ -1950,7 +1950,7 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
     }
   }
 
-  // P2-06/#283 悬停浮窗根引用内部 Live：Live 父继承与手动切换/位置记忆链路
+  // P2-06/#283 悬停浮窗根引用内部 Live：默认阅读与手动切换/位置记忆链路
   writeFileSync(path.join(wsDir, 'p206-悬停Live.md'), [
     '# P2-06 悬停 Live',
     '',

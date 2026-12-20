@@ -141,6 +141,50 @@ function sourceProjection(block: ReadingBlock, fullText: string): Projection {
   return projection
 }
 
+/** 查找高亮和点击编辑共用同一份可见字符 → 源码映射，按 DOM 顺序区分重复文字。 */
+function* projectedNodes(el: HTMLElement, projection: Projection) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return node.parentElement?.closest(ignoredText) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    },
+  })
+  const nodes: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
+  let sourceAt = 0
+  for (const node of nodes) {
+    if (!node.data || (!node.data.trim() && node.data.includes('\n'))) continue
+    const positions: number[] = []
+    let at = sourceAt
+    for (const char of node.data.split('')) {
+      const found = projection.text.indexOf(char, at)
+      if (found < 0) {
+        if (/\s/u.test(char)) { positions.push(-1); continue }
+        positions.length = 0
+        break
+      }
+      positions.push(found)
+      at = found + 1
+    }
+    if (!positions.length) continue
+    sourceAt = at
+    yield { node, positions }
+  }
+}
+
+export function readingSourceCaret(
+  el: HTMLElement, block: ReadingBlock, fullText: string, target: Text, offset: number,
+): number | null {
+  const projection = sourceProjection(block, fullText)
+  for (const { node, positions } of projectedNodes(el, projection)) {
+    if (node !== target) continue
+    const after = positions[offset] ?? -1
+    const before = positions[offset - 1] ?? -1
+    if (after >= 0) return projection.from[after]!
+    return before >= 0 ? projection.to[before]! : null
+  }
+  return null
+}
+
 /** Rebuild only find-owned spans. Links, tasks, and code-card elements retain their identity. */
 export function highlightReadingMatches(
   el: HTMLElement, block: ReadingBlock, fullText: string, matches: readonly FindMatch[], current: number,
@@ -160,33 +204,10 @@ export function highlightReadingMatches(
   }
   if (!matches[low] || matches[low]!.from >= block.end) return false
   const projection = sourceProjection(block, fullText)
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      return node.parentElement?.closest(ignoredText) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
-    },
-  })
-  const nodes: Text[] = []
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
-  let sourceAt = 0
   let matchIndex = low
   const currentMatch = matches[current]
   let coveredTo = currentMatch?.from ?? -1
-  for (const node of nodes) {
-    if (!node.data || (!node.data.trim() && node.data.includes('\n'))) continue
-    const positions: number[] = []
-    let at = sourceAt
-    for (const char of node.data.split('')) {
-      const found = projection.text.indexOf(char, at)
-      if (found < 0) {
-        if (/\s/u.test(char)) { positions.push(-1); continue }
-        positions.length = 0
-        break
-      }
-      positions.push(found)
-      at = found + 1
-    }
-    if (!positions.length) continue
-    sourceAt = at
+  for (const { node, positions } of projectedNodes(el, projection)) {
     const ranges: { from: number; to: number; index: number }[] = []
     for (let i = 0; i < positions.length; i++) {
       const pos = positions[i]!

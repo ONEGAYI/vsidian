@@ -409,6 +409,7 @@ try {
   })
   await hover.locator('.vsidian-wikilink').first().waitFor()
   await hover.evaluate(() => window.hoverPtr('live-wikilink', 'enter'))
+  await hover.click('.vsidian-hover-popup-mode')
   const popup = hover.locator('.vsidian-hover-popup-live .cm-content')
   await popup.waitFor()
   const typography = el => {

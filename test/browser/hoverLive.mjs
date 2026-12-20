@@ -1,6 +1,6 @@
 // P2-06（#283）悬停浮窗根引用内部 Live 的原生浏览器回归：真实布局
 // （Chromium）下以生产 hover.test.pointer 钩子注入悬停、真实键盘（键入/
-// Ctrl+S/Esc/选区）驱动浮窗根 B 的完整链路——继承父模式绑定端口、编辑器
+// Ctrl+S/Esc/选区）驱动浮窗根 B 的完整链路——从阅读切换绑定端口、编辑器
 // 绘制层可见、真实输入只写 B（A 零写回）、dirty 圆点绘制层在场、dirty
 // 移出/失焦保活与保存后恢复常规关闭、干净 Live 普通关闭、Esc 分层（选区
 // 收敛 → 空选区显式退出 → Reading 态关浮窗）、手动模式按引用位置跨开合
@@ -37,7 +37,7 @@ try {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
-  await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
+  await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; color: #ddd; --vscode-foreground: #ddd; --vscode-editor-foreground: #ddd; }' })
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: bundle })
   await page.evaluate((text) => window.initHoverLiveDoc(text, 'live'), PARENT_DOC)
@@ -79,11 +79,18 @@ try {
     }
   }
 
-  // ---- L1 继承父模式：装载 → 端口绑定 → 编辑器绘制层在场 ----
+  const toggle = () => page.click('.vsidian-hover-popup-mode')
+  const title = () => page.click('.vsidian-hover-popup-title')
+  // ---- L1 默认阅读，按钮切换才绑定端口，点顶栏不退出 ----
   await hoverPtr('live-wikilink', 'enter', 0)
+  const initial = await waitFor('默认阅读浮窗', probe, v => v.open && v.state === 'content')
+  assert.equal(initial.internalMode, 'reading')
+  assert.equal(initial.liveBound, false)
+  await toggle()
   const bound = await waitFor('浮窗根装载并绑定 Live 端口', probe,
     (v) => v.open === true && v.liveBound === true && v.state === 'content')
-  assert.equal(bound.internalMode, 'live', '父 Live 下浮窗根继承内部 Live')
+  assert.equal(bound.internalMode, 'live')
+  await title()
   const dom1 = await waitFor('编辑器挂载并进入绘制', popupDom,
     (v) => v.editorPresent === true && v.editorVisible === true)
   assert.notEqual(dom1.liveDisplay, 'none', 'live 容器在场显示')
@@ -193,8 +200,10 @@ try {
 
   // ---- L5 手动模式切换按引用位置跨开合记忆（第二条链接独立）----
   await hoverPtr('live-wikilink', 'enter', 1)
-  await waitFor('第二条链接浮窗打开（默认继承 Live）', probe,
+  await waitFor('第二条链接浮窗打开', probe,
     (v) => v.open === true && v.state === 'content')
+  await toggle()
+  await waitFor('第二条链接独立进入 Live', probe, v => v.liveBound)
   // 切回 Reading（手动覆盖）：浮窗回内容视图、端口销毁
   await page.click('.vsidian-hover-popup .vsidian-hover-popup-mode')
   await waitFor('手动切回 Reading', probe, (v) => v.internalMode === 'reading' && v.liveBound !== true)
@@ -213,7 +222,7 @@ try {
   console.log('[L5] 手动模式按引用位置跨开合记忆通过')
 
   // ---- L6 Esc 分层：选区收敛 → 空选区显式退出（干净）→ Reading 态关闭 ----
-  // 第一条链接无手动覆盖（L3 保存路径不写覆盖），父 Live 继承
+  // 第一条链接记住 L1 的按钮选择
   await hoverPtr('live-wikilink', 'enter', 0)
   await waitFor('第一条链接 Live 绑定', probe, (v) => v.liveBound === true)
   await page.click('.vsidian-hover-popup-live .cm-content')
@@ -293,6 +302,8 @@ try {
   await page.evaluate(() => window.initHoverLiveDoc('# 锚点回归\n\n[[目标笔记|锚点定位]]\n', 'live'))
   await page.locator('.cm-content .vsidian-wikilink').first().waitFor()
   await hoverPtr('live-wikilink', 'enter', 0)
+  await waitFor('阅读定位到章节', () => page.locator('.vsidian-hover-popup-scroll').evaluate(el => el.scrollTop), top => top > 0)
+  await toggle()
   await waitFor('长文浮窗装载并绑定', probe, (v) => v.open === true && v.liveBound === true)
   const firstOpen = await waitFor('首开滚动到锚点', () => page.evaluate(() => window.hoverLiveScroll()),
     (v) => v.headingVisible === true && v.scrollTop > 0, 4000)
@@ -316,10 +327,132 @@ try {
   const reopenedScroll = await waitFor('重开滚动到锚点', () => page.evaluate(() => window.hoverLiveScroll()),
     (v) => v.headingVisible === true && v.scrollTop > 0, 4000)
   await page.locator('.vsidian-hover-popup').screenshot({ path: artifactPath(root, 'hoverLive/anchor-reopened.png') })
+  passed++
+  console.log(`[L9] 重开带选区记忆仍定位锚点 ${JSON.stringify(reopenedScroll)}`)
+
+  // L10 不移动光标，滚到另一段。阅读和编辑视图高度不同，但应保留视口中的正文。
+  const marker = '后置第 15 段'
+  const offset = await page.evaluate(marker => {
+    const view = window.hoverEditorView()
+    const pos = view.state.doc.toString().indexOf(marker)
+    view.scrollDOM.scrollTop = view.lineBlockAt(pos).top - view.scrollDOM.clientHeight / 2
+    return pos + marker.length + '**重复'.length
+  }, marker)
+  const liveLine = page.locator('.vsidian-hover-popup-live .cm-line').filter({ hasText: marker })
+  const readingWord = page.locator('.vsidian-hover-popup-scroll .vsidian-reading-block')
+    .filter({ hasText: marker }).locator('strong').nth(14)
+  const visible = loc => loc.evaluateAll(([el]) => {
+    if (!el) return false
+    const rect = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(rect.left + 5, (rect.top + rect.bottom) / 2))
+  })
+  await waitFor('Live 中间段可见', () => visible(liveLine), Boolean)
+  const relativeTop = loc => loc.evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const box = el.closest('.cm-scroller, .vsidian-hover-popup-scroll').getBoundingClientRect()
+    return el.getBoundingClientRect().top - box.top
+  })
+  const stable = (label, values) => assert.ok(Math.max(...values) - Math.min(...values) <= 1,
+    `${label} 段落相对视口上沿漂移（px）：${values}`)
+  const liveTops = [await relativeTop(liveLine)], readingTops = []
+  for (let round = 0; round < 6; round++) {
+    await toggle()
+    await waitFor('切回阅读保留中间段', () => visible(readingWord), Boolean)
+    readingTops.push(await relativeTop(readingWord))
+    await toggle()
+    await waitFor('再切 Live 不跳回章节', async () => ({
+      painted: await visible(liveLine), scroll: await page.evaluate(() => window.hoverLiveScroll()), round,
+    }), s => s.painted)
+    liveTops.push(await relativeTop(liveLine))
+  }
+  console.log('[L10] 交替切换相对位置 px', { liveTops, readingTops })
+  stable('Live', liveTops)
+  stable('阅读', readingTops)
+  await toggle()
+  await waitFor('再次阅读仍可见', () => visible(readingWord), Boolean)
+  passed++
+  console.log('[L10] 离开引用锚点后的双向滚动进度保持通过')
+
+  // L11 真实指针点击重复加粗文字中间，验证源码落点而非渲染文本偏移。
+  const point = await readingWord.evaluate(el => {
+    const range = document.createRange()
+    range.setStart(el.firstChild, 2)
+    range.collapse(true)
+    const rect = range.getBoundingClientRect()
+    return { x: rect.left, y: rect.top + rect.height / 2 }
+  })
+  await page.mouse.move(point.x - 10, point.y)
+  await page.mouse.down()
+  await page.mouse.move(point.x + 10, point.y, { steps: 4 })
+  await page.mouse.up()
+  assert.equal((await probe()).internalMode, 'reading', '拖选不进入编辑')
+  assert.ok(await page.evaluate(() => window.getSelection().toString().length > 0))
+  await page.mouse.click(point.x, point.y)
+  await waitFor('临时 Live 取得焦点', popupDom, v => v.focusInEditor)
+  assert.equal(await page.evaluate(() => window.hoverEditorView().state.selection.main.head), offset)
+  assert.equal(await visible(liveLine), true)
+  await page.keyboard.type('T')
+  await waitFor('键入落在重复文字的正确位置', bModel, v => v.content[offset] === 'T')
+  await liveLine.click()
+  assert.equal((await probe()).internalMode, 'live', '编辑器内改落点不退出')
+  await title()
+  await waitFor('点顶栏回到阅读', probe, v => v.internalMode === 'reading' && !v.liveBound)
+  await waitFor('阅读视图显示新内容并保持可见', () => visible(readingWord.filter({ hasText: '重复T正文' })), Boolean)
+  assert.equal((await popupDom()).closeBtnVisible, false)
+  await page.locator('.vsidian-hover-popup').screenshot({ path: artifactPath(root, 'hoverLive/reading-return.jpg') })
   await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
   await waitFor('复位关闭', probe, (v) => v.open !== true, 1500)
   passed++
-  console.log(`[L9] 重开带选区记忆仍定位锚点 ${JSON.stringify(reopenedScroll)}`)
+  console.log('[L11] 单击加粗正文落光标、点顶栏退出通过')
+
+  // L12 两侧都只挂载部分正文；从阅读区滚动，定位不能依赖目标行已经在 DOM。
+  await page.evaluate(() => window.setHoverVirtualTarget())
+  await hoverPtr('live-wikilink', 'enter', 0)
+  await waitFor('重开仍是阅读', probe, v => v.state === 'content' && v.internalMode === 'reading')
+  const reader = page.locator('.vsidian-hover-popup-scroll')
+  await reader.hover()
+  await page.mouse.wheel(0, await reader.evaluate(el => el.scrollHeight / 2 - el.scrollTop))
+  const sample = await waitFor('虚拟阅读窗口到达中段', () => reader.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const block = [...el.querySelectorAll('.vsidian-reading-block')].find(block => {
+      const top = block.getBoundingClientRect().top - rect.top
+      return top >= 80 && top < 160
+    })
+    return { text: block?.textContent.trim(), top: el.scrollTop, height: el.scrollHeight }
+  }), v => /虚拟段落 [4-6]\d\d。/.test(v.text))
+  const middle = sample.text
+  const midLine = page.locator('.vsidian-hover-popup-live .cm-line').filter({ hasText: middle })
+  const midBlock = reader.locator('.vsidian-reading-block').filter({ hasText: middle })
+  const positions = [await relativeTop(midBlock)]
+  const virtualLiveTops = []
+  for (let round = 0; round < 5; round++) {
+    await toggle()
+    await waitFor('Live 显示阅读区的中段', () => visible(midLine), Boolean)
+    virtualLiveTops.push(await relativeTop(midLine))
+    await toggle()
+    await waitFor('切回阅读仍在中段', () => visible(midBlock), Boolean)
+    positions.push(await relativeTop(midBlock))
+  }
+  stable('虚拟阅读', positions)
+  stable('虚拟 Live', virtualLiveTops)
+  console.log('[L12] 虚拟长文相对位置 px', { positions, virtualLiveTops })
+  // 配对位置不能盖过用户的新滚动：先在阅读模式滚回开头，再在 Live 滚到文末。
+  await reader.evaluate(el => { el.scrollTop = 0 })
+  await waitFor('阅读首段可见', () => visible(reader.getByText('虚拟段落 1。', { exact: true })), Boolean)
+  await toggle()
+  const liveLines = page.locator('.vsidian-hover-popup-live .cm-line')
+  await waitFor('按新位置回到 Live 开头', () => visible(liveLines.filter({ hasText: '虚拟段落 1。' })), Boolean)
+  await page.evaluate(() => {
+    const el = window.hoverEditorView().scrollDOM
+    el.scrollTop = el.scrollHeight
+  })
+  await waitFor('Live 末段可见', () => visible(liveLines.filter({ hasText: '虚拟段落 1000。' })), Boolean)
+  await toggle()
+  await waitFor('按新位置回到阅读文末', () => visible(reader.getByText('虚拟段落 1000。', { exact: true })), Boolean)
+  await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+  await waitFor('关闭长文浮窗', probe, v => !v.open)
+  passed++
+  console.log(`[L12] 千段虚拟长文双向切换：${middle}`)
 
   // ---- 收尾断言：无页面错误、无编辑器泄漏 ----
   assert.deepEqual(errors, [], '页面无未捕获错误')

@@ -242,6 +242,7 @@ function pressEscape(): void {
 function setupLivePopup(h: Harness, opts?: { dirty?: boolean }): string {
   openPopup(h)
   respondHoverOk(h)
+  modeButton()!.click()
   const portId = respondBound(h, { dirty: opts?.dirty })
   return portId
 }
@@ -254,19 +255,22 @@ afterEach(() => {
 })
 
 describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态机', () => {
-  it('父模式 Live 时装载完成自动绑定端口并创建编辑器；occurrence 为引用位置语义键', () => {
+  it('父模式 Live 仍默认阅读，点击模式按钮才按引用位置绑定端口', () => {
     const h = makeHarness('live')
     openPopup(h)
     // 装载前不绑定（watch 固定是宿主 bind 校验前置；端口等装载完成）
     expect(h.sent.some((m) => m.kind === 'refEdit.bind')).toBe(false)
     respondHoverOk(h)
+    expect(hoverPopupProbe().internalMode).toBe('reading')
+    expect(h.sent.some((m) => m.kind === 'refEdit.bind')).toBe(false)
+    modeButton()!.click()
     const bind = lastBindRequest(h)
     expect(bind.occurrence).toBe('hover@10::目标笔记')
     expect(bind.fsPath).toBe(B_FS)
     const portId = respondBound(h)
     // 编辑器在浮窗 live 容器在场，Reading 容器隐藏
     const editor = popupEditor()
-    expect(editor, '装载 + Live 继承后浮窗内应创建编辑器').not.toBeNull()
+    expect(editor, '切换后浮窗内应创建编辑器').not.toBeNull()
     expect(liveContainer()!.style.display).not.toBe('none')
     expect(editor!.state.doc.toString()).toBe(TARGET_TEXT)
     // watch 身份 = 语义键（bind 校验的来源固定同源）
@@ -369,6 +373,7 @@ describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态�
     const anchorStart = text.indexOf('## 章节甲')
     openPopup(h)
     respondHoverOk(h, text, 5, { start: anchorStart, end: text.length })
+    modeButton()!.click()
     respondBound(h, { text })
     expect(popupEditor()!.state.selection.main.head, '首开光标落在引用起点').toBe(anchorStart)
     // 用户在浮窗内移动过光标（选区记忆建立）
@@ -384,15 +389,14 @@ describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态�
     expect(popupEditor()!.state.selection.main.head, '重开仍定位到引用起点').toBe(anchorStart)
   })
 
-  it('父面板模式切换联动：未手动覆盖的浮窗根跟随（Reading→Live 绑定端口）', () => {
+  it('父面板切换到 Live 不会把阅读浮窗变成编辑器', () => {
     const h = makeHarness('reading')
     openPopup(h)
     respondHoverOk(h)
     expect(popupEditor()).toBeNull()
     h.setParentMode('live')
-    const portId = respondBound(h)
-    expect(popupEditor(), '父切 Live 后浮窗根跟随进入内部 Live').not.toBeNull()
-    void portId
+    expect(hoverPopupProbe().internalMode).toBe('reading')
+    expect(h.sent.some((m) => m.kind === 'refEdit.bind')).toBe(false)
   })
 
   it('Live 在场时目标失效推送不重载 Reading（挂起；切回 Reading 时静默重载）', () => {
@@ -496,6 +500,24 @@ describe('P2-06 保活语义：dirty 抵抗普通关闭，干净沿用常规', (
     })
     vi.advanceTimersByTime(HOVER_POPUP_CLOSE_DELAY_MS * 2)
     expect(isHoverPopupOpen(), 'ack 落定后（B 仍干净）恢复常规关闭').toBe(false)
+  })
+
+  it('切回阅读等输入确认，随即刷新目标正文并清理编辑按钮', async () => {
+    const h = makeHarness('live')
+    const portId = setupLivePopup(h)
+    leaveEditInFlight(h)
+    pushDirty(h, true)
+    modeButton()!.click()
+    expect(popupEditor()).not.toBeNull()
+    h.manager.notifyPush({
+      kind: 'refEdit.push', portId, fsPath: B_FS,
+      message: { kind: 'edit.ack', seq: lastEditRequest(h).seq, ok: true, version: 6 },
+    })
+    await Promise.resolve()
+    expect(hoverPopupProbe().internalMode).toBe('reading')
+    expect(h.sent.filter(m => m.kind === 'hover.request')).toHaveLength(2)
+    expect(dirtyDot()).toBeNull()
+    expect(document.querySelector<HTMLElement>('.vsidian-hover-popup-close')!.style.display).toBe('none')
   })
 
   it('冲突暂停（suspended）保活：不吞输入也不销毁', () => {
@@ -650,6 +672,7 @@ describe('P2-06 生命周期边界', () => {
     const h = makeHarness('live')
     openPopup(h)
     respondHoverOk(h)
+    modeButton()!.click()
     expect(lastBindRequest(h)).toBeTruthy() // bind 已出站未应答
     mouseLeavePopup()
     vi.advanceTimersByTime(HOVER_POPUP_CLOSE_DELAY_MS)

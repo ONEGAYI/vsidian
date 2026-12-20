@@ -56,7 +56,7 @@ const LONG_TARGET_TEXT = [
   '',
   '定位章节正文段。',
   '',
-  ...Array.from({ length: 30 }, (_, i) => `后置第 ${i + 1} 段正文，给锚点定位留出滚动余量。`),
+  ...Array.from({ length: 30 }, (_, i) => `后置第 ${i + 1} 段**重复正文**，给锚点定位留出滚动余量。`),
   '',
   '## 定位章节之后',
   '',
@@ -226,6 +226,13 @@ function mainView(): EditorView | null {
 }
 
 Object.assign(window, {
+  setHoverVirtualTarget() {
+    hoverRange = null
+    bModel.content = Array.from({ length: 1000 }, (_, i) => `虚拟段落 ${i + 1}。`).join('\n\n')
+    bModel.savedContent = bModel.content
+    bModel.ver++
+    bModel.dirty = false
+  },
   /** L9 锚点定位回归：把 B 目标切成带章节区间的长文 */
   setHoverAnchorTarget(): number {
     hoverRange = {
@@ -263,7 +270,7 @@ Object.assign(window, {
       headingOffsetFromTop: box === null ? null : Math.round(box.top - clip.top),
     }
   },
-  /** 装配父文档并切模式（Live 起步——内部模式继承验证的默认父态） */
+  /** 装配父文档并切模式 */
   initHoverLiveDoc(text: string, mode: 'live' | 'reading') {
     controller.handleHostMessage({
       kind: 'init', sessionId: 'hover-live-itest', docUri: DOC_URI, version: 1, text,
