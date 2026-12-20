@@ -1950,9 +1950,13 @@ async function verifyPlainTyping(measureLatency) {
 }
 
 // 直接采窄画布的像素，位置预期来自同帧地图窗口，不从 Git 标记计划回读。
-async function gitSample(page) {
-  return page.evaluate(() => {
+async function gitSample(page, previewLine) {
+  // 字体或主题变化可能暂时清空缩印。只等目标预览，取同一帧的几何与像素，不等颜色断言成立。
+  const read = line => {
     const paint = window.minimapFixture.paint()
+    const span = line === undefined ? undefined : paint?.renderedSpans.find(s =>
+      s.origin === 'preview' && s.fromLine <= line && line <= s.toLine)
+    if (line !== undefined && !span) return false
     const el = document.querySelector('.vsidian-minimap-git')
     const colors = {}
     if (el) {
@@ -1968,8 +1972,15 @@ async function gitSample(page) {
         color.count++
       }
     }
-    return { paint, colors }
-  })
+    return { paint, colors, span }
+  }
+  if (previewLine === undefined) return page.evaluate(read)
+  const sample = await page.waitForFunction(read, previewLine)
+  try {
+    return await sample.jsonValue()
+  } finally {
+    await sample.dispose()
+  }
 }
 
 const added = '18,155,79', modified = '32,131,224', deleted = '219,53,67'
@@ -2185,9 +2196,16 @@ async function verifyGitCompression() {
       ])
     })
     await spanAt(page, 150, 'preview')
-    // 上方缩印可能在两次浏览器调用间重排；用采集 Git 像素同一帧的公式位置。
-    const ink = await gitSample(page)
-    const span = ink.paint.renderedSpans.find(s => s.fromLine <= 150 && 150 <= s.toLine && s.origin === 'preview')
+    // 让一次真实的字体加载落在首次预览与 Git 取样之间，覆盖缩印失效后重建的窗口。
+    const loaded = await page.evaluate(async () => {
+      const faces = await document.fonts.load('16px KaTeX_Fraktur')
+      await document.fonts.ready
+      await new Promise(requestAnimationFrame)
+      return faces.length
+    })
+    assert.ok(loaded > 0, '加载用于触发缩印重建的 KaTeX 字体')
+    const ink = await gitSample(page, 150)
+    const { span } = ink
     assert.ok(span, '采集像素时公式缩印仍在场')
     assert.deepEqual([span.fromLine, span.toLine], [80, 279])
     assert.ok(span.height > 1 && span.height * 2 * 3 / 200 < 0.5)
