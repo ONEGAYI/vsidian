@@ -51,6 +51,7 @@ const REQUIRED_EXTENSION = [
   'out/webview/katex.min.js',
   'out/webview/settings.js',
   'out/webview/settings.css',
+  'out/webview/editorThemePreview.js',
   // #621 T01 PDF 导出模态产物（缺失时导出命令打开的模态不可用）
   'out/webview/pdfexport.js',
   'out/webview/pdfexport.css',
