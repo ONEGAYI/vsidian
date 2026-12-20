@@ -454,6 +454,39 @@ try {
   passed++
   console.log(`[L12] 千段虚拟长文双向切换：${middle}`)
 
+  // L13 绑定往返期间另一窗口修改目标；不能在旧偏移上取得输入焦点。
+  await page.evaluate(() => window.setHoverVirtualTarget('原来的文字'))
+  await hoverPtr('live-wikilink', 'enter', 0)
+  await waitFor('阅读原文', probe, v => v.state === 'content')
+  await page.evaluate(() => window.prependOnNextBind('新增的段落\n\n'))
+  await reader.getByText('原来的文字', { exact: true }).click({ position: { x: 13, y: 10 } })
+  await waitFor('绑定后按新文本刷新阅读', () => visible(reader.locator('.vsidian-reading-block').filter({ hasText: '新增的段落' })), Boolean)
+  assert.equal((await probe()).liveBound, false)
+  await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+  await waitFor('关闭新文本浮窗', probe, v => !v.open)
+  passed++
+
+  // L14 同一列表块中，一条很长的隐藏 URL 不应把后面项目的定位拉向开头。
+  await page.evaluate(() => window.setHoverVirtualTarget(Array.from({ length: 100 }, (_, i) =>
+    i === 1 ? '- [短标签](https://example.com/' + 'a'.repeat(4000) + ')' : `- 列表项 ${i + 1}。`).join('\n')))
+  await hoverPtr('live-wikilink', 'enter', 0)
+  const item = n => reader.locator('li').filter({ hasText: `列表项 ${n}。` })
+  await item(50).evaluate(el => el.scrollIntoView({ block: 'center' }))
+  assert.ok(await visible(item(50)))
+  await toggle()
+  await waitFor('列表切 Live 仍在第 50 项', () => visible(liveLines.filter({ hasText: '列表项 50。' })), Boolean)
+  await page.evaluate(() => {
+    const view = window.hoverEditorView()
+    const pos = view.state.doc.toString().indexOf('列表项 75。')
+    view.scrollDOM.scrollTop = view.lineBlockAt(pos).top - 100
+  })
+  await waitFor('Live 滚至第 75 项', () => visible(liveLines.filter({ hasText: '列表项 75。' })), Boolean)
+  await toggle()
+  await waitFor('切回阅读保留第 75 项', () => visible(item(75)), Boolean)
+  await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+  await waitFor('关闭列表浮窗', probe, v => !v.open)
+  passed++
+
   // ---- 收尾断言：无页面错误、无编辑器泄漏 ----
   assert.deepEqual(errors, [], '页面无未捕获错误')
   const editorCount = await page.evaluate(() => window.hoverLiveEditorCount())

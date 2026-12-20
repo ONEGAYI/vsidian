@@ -565,7 +565,7 @@ export class RefContentMount {
   /** 跨模式用源码位置，同模式回程用原视口像素位置。 */
   readingTop(): number | null {
     const box = this.options.scrollEl.getBoundingClientRect()
-    const band = this.view?.sourceBandAtY(box.top)
+    const band = this.view?.sourceBandAtY(box.top, 'item')
     return band ? band.from + Math.round((band.to - band.from) * band.fraction) : null
   }
 
@@ -582,7 +582,7 @@ export class RefContentMount {
     this.view.updateNow()
     if (typeof position === 'number') {
       this.view.alignSourceOffset(position, (from, to) =>
-        Math.max(0, Math.min(1, (position - from) / Math.max(1, to - from))), 0)
+        Math.max(0, Math.min(1, (position - from) / Math.max(1, to - from))), 'top')
     } else {
       this.writeScrollTop(position === 'start' ? 0 : this.options.scrollEl.scrollHeight)
     }

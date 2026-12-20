@@ -847,7 +847,7 @@ export class VirtualReadingView {
   }
 
   /** 源码视口采样：只在挂载窗口内二分，保留块内的实际垂直比例。 */
-  sourceBandAtY(y: number): { from: number; to: number; fraction: number } | null {
+  sourceBandAtY(y: number, granularity: 'block' | 'item' = 'block'): { from: number; to: number; fraction: number } | null {
     if (!this.mounted) return null
     let { first: lo, last: hi } = this.mounted
     while (lo < hi) {
@@ -856,26 +856,49 @@ export class VirtualReadingView {
       else hi = mid
     }
     const block = this.blocks[lo]!
-    const box = this.elements.get(lo)!.getBoundingClientRect()
+    const root = this.elements.get(lo)!
+    // 一整个列表只有一个虚拟块。隐藏的链接目标可能占掉大半源码，
+    // 浮窗切换时按实际可见列表项定位；缩略图仍按整块采样。
+    if (granularity === 'item' && block.kind === 'list' && block.itemAnchors?.length) {
+      const items = root.querySelectorAll<HTMLElement>('li[data-vsidian-src-start]')
+      let start = 0, end = items.length
+      while (start < end) {
+        const mid = (start + end) >>> 1
+        if (items[mid]!.getBoundingClientRect().top <= y) start = mid + 1
+        else end = mid
+      }
+      const item = items[Math.max(0, start - 1)]
+      if (item) return { from: Number(item.dataset.vsidianSrcStart), to: Number(item.dataset.vsidianSrcEnd), fraction: 0 }
+    }
+    const box = root.getBoundingClientRect()
     return { from: block.start, to: block.end, fraction: Math.min(1, Math.max(0, (y - box.top) / Math.max(1, box.height))) }
   }
 
   /** 在视口中部显示源码位置，不改变阅读折叠、查找或已有定位锚的语义。 */
   centerSourceOffset(offset: number, fractionOf: (from: number, to: number) => number): void {
-    this.alignSourceOffset(offset, fractionOf, this.scrollEl.clientHeight / 2)
+    this.alignSourceOffset(offset, fractionOf, 'center')
   }
 
-  alignSourceOffset(offset: number, fractionOf: (from: number, to: number) => number, inset: number): void {
+  alignSourceOffset(offset: number, fractionOf: (from: number, to: number) => number, align: 'top' | 'center'): void {
     const index = blockIndexForOffset(this.blocks, offset)
     if (index === null) return
     this.locateSnap = null
     const block = this.blocks[index]!
     const fraction = fractionOf(block.start, block.end)
+    const inset = align === 'center' ? this.scrollEl.clientHeight / 2 : 0
     if (!this.elements.has(index)) {
       this.setContentScrollTop(this.tops[index]! + this.heights[index]! * fraction - inset)
       this.updateNow()
     }
-    const box = this.elements.get(index)?.getBoundingClientRect()
+    const root = this.elements.get(index)
+    if (root && align === 'top' && block.kind === 'list') {
+      const item = root.querySelector<HTMLElement>(`li[data-vsidian-src-start="${this.anchorStartFor(offset)}"]`)
+      if (item) {
+        this.scrollEl.scrollTop += item.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top
+        return
+      }
+    }
+    const box = root?.getBoundingClientRect()
     if (box) this.scrollEl.scrollTop += box.top + box.height * fraction - this.scrollEl.getBoundingClientRect().top - inset
   }
 

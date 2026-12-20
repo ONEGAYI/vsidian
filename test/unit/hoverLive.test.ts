@@ -2,7 +2,7 @@
 // - 浮窗根 B 接入 EmbedCardManager 的目标编辑端口（与正文嵌入同一
 //   requestClose/save/dirty 链路，不另造）：bind occurrence = 引用位置
 //   语义键（跨开合稳定），装载成功且生效 Live 才绑定端口、创建编辑器
-// - 内部模式默认跟随根面板模式（notifyParentModeChanged 联动），手动
+// - 浮窗默认阅读（不随根面板模式切换），手动
 //   切换按引用位置记忆；重开恢复模式与选区（无需编辑器常驻）
 // - 浮窗头部 chrome：保存/模式/关闭入口与 dirty `·` 圆点（hover-popup
 //   类名族；干净态无圆点节点）
@@ -32,6 +32,8 @@ import {
   HOVER_POPUP_CLOSE_DELAY_MS,
 } from '../../src/webview/hoverPopup'
 import { EditorView } from '@codemirror/view'
+import { splitReadingBlocks } from '../../src/webview/readingBlocks'
+import { readingSourceCaret } from '../../src/webview/readingFind'
 
 installLocale('zh-cn', zhCn)
 
@@ -255,6 +257,16 @@ afterEach(() => {
 })
 
 describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态机', () => {
+  it('行内 HTML 可见文字不匹配同名开标签和属性', () => {
+    const text = '正文<span class="span">span</span>结尾'
+    const block = splitReadingBlocks(text)[0]!
+    const root = document.createElement('div')
+    root.innerHTML = block.html
+    const target = root.querySelector('span')!.firstChild as Text
+    expect(readingSourceCaret(root, block, text, target, 2)).toBe(text.indexOf('>span') + 3)
+    expect(readingSourceCaret(root, block, text, target, 4)).toBe(text.indexOf('</span>'))
+  })
+
   it('父模式 Live 仍默认阅读，点击模式按钮才按引用位置绑定端口', () => {
     const h = makeHarness('live')
     openPopup(h)
@@ -535,6 +547,29 @@ describe('P2-06 保活语义：dirty 抵抗普通关闭，干净沿用常规', (
 })
 
 describe('P2-06 Esc 分层与显式关闭链路（复用 P2-05 三项确认）', () => {
+  it.each(['先切换再退出', '先退出再切换', '退出查询期间切换'])('%s：切换不能抢先销毁待确认的编辑器', async order => {
+    const h = makeHarness('live')
+    const portId = setupLivePopup(h)
+    const view = popupEditor()
+    leaveEditInFlight(h)
+    pushDirty(h, true)
+    if (order === '先切换再退出') modeButton()!.click()
+    pressEscape()
+    if (order === '先退出再切换') modeButton()!.click()
+    ackEdit(h, portId, 6)
+    await Promise.resolve()
+    const query = h.sent.find(m => m.kind === 'refEdit.close.query')
+    if (!query || query.kind !== 'refEdit.close.query') throw new Error('未查询关闭状态')
+    if (order === '退出查询期间切换') modeButton()!.click()
+    expect(h.sent.some(m => m.kind === 'refEdit.unbind')).toBe(false)
+    h.manager.notifyCloseState({
+      kind: 'refEdit.close.state', reqId: query.reqId, fsPath: B_FS, dirty: true, version: 6, relPath: '目标笔记.md',
+    })
+    document.querySelector<HTMLButtonElement>(`.${DIALOG_CANCEL}`)!.click()
+    expect(popupEditor()).toBe(view)
+    expect(dirtyDot()).not.toBeNull()
+  })
+
   it('Esc（焦点不在编辑器）+ dirty：出站 close.query → 三项模态；保存并关闭后退出编辑并关浮窗', () => {
     vi.useFakeTimers()
     const h = makeHarness('live')

@@ -2,6 +2,8 @@ import type { FindMatch } from './findSession'
 import { FIND_CLASS_NAMES } from './findSession'
 import { hasReadingReference, type ReadingBlock } from './readingBlocks'
 import { markdownTreeParser } from '../shared/markdownDoc'
+import { Text as SourceText } from '@codemirror/state'
+import { inlineHtmlFragmentsOfTree, matchHtmlTagAt } from '../shared/htmlInline'
 import { stripHtmlComments } from './htmlComment'
 import { stripBlockIdMarks } from './blockIdStrip'
 import { scanMathRanges } from '../shared/math'
@@ -62,7 +64,18 @@ function sourceProjection(block: ReadingBlock, fullText: string): Projection {
     const masked = chars.join('')
     const unresolved: { from: number; to: number }[] = []
     const isUnresolved = (from: number) => unresolved.some(range => range.from <= from && from < range.to)
-    markdownTreeParser.parse(masked).iterate({ enter(node) {
+    const tree = markdownTreeParser.parse(masked)
+    // 只排除实际渲染的标签，保留代码、转义和未配对标签中的字面文字。
+    if (masked.includes('<')) {
+      for (const { from, to } of inlineHtmlFragmentsOfTree(tree, SourceText.of(masked.split('\n')))) {
+        for (let pos = from; pos < to;) {
+          const tag = matchHtmlTagAt(masked, pos, to)
+          if (tag) remove(pos, tag.end)
+          pos = tag?.end ?? pos + 1
+        }
+      }
+    }
+    tree.iterate({ enter(node) {
       if (node.name === 'LinkReference') {
         const accepted = block.referenceDefinitions?.some(range =>
           range.from <= block.start + node.from && block.start + node.to <= range.to)
@@ -174,6 +187,7 @@ function* projectedNodes(el: HTMLElement, projection: Projection) {
 export function readingSourceCaret(
   el: HTMLElement, block: ReadingBlock, fullText: string, target: Text, offset: number,
 ): number | null {
+  if (block.kind === 'html') return null // 块级 HTML 渲染区保留原生交互
   const projection = sourceProjection(block, fullText)
   for (const { node, positions } of projectedNodes(el, projection)) {
     if (node !== target) continue

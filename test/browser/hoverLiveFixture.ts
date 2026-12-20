@@ -87,6 +87,7 @@ function applyTo(text: string, changes: SerChange[]): string {
 }
 
 let bindSeq = 0
+let prependOnBind = ''
 const ports = new Map<string, boolean>()
 
 function bPush(portId: string, message: Parameters<typeof controller.handleHostMessage>[0]): void {
@@ -120,6 +121,11 @@ async function fakeHostHandle(message: WebviewToHost): Promise<void> {
       return
     }
     case 'refEdit.bind': {
+      if (prependOnBind) {
+        bModel.content = prependOnBind + bModel.content
+        bModel.ver++
+        prependOnBind = ''
+      }
       const portId = `refport-hover-${++bindSeq}`
       ports.set(portId, true)
       controller.handleHostMessage({
@@ -226,9 +232,10 @@ function mainView(): EditorView | null {
 }
 
 Object.assign(window, {
-  setHoverVirtualTarget() {
+  prependOnNextBind(text: string) { prependOnBind = text },
+  setHoverVirtualTarget(text?: string) {
     hoverRange = null
-    bModel.content = Array.from({ length: 1000 }, (_, i) => `虚拟段落 ${i + 1}。`).join('\n\n')
+    bModel.content = text ?? Array.from({ length: 1000 }, (_, i) => `虚拟段落 ${i + 1}。`).join('\n\n')
     bModel.savedContent = bModel.content
     bModel.ver++
     bModel.dirty = false

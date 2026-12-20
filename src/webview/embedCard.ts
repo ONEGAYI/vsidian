@@ -453,7 +453,7 @@ interface EmbedEntry {
   /** P2-06 浮窗根宿主回调（mountPopupRoot 注入、session.close 清空——
    *  浮窗关闭后不得再触达其 DOM/意图） */
   popupHost: {
-    temporaryCaret?: { at: number; inset: number }
+    temporaryCaret?: { at: number; inset: number; source: string }
     pendingReturn?: boolean
     viewport?: number | 'start' | 'end'
     /** 同一次打开中配对两种排版的精确位置；只有离开此位置才重新跨模式投影。 */
@@ -1219,7 +1219,7 @@ export class EmbedCardManager {
             (!start || start.x !== event.clientX || start.y !== event.clientY))) return
       const at = content.sourceCaretAt(event.clientX, event.clientY)
       if (at === null) return
-      host.temporaryCaret = { at, inset: event.clientY - args.scrollEl.getBoundingClientRect().top }
+      host.temporaryCaret = { at, inset: event.clientY - args.scrollEl.getBoundingClientRect().top, source: entry.loaded.text }
       this.applyInternalMode(entry)
     })
     this.refreshModeChrome(handle)
@@ -1880,7 +1880,8 @@ export class EmbedCardManager {
     }
     const host = entry.popupHost
     if (host && this.effectiveMode(entry) === 'live') {
-      if (entry.live?.suspended) return
+      if (entry.live?.suspended || entry.pendingCloseIntent || this.closePendingQuery?.entry === entry ||
+          this.closeDialogBelongsTo(entry)) return
       if (entry.live?.instance?.hasPendingLocalInput()) {
         host.pendingReturn = true
         return
@@ -1903,10 +1904,10 @@ export class EmbedCardManager {
     const popup = entry.popupHost
     const view = popup && mode === 'reading' ? entry.live?.instance?.getView() : null
     const pair = popup?.scrollPair
-    const samePosition = pair && view && pair.version === entry.live?.lastSeenVersion &&
-      (pair.liveTop === undefined || pair.liveTop === view.scrollDOM.scrollTop)
+    const samePosition = pair && view && (entry.live?.initialLocation === 'pending' ||
+      (pair.version === entry.live?.lastSeenVersion && (pair.liveTop === undefined || pair.liveTop === view.scrollDOM.scrollTop)))
     const position = samePosition ? { scrollTop: pair.readingTop } : popupLiveTop(view)
-    const snapshot = view?.scrollSnapshot()
+    const snapshot = entry.live?.initialLocation === 'pending' ? undefined : view?.scrollSnapshot()
     for (const handle of handles) {
       if (popup && mode === 'live' && entry.loaded && !entry.live && handle.scrollEl.clientHeight > 0) {
         const readingTop = handle.scrollEl.scrollTop
@@ -2431,6 +2432,14 @@ export class EmbedCardManager {
           live.lastSeenVersion = Math.max(live.lastSeenVersion, message.message.version)
           if (!inst) {
             continue
+          }
+          // 阅读点击和绑定之间目标可能被另一个编辑器改写。两端均为 LF 全文，
+          // 变更后无可靠的偏移映射，回到最新阅读视图而不把输入焦点交给旧位置。
+          if (live.initialLocation === 'pending' && entry.popupHost?.temporaryCaret &&
+              entry.popupHost.temporaryCaret.source !== message.message.text) {
+            entry.pendingReadingRefresh = true
+            this.toggleMode(entry)
+            return
           }
           inst.handleFullSync(message.message.version, message.message.text, {
             source: 'init',
@@ -3131,6 +3140,8 @@ export class EmbedCardManager {
       return // 已有意图在处理（模态在场 / 他 entry 的 query 在途）；同 entry
       // 的在途 query 允许覆盖重发（宿主目标装载失败等无回包形态可自愈）
     }
+    // 显式退出优先于等待同一笔输入落定的模式切换，避免提前解绑吞掉确认。
+    if (entry.popupHost) entry.popupHost.pendingReturn = false
     if (live.instance?.hasPendingLocalInput()) {
       // IME 组合中／写入未 ack：先保留实例不吞输入，落定后重入检查最新
       // dirty（不把未提交输入误报已保存）。意图仍活着（pendingCloseIntent
