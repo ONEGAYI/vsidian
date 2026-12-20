@@ -257,6 +257,19 @@ afterEach(() => {
 })
 
 describe('P2-06 悬停浮窗根引用内部 Live：端口接入与模式状态机', () => {
+  it('自动标题不参与源码匹配，正文和显式标题不会命中 Callout 声明', () => {
+    for (const title of ['', ' note']) {
+      const text = `> [!note]${title}\n> **note** **note**`
+      const block = splitReadingBlocks(text)[0]!
+      const root = document.createElement('div')
+      root.innerHTML = block.html
+      const heading = root.querySelector('.callout-title-inner')!.firstChild as Text
+      const body = root.querySelector('strong')!.firstChild as Text
+      expect(readingSourceCaret(root, block, text, heading, 2)).toBe(title ? 12 : null)
+      expect(readingSourceCaret(root, block, text, body, 2)).toBe(text.indexOf('**note') + 4)
+    }
+  })
+
   it('行内 HTML 可见文字不匹配同名开标签和属性', () => {
     const text = '正文<span class="span">span</span>结尾'
     const block = splitReadingBlocks(text)[0]!

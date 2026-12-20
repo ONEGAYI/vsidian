@@ -4,6 +4,7 @@ import { hasReadingReference, type ReadingBlock } from './readingBlocks'
 import { markdownTreeParser } from '../shared/markdownDoc'
 import { Text as SourceText } from '@codemirror/state'
 import { inlineHtmlFragmentsOfTree, matchHtmlTagAt } from '../shared/htmlInline'
+import { calloutOfBlockquote } from './liveDecorations'
 import { stripHtmlComments } from './htmlComment'
 import { stripBlockIdMarks } from './blockIdStrip'
 import { scanMathRanges } from '../shared/math'
@@ -22,7 +23,7 @@ const hiddenMarks = new Set([
   'CodeMark', 'CodeInfo', 'ListMark', 'QuoteMark', 'TaskMarker', 'TableDelimiter', 'LinkTitle',
 ])
 const ignoredText = 'button, svg, .katex, .vsidian-mermaid, .vsidian-embed-card, ' +
-  '.vsidian-code-card-header'
+  '.vsidian-code-card-header, [data-vsidian-generated-title]'
 
 function sourceProjection(block: ReadingBlock, fullText: string): Projection {
   const cached = projections.get(block)
@@ -65,9 +66,11 @@ function sourceProjection(block: ReadingBlock, fullText: string): Projection {
     const unresolved: { from: number; to: number }[] = []
     const isUnresolved = (from: number) => unresolved.some(range => range.from <= from && from < range.to)
     const tree = markdownTreeParser.parse(masked)
+    let doc: SourceText | undefined
+    const sourceDoc = () => doc ??= SourceText.of(masked.split('\n'))
     // 只排除实际渲染的标签，保留代码、转义和未配对标签中的字面文字。
     if (masked.includes('<')) {
-      for (const { from, to } of inlineHtmlFragmentsOfTree(tree, SourceText.of(masked.split('\n')))) {
+      for (const { from, to } of inlineHtmlFragmentsOfTree(tree, sourceDoc())) {
         for (let pos = from; pos < to;) {
           const tag = matchHtmlTagAt(masked, pos, to)
           if (tag) remove(pos, tag.end)
@@ -76,6 +79,11 @@ function sourceProjection(block: ReadingBlock, fullText: string): Projection {
       }
     }
     tree.iterate({ enter(node) {
+      // 自动标题没有源字符，声明本身也不显示；两端都跳过才能区分同名标题与正文。
+      if (node.name === 'Blockquote') {
+        const callout = calloutOfBlockquote(sourceDoc(), node.node)
+        if (callout) remove(callout.markerFrom, callout.markerFrom + callout.decl.markerTo)
+      }
       if (node.name === 'LinkReference') {
         const accepted = block.referenceDefinitions?.some(range =>
           range.from <= block.start + node.from && block.start + node.to <= range.to)

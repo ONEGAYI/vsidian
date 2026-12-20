@@ -374,13 +374,14 @@ try {
   console.log('[L10] 离开引用锚点后的双向滚动进度保持通过')
 
   // L11 真实指针点击重复加粗文字中间，验证源码落点而非渲染文本偏移。
-  const point = await readingWord.evaluate(el => {
+  const pointInWord = word => word.evaluate(el => {
     const range = document.createRange()
     range.setStart(el.firstChild, 2)
     range.collapse(true)
     const rect = range.getBoundingClientRect()
     return { x: rect.left, y: rect.top + rect.height / 2 }
   })
+  const point = await pointInWord(readingWord)
   await page.mouse.move(point.x - 10, point.y)
   await page.mouse.down()
   await page.mouse.move(point.x + 10, point.y, { steps: 4 })
@@ -485,6 +486,38 @@ try {
   await waitFor('切回阅读保留第 75 项', () => visible(item(75)), Boolean)
   await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
   await waitFor('关闭列表浮窗', probe, v => !v.open)
+  passed++
+
+  // L15 自动标题没有源码字符；显式标题、正文同名时都应写到实际命中的文字。
+  const repeated = '**Note** **Note** **Note**'
+  for (const [label, text, selector, expected] of [
+    ['自动标题后的正文', '> [!note]\n> ' + repeated, '.callout-content strong', 16],
+    ['显式标题后的正文', '> [!note] Note\n> ' + repeated, '.callout-content strong', 21],
+    ['显式标题本身', '> [!note] note\n> ' + repeated, '.callout-title-inner', 12],
+    ['普通重复文字', repeated, 'strong', 4],
+  ]) {
+    await page.evaluate(value => window.setHoverVirtualTarget(value), text)
+    await hoverPtr('live-wikilink', 'enter', 0)
+    await waitFor('阅读重复文字', probe, v => v.state === 'content')
+    if (label === '自动标题后的正文') {
+      const heading = await pointInWord(reader.locator('.callout-title-inner'))
+      await page.mouse.click(heading.x, heading.y)
+      assert.equal((await probe()).internalMode, 'reading', '派生标题不可落光标')
+    }
+    const hit = await pointInWord(reader.locator(selector).first())
+    await page.mouse.click(hit.x, hit.y)
+    await waitFor('临时编辑落点', popupDom, v => v.focusInEditor)
+    const head = await page.evaluate(() => window.hoverEditorView().state.selection.main.head)
+    await page.keyboard.type('T')
+    const edited = await waitFor('目标文档接收输入', bModel, v => v.content !== text)
+    assert.deepEqual({ head, text: edited.content }, {
+      head: expected, text: text.slice(0, expected) + 'T' + text.slice(expected),
+    }, label)
+    await title()
+    await waitFor('退出临时编辑', probe, v => !v.liveBound)
+    await page.evaluate(() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+    await waitFor('关闭重复文字浮窗', probe, v => !v.open)
+  }
   passed++
 
   // ---- 收尾断言：无页面错误、无编辑器泄漏 ----
