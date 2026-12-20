@@ -20,7 +20,8 @@
 // kebab-case reason 码（+ 英文 detail），不给最终用户界面文案——组件作者
 // 的排障文案归宿主输出通道日志（英文拼接）。
 import { normalizeChord, bindingPolicyProblem } from './keybindings'
-import { CONTEXT_MENU_ICON_KEYS, type MenuPredicate } from './contextMenu'
+import { CONTEXT_MENU_ICON_KEYS } from './contextMenuIcons'
+import type { MenuPredicate } from './contextMenu'
 import type { BindingMode } from './keybindings'
 
 /** 命令局部 ID 合法形态：字母/数字/下划线/连字符，1–64 字符（禁点号——
