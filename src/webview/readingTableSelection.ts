@@ -34,9 +34,10 @@ export class ReadingTableSelection {
     doc.defaultView!.addEventListener('blur', () => { if (!this.menuActive) this.clear() }, { signal })
     doc.defaultView!.addEventListener('focus', () => { this.menuActive = false }, { signal })
     root.addEventListener('focusout', this.onFocusOut, { signal })
-    root.addEventListener('keydown', this.onKeyDown, { signal })
     root.addEventListener('dragstart', this.onDragStart, { signal })
-    // 无原生选区时，VS Code 回发的 execCommand('copy') 以 body 为目标。
+    // 无原生选区时，VS Code 回发的 execCommand('copy') 以 body 为目标；
+    // 菜单关闭后焦点也可能停在 body，Esc 必须与复制使用相同的归属判断。
+    doc.addEventListener('keydown', this.onKeyDown, { signal })
     doc.addEventListener('copy', this.onCopy, { signal })
   }
 
@@ -184,23 +185,29 @@ export class ReadingTableSelection {
     if (!this.root.contains(event.relatedTarget as Node | null)) this.clear()
   }
 
+  private ownsEvent(event: Event): boolean {
+    if (!this.selected || event.defaultPrevented) return false
+    const { table } = this.selected
+    const doc = this.root.ownerDocument
+    const ownsTarget = (target: EventTarget | null) => target === doc.body || target === this.root ||
+      (target instanceof Element && table.contains(target) &&
+        !target.closest('input, textarea, button, select, [contenteditable="true"], .vsidian-embed-card'))
+    return ownsTarget(event.target) && ownsTarget(doc.activeElement)
+  }
+
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && this.selected) {
+    if (event.key === 'Escape' && this.ownsEvent(event)) {
       this.clear()
       event.preventDefault()
     }
   }
 
   private readonly onCopy = (event: ClipboardEvent): void => {
-    if (!this.selected || !event.clipboardData || event.defaultPrevented) return
+    if (!this.selected || !event.clipboardData || !this.ownsEvent(event)) return
     const { table, region } = this.selected
     const doc = this.root.ownerDocument
-    // 不抢占其他控件的复制，也不覆盖尚未来得及触发 selectionchange 的新选字。
+    // 不覆盖尚未来得及触发 selectionchange 的新选字。
     if (!this.anchor && !doc.getSelection()?.isCollapsed) return
-    const ownsCopy = (target: EventTarget | null) => target === doc.body || target === this.root ||
-      (target instanceof Element && table.contains(target) &&
-        !target.closest('input, textarea, button, select, [contenteditable="true"], .vsidian-embed-card'))
-    if (!ownsCopy(event.target) || !ownsCopy(doc.activeElement)) return
     const rows = readReadingTableCells(table, this.sourceText())
       .slice(region.rowFrom, region.rowTo + 1).map(row => row.slice(region.columnFrom, region.columnTo + 1))
     event.clipboardData.setData('text/plain', serializeTableRegionCells(rows, 'reading'))

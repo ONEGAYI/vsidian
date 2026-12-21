@@ -217,16 +217,27 @@ try {
 
   const table = ['before table', '', '| Name | Value |', '| --- | --- |', '| begin | end |', '', ...rows.slice(0, 200).flatMap(s => [s, ''])].join('\n')
   const selectedRow = '| begin | end |\n| --- | --- |'
-  async function selectRow(page) {
+  async function dragRow(page) {
     const start = await point(page.locator(root + ' td').first(), 2)
     const end = await point(page.locator(root + ' td').nth(1), 2)
     await down(page, start)
     await page.mouse.move(end.x, end.y, { steps: 4 })
+    return end
+  }
+  async function selectRow(page) {
+    const end = await dragRow(page)
     await page.mouse.up()
     await settle(page)
     assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 2)
     return end
   }
+  await scenario('指针取消只撤销进行中的阅读格区拖选', async page => {
+    await dragRow(page)
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 2)
+    await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointercancel')))
+    await page.mouse.up()
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
+  }, table)
   await scenario('阅读格区接住 VS Code 拦截 Ctrl/Cmd+C 后回发的复制命令', async page => {
     await selectRow(page)
     await page.evaluate(() => {
@@ -251,13 +262,15 @@ try {
     await page.keyboard.press('Escape')
     assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
   }, table)
-  await scenario('右键菜单暂时移走 Webview 焦点，返回的复制命令仍只复制高亮格', async page => {
+  async function openRowMenu(page) {
     const end = await selectRow(page)
     await page.evaluate(() => {
+      document.getElementById('app').style.setProperty('--vscode-focusBorder', 'rgb(40, 98, 181)')
       window.addEventListener('contextmenu', e => {
         if (e.defaultPrevented) return
         e.preventDefault()
         window.menuOpened = true
+        document.dispatchEvent(new PointerEvent('pointercancel'))
         document.activeElement.blur()
         window.dispatchEvent(new Event('blur'))
       }, { once: true })
@@ -266,10 +279,24 @@ try {
     await settle(page)
     assert.ok(await page.evaluate(() => window.menuOpened))
     assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 2)
+    assert.deepEqual(await page.locator(root + ' td').first().evaluate(cell => {
+      const edge = getComputedStyle(cell, '::after')
+      return [edge.borderLeftWidth, edge.borderLeftColor, edge.borderTopWidth]
+    }), ['2px', 'rgb(40, 98, 181)', '2px'], '菜单移焦期间仍绘制主题色外框')
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  }
+  await scenario('右键菜单暂时移走 Webview 焦点，返回的复制命令仍只复制高亮格', async page => {
+    await openRowMenu(page)
     assert.equal((await readCopy(page, true, null)).text, selectedRow)
     await page.evaluate(() => window.dispatchEvent(new Event('blur')))
     assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
+  }, table)
+  await scenario('右键菜单关闭后焦点留在 body，Esc 仍能清框并归还复制', async page => {
+    await openRowMenu(page)
+    assert.ok(await page.evaluate(() => document.activeElement === document.body))
+    await page.keyboard.press('Escape')
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
+    assert.equal((await readCopy(page, false, null)).text, 'sentinel')
   }, table)
   await scenario('跨格交给格区，回首格/拖出转线性，表外扫入不激活，长选不扩大到整表', async page => {
     const start = await point(page.locator(root + ' td').first(), 2)
