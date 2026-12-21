@@ -16,7 +16,7 @@ import {
 import type { MinimapPaintProbe } from '../shared/protocol'
 import { MINIMAP_ENABLED_DEFAULT } from '../shared/settings'
 import { calloutFoldField, calloutFoldSpansCached, effectiveCalloutFolds } from './calloutFold'
-import { highlightCodeRanges, HIGHLIGHT_MAX_LINES } from './codeHighlight'
+import { highlightCode, HIGHLIGHT_MAX_LINES } from './codeHighlight'
 import type { FindMatch } from './findSession'
 import { foldableSpansCached, headingFoldField } from './headingFold'
 import { liveDecorationsField } from './liveDecorations'
@@ -120,7 +120,8 @@ function highlightFenceSlice(doc: Text, fence: FenceSpan, rows: readonly Minimap
     const line = doc.lineAt(entry.lineStart)
     slices.push(linePrefix(doc, line.from, line.to).slice(entry.prefixLen))
   }
-  const tokens = highlightCodeRanges(language.id, slices.join('\n'))
+  const prefixes = fence.diffPrefixes?.slice(Math.max(0, first - highlightContext), end)
+  const tokens = highlightCode(language, slices.join('\n'), fence.openingIndent, prefixes).tokens
   if (!tokens.length) return
   let at = 0
   let token = 0

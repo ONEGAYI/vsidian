@@ -370,6 +370,8 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 
 **代码卡片折行钮**：沿用 22px 头部按钮槽，开关两态均使用 `--vscode-editor-foreground`，与复制钮同色；开启态用 `--vscode-toolbar-activeBackground` 标记已选中。悬停和键盘聚焦显隐沿用复制钮；`codeCardChrome` 验证字形色、底色和命中。
 
+**Diff 代码行**：用主题 `--vscode-charts-green` / `--vscode-charts-red` 的 14% 透明叠色铺满增删行。普通 Diff 沿用增删文字色，组合 Diff 只变底色。阅读卡片由行盒承接原有 24px 水平留白，文字不移位；关闭折行时底色随长行滚动。`codeCardChrome` 和宿主 `paint.code.tokenPaint` 检查两视图的前景与底色。
+
 **Markdown 代码块浅渲染**：引用行在代码底色上叠加主题引用底色，不加竖条、不挪动文字。行内代码与高亮沿用正文的 3px／2px 圆角，但不加内边距；标题沿用层级色和字重，不放大。标记保持源码字形，列表与链接不生成控件。规则及覆盖范围见[代码块卡片规格](blocks-and-media.md)，`codeCardChrome` 检查主题变量、文字命中和引用行像素。
 
 **正文列表圆点**：Live 用 `.vsidian-list-line.vsidian-list-bullet::before` 在原标记列绘制，沿用行号主题色与实心／空心／方块字形，不叠加深度边距。源码空白单独占位，样式片段更换伪元素字形时不会改变缩进。Live 与 Reading 均将比父项标记右移两格的列表标记识别为子项，不按父项编号或任务标记的宽度计算。空项也画圆点；选中或进入前缀时显露源码。Reading 用原生列表标记按层级对齐。`tabIndent` 比较默认和自定义圆点与源码墨迹，宿主通过 `view.state.paint.liveListMarker` 检查空项和显形态。

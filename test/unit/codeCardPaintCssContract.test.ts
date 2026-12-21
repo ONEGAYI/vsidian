@@ -209,7 +209,7 @@ describe('代码块卡片 CSS 契约（#79）', () => {
     expect(unwrapped).toMatch(/width:\s*max-content/)
     expect(unwrapped).toMatch(/min-width:\s*100%/)
     const inCallout = rule('.vsidian-quote-line.callout.vsidian-callout-quiet.vsidian-md-code-quote-line::before')
-    expect(inCallout).toContain('background-image: var(--vsidian-md-code-quote-gradient)')
+    expect(inCallout).toContain('background-image: var(--_diff-gradient, var(--vsidian-md-code-quote-gradient))')
     expect(inCallout).toMatch(/pointer-events:\s*none/)
   })
 

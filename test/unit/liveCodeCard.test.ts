@@ -926,6 +926,43 @@ describe('渲染型围栏（mermaid）接入卡片', () => {
 })
 
 describe('语法高亮 mark（#83）', () => {
+  it('Diff 引用内跨界 Tab 的余列仍属于代码，增删标记与词法区间按原文定位', () => {
+    for (const info of ['diff', 'cpp & diff']) {
+      const text = ['>   ~~~' + info, '>\t-int x = 127;', '> \t+int x = 256;', '>\t +int y = 512;', '>   ~~~'].join('\n')
+      const items = decos(text, 0, { card: false })
+      expect(items.filter(i => i.cls?.includes('vsidian-code-diff-')).map(i => i.from))
+        .toEqual([text.indexOf('>\t-'), text.indexOf('> \t+')])
+      const spans = items.filter(i => i.cls?.match(/tok-(number|inserted|deleted)/))
+      expect(spans.map(i => text.slice(i.from, i.to))).toEqual(info === 'diff'
+        ? ['-int x = 127;', '+int x = 256;'] : ['127', '256', '512'])
+    }
+  })
+
+  it.each(['  ', '>   ', '  >   '])('Diff 只抵消开围栏缩进，保留代码空白和原文位置：%j', prefix => {
+    for (const info of ['diff', 'cpp & diff']) {
+      const lines = ['~~~' + info, '-int x = 1;', '+int x = 2;', ' +ordinary', '~~~']
+      const text = lines.map(line => prefix + line).join('\n')
+      const items = decos(text, 0)
+      expect(items.filter(i => i.cls?.includes('vsidian-code-diff-')).map(i => i.from))
+        .toEqual([text.indexOf(prefix + '-int'), text.indexOf(prefix + '+int')])
+      const token = info === 'diff' ? 'tok-inserted' : 'tok-number'
+      expect(items.filter(i => i.cls?.includes(token)).map(i => text.slice(i.from, i.to)))
+        .toEqual(info === 'diff' ? ['+int x = 2;'] : ['1', '2'])
+    }
+  })
+
+  it('引用内组合 Diff 将底色挂在原文行首、词法挂在标记后，卡片开关不影响高亮', () => {
+    const text = ['> ```diff & js', '> -const x = 1', '> +const x = 2', '>  +ordinary', '> ```'].join('\n')
+    for (const card of [true, false]) {
+      const items = decos(text, text.indexOf('const'), { card })
+      expect(items.filter(i => i.cls?.includes('vsidian-code-diff-')).map(i => i.from))
+        .toEqual([text.indexOf('> -'), text.indexOf('> +')])
+      expect(items.filter(i => i.cls?.includes('tok-keyword')).map(i => text.slice(i.from, i.to)))
+        .toEqual(['const', 'const'])
+    }
+    expect(decos(text, 0, { highlight: false }).some(i => i.cls?.includes('vsidian-code-diff-'))).toBe(false)
+  })
+
   it('呈现态：代码内容携带 tok-* mark，且区间不越过围栏', () => {
     const items = decos(DOC, 0)
     const toks = items.filter((i) => typeof i.cls === 'string' && i.cls.includes('tok-'))

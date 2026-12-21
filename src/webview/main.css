@@ -3398,8 +3398,8 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   background-color: transparent;
 }
 
-/* 内层 Markdown 示例仍画自己的引用底色；外层 Callout 只接管原引用行视觉。 */
-#app .cm-editor .cm-scroller .vsidian-callout-wrap .vsidian-quote-line.vsidian-callout-quiet:not(.vsidian-code-card-line):not(.callout):where(:not(.vsidian-md-code-quote-line)) {
+/* 保留代码内引用和增删底色；外层 Callout 只接管原引用行视觉。 */
+#app .cm-editor .cm-scroller .vsidian-callout-wrap .vsidian-quote-line.vsidian-callout-quiet:not(.vsidian-code-card-line):not(.callout):where(:not(.vsidian-md-code-quote-line, .vsidian-code-diff-inserted, .vsidian-code-diff-deleted)) {
   background-image: none;
 }
 
@@ -6860,6 +6860,24 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   background-color: transparent;
 }
 
+/* Diff 行底色叠在代码底色上，不覆盖词法前景、选区或卡片边线。 */
+:where(#app) .vsidian-code-diff-inserted {
+  --_diff-color: var(--vscode-charts-green, #22863a);
+}
+
+:where(#app) .vsidian-code-diff-deleted {
+  --_diff-color: var(--vscode-charts-red, #b31d28);
+}
+
+/* 与跳转定位的 background 同优先级，保留其黄色底层；列表 Callout
+   的背景图仍优先，Diff 只在下方独立涂层绘制一次。 */
+#app .cm-editor .cm-scroller .cm-line.vsidian-anchor-flash:where(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted),
+:where(#app) :is(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted) {
+  --_diff-tint: color-mix(in srgb, var(--_diff-color) 14%, transparent);
+  --_diff-gradient: linear-gradient(var(--_diff-tint), var(--_diff-tint));
+  background-image: var(--_diff-gradient);
+}
+
 /* The quote tint overlays the existing card or pre base; it changes neither
    the card's edge nor the row's text origin. */
 :where(#app) .vsidian-md-code-quote-line {
@@ -6870,12 +6888,14 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 }
 
 /* 列表内 Callout 直接在同一行绘制外层底色。独立涂层保留其 RGB / 标准色
-   两套底色机制，并把代码内引用色画在文字和选区下面。 */
+   两套底色机制，并把代码内引用色或增删底色画在文字和选区下面。 */
+#app .cm-editor .cm-scroller .vsidian-quote-line.callout.vsidian-callout-quiet:is(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted),
 #app .cm-editor .cm-scroller .vsidian-quote-line.callout.vsidian-callout-quiet.vsidian-md-code-quote-line {
   position: relative;
   isolation: isolate;
 }
 
+#app .cm-editor .cm-scroller .vsidian-quote-line.callout.vsidian-callout-quiet:is(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted)::before,
 #app .cm-editor .cm-scroller .vsidian-quote-line.callout.vsidian-callout-quiet.vsidian-md-code-quote-line::before {
   content: '';
   position: absolute;
@@ -6884,7 +6904,7 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   border-radius: inherit;
   z-index: -1;
   pointer-events: none;
-  background-image: var(--vsidian-md-code-quote-gradient);
+  background-image: var(--_diff-gradient, var(--vsidian-md-code-quote-gradient));
 }
 
 :where(#app) .vsidian-md-code-plain-line {
@@ -7048,7 +7068,22 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   overflow-x: auto;
 }
 
-/* 行盒随代码宽度一起滚动，不让引用底色在超过视口的部分中断。 */
+/* Diff 片的水平留白由行盒承接，底色铺满代码区，文本起点不变。
+   续片右侧留白已让给操作栏。 */
+#app .vsidian-view-reading .vsidian-reading-code-card > pre:has(> code > :is(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted)) {
+  padding-inline: 0;
+}
+
+#app .vsidian-view-reading .vsidian-reading-code-card > pre > code:has(> :is(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted)) > .vsidian-reading-code-line {
+  padding-inline: 24px;
+}
+
+#app .vsidian-view-reading .vsidian-reading-code-card[data-vsidian-code-prev-chunk] > pre > code > .vsidian-reading-code-line {
+  padding-right: 0;
+}
+
+/* 行盒随代码宽度一起滚动，不让引用或 Diff 底色在超过视口的部分中断。 */
+#app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-code-card > pre > code:has(> :is(.vsidian-code-diff-inserted, .vsidian-code-diff-deleted)),
 #app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-code-card > pre > code:has(> .vsidian-md-code-quote-line) {
   display: block;
   width: max-content;

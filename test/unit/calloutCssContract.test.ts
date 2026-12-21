@@ -272,7 +272,8 @@ describe('#673/T05：Live wrapper 容器视觉与行级让位', () => {
     expect(rule).toMatch(/padding-left:\s*0/)
     expect(rule).toMatch(/background-color:\s*transparent/)
     expect(rule).not.toMatch(/background-image:/)
-    expect(cssRule(css, `${selector}:where(:not(.vsidian-md-code-quote-line))`)).toMatch(/background-image:\s*none/)
+    const codeTints = '.vsidian-md-code-quote-line, .vsidian-code-diff-inserted, .vsidian-code-diff-deleted'
+    expect(cssRule(css, `${selector}:where(:not(${codeTints}))`)).toMatch(/background-image:\s*none/)
     // 让位仍压过基础 quote 规则：排除后特异性 (1,7,0) > (1,4,0)
     // （:not 计入其内简单选择器）。排除面两个（PR678-001 补 :not(.callout)）：
     // 代码卡行（防雷）与仍带行级 .callout 的行——列表内 callout 不接

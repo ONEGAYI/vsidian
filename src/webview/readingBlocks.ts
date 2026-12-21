@@ -33,7 +33,7 @@ import { stripBlockIdMarks } from './blockIdStrip'
 import { parseWikilinkInner, soleEmbedOfLine } from '../shared/wikilink'
 import { refEmbedTargetIsImage } from '../shared/refContent'
 import { extractFenceSpansFromParsedText, fenceBodyIndentCols, fenceCopyCode, isRenderedFenceInfo } from '../shared/mermaid'
-import { codeInfoFirstWord } from '../shared/codeLangs'
+import { codeInfoFirstWord, normalizedDiffInfo } from '../shared/codeLangs'
 import { buildFrontmatterTableHtml, escapeHtml, frontmatterFencedSpans, parseFrontmatterTable } from '../shared/frontmatterTable'
 import { highlightCode } from './codeHighlight'
 import { t } from '../shared/i18n'
@@ -41,6 +41,7 @@ import {
   buildLineBounds,
   createMarkdownRenderer,
   renderTokenHtml,
+  type NestedFenceContent,
   type ReadingRenderEnv,
 } from './readingMarkdown'
 import type { Env, Token } from 'markdown-it'
@@ -213,8 +214,10 @@ function fenceChunkHtml(
 ): string {
   const lang = codeInfoFirstWord(info).replace(/[^\w#+.-]/g, '')
   const cls = lang ? ` class="language-${lang}"` : ''
+  const diffInfo = normalizedDiffInfo(info)
+  const attr = diffInfo ? ` data-vsidian-code-info="${escapeHtml(diffInfo)}"` : ''
   return (
-    `<pre><code${cls}>${escapeHtml(text.slice(from, to))}</code></pre>`
+    `<pre><code${cls}${attr}>${escapeHtml(text.slice(from, to))}</code></pre>`
   )
 }
 
@@ -520,16 +523,18 @@ function splitBody(
   // markdown-it 15 的制表位展开在嵌套容器里可能偏错；按源码起止锚点懒复用与
   // Live 同源的树提取去缩进口径（放行带额外缩进或引用消费产出 copyCode 的候选），
   // 保证双视图渲染与复制逐字节一致。
-  let nestedFenceContents: Map<string, string> | undefined
+  let nestedFenceContents: Map<string, NestedFenceContent> | undefined
   env.nestedFenceContent = (start, end) => {
     if (!text.slice(start, end).includes('\t')) return undefined
     if (!nestedFenceContents) {
       nestedFenceContents = new Map()
       const tree = htmlPlan?.tree ?? markdownTreeParser.parse(text)
       for (const span of extractFenceSpansFromParsedText(text, tree)) {
-        if (fenceBodyIndentCols(span) <= 0 && span.copyCode === undefined) continue
-        const content = span.lineMap.length > 0 ? `${fenceCopyCode(span)}\n` : ''
-        nestedFenceContents.set(`${span.from}:${span.to}`, content)
+        const syncText = fenceBodyIndentCols(span) > 0 || span.copyCode !== undefined
+        if (!syncText && !span.diffPrefixes) continue
+        const nested: NestedFenceContent = { diffPrefixes: span.diffPrefixes }
+        if (syncText) nested.content = span.lineMap.length > 0 ? `${fenceCopyCode(span)}\n` : ''
+        nestedFenceContents.set(`${span.from}:${span.to}`, nested)
       }
     }
     return nestedFenceContents.get(`${start}:${end}`)

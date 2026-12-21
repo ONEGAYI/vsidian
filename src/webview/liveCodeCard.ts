@@ -492,6 +492,10 @@ function linenumberDeco(value: number, widthCh: number): ReturnType<typeof Decor
 /** tok-* 高亮 mark 实例缓存（同类复用，RangeSet.eq 前提；#83） */
 const tokenMarkDecos = new Map<string, ReturnType<typeof Decoration.mark>>()
 const markdownQuoteLineDeco = Decoration.line({ class: MARKDOWN_CODE_QUOTE_LINE })
+const diffLineDecos = {
+  inserted: Decoration.line({ class: 'vsidian-code-diff-inserted' }),
+  deleted: Decoration.line({ class: 'vsidian-code-diff-deleted' }),
+}
 
 /** Markdown 围栏由视口插件着色，不随卡片外壳重建。 */
 function hasCardHighlight(languageId: string): boolean {
@@ -666,7 +670,12 @@ export function buildCodeCardDecorations(
     // Markdown needs container-aware de-indentation and gets paint from the
     // visible syntax ranges below. The card and copy still use this fence.
     if (config.highlight && !isFolded && lang && hasCardHighlight(lang.id)) {
-      for (const token of highlightCode(lang.id, fence.code).tokens) {
+      const plan = highlightCode(lang, fence.code, fence.openingIndent, fence.diffPrefixes)
+      for (const line of plan.diffLines ?? []) {
+        const at = mapContentOffsetToDoc(fence.lineMap, line.from)
+        out.push(diffLineDecos[line.kind].range(doc.lineAt(at).from))
+      }
+      for (const token of plan.tokens) {
         for (const seg of splitRangeAtLineBreaks(fence.code, token.from, token.to)) {
           const from = mapContentOffsetToDoc(fence.lineMap, seg.from)
           const to = mapContentOffsetToDoc(fence.lineMap, seg.to)
@@ -788,6 +797,7 @@ function patchMappedCardDecorations(
         prev.info !== fence.info || prev.rendered !== fence.rendered ||
         (prev.listIndentCols ?? 0) !== (fence.listIndentCols ?? 0) ||
         fenceBodyIndentCols(prev) !== fenceBodyIndentCols(fence) ||
+        prev.openingIndent !== fence.openingIndent ||
         prev.openMarkOffset !== fence.openMarkOffset ||
         (prev.quoteDepth ?? 0) !== (fence.quoteDepth ?? 0) ||
         prev.copyCode !== fence.copyCode ||

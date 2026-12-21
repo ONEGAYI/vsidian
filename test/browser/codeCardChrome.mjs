@@ -638,6 +638,10 @@ try {
       code: '[paint_section]\ncolor=blue', text: '[paint_section]', kind: 'meta' },
     { info: 'patch', id: 'diff', label: 'Diff', badge: '+−', badgeColor: 'rgb(86, 138, 53)',
       code: '-removed_paint\n+added_paint', text: '+added_paint', kind: 'inserted' },
+    ...['diff&cpp', 'C++ & DIFF title=paint'].map(info => ({
+      info, id: 'diff', label: 'Diff & C++', badge: '+−', badgeColor: 'rgb(86, 138, 53)',
+      code: '-int x = 127;\n+int x = 256;\n return x;', text: '256', kind: 'number',
+    })),
     { info: 'PGSQL title=paint', id: 'postgresql', label: 'PostgreSQL', badge: 'PG', badgeColor: 'rgb(227, 140, 0)',
       code: 'SELECT $tag$postgres -- paint$tag$;', text: 'postgres -- paint', kind: 'string' },
     { info: 'MYSQL', id: 'mysql', label: 'MySQL', badge: 'My', badgeColor: 'rgb(227, 140, 0)',
@@ -673,10 +677,29 @@ try {
         assert.equal(badge?.color, language.badgeColor, `${label}：徽标应使用对应语言色`)
         assert.equal(await page.locator(`${header} .vsidian-code-card-header-label`).evaluate((el) =>
           el.lastChild?.textContent), language.label, `${label}：首词/别名应显示规范标签`)
-        if (language.id === 'diff') {
+        if (language.label === 'Diff') {
           const removed = await assertTokenPaint(scope, 'tok-deleted', '-removed_paint', paintColors[theme].deleted, label)
           const added = await assertTokenPaint(scope, 'tok-inserted', '+added_paint', paintColors[theme].inserted, label)
           assert.notEqual(removed.color, added.color, `${label}：增删文本必须肉眼可区分`)
+        }
+        if (language.id === 'diff') {
+          if (language.kind === 'number') {
+            await assertTokenPaint(scope, 'tok-number', '127', paintColors[theme].number, label)
+            assert.equal(await page.locator(`${scope} :is(.tok-inserted, .tok-deleted)`).count(), 0)
+          }
+          const rows = await page.locator(`${scope} .vsidian-code-card-line:not(.vsidian-code-card-edge-top, .vsidian-code-card-edge-bottom)`)
+            .evaluateAll(lines => lines.map(line => ({
+              background: getComputedStyle(line).backgroundImage,
+              width: line.getBoundingClientRect().width,
+              textWidth: line.querySelector('[class*="tok-"]')?.getBoundingClientRect().width,
+            })))
+          assert.equal(rows.length, language.code.split('\n').length, label)
+          for (const row of rows.slice(0, 2)) {
+            assert.match(row.background, /linear-gradient/, label)
+            assert.ok(row.width > row.textWidth + 100, `${label}：底色应延伸至短行文字以外`)
+          }
+          assert.notEqual(rows[0].background, rows[1].background, label)
+          if (rows[2]) assert.equal(rows[2].background, 'none', label)
         }
       }
     }
@@ -1328,6 +1351,24 @@ try {
       if (pixel.join() !== expectedQuote.join()) quoteFailures.push(new Error(`bare Callout/${outer}/${phrase}: ${pixel}`))
     }
   }
+  // 列表内 Callout 与差异行共用行盒。用上下文行作底色参照，在文字外验证红绿叠色。
+  const diffSnippet = await mdPage.addStyleTag({ content: '#app { --vscode-charts-red: rgb(240, 20, 30); --vscode-charts-green: rgb(20, 210, 40); }' })
+  const diffCallout = ['- > [!note]', '  >', '  > ```cpp & diff', '  >  int unchanged;', '  > -int before = 1;', '  > +int after = 2;', '  > ```'].join('\n')
+  await mdPage.evaluate(text => window.initCode(text), diffCallout)
+  for (const [mode, locate] of [['live', false], ['reading', false], ['live', true]]) {
+    await mdPage.evaluate(mode => window.setCodeMode(mode), mode)
+    if (locate) await mdPage.evaluate(offset => window.locateCode(offset), diffCallout.indexOf('after'))
+    const selector = mode === 'live' ? '.cm-line.callout' : '.vsidian-md-code-plain-line'
+    const pixel = async phrase => quotePaint(await mdPage.locator(`.vsidian-view-${mode} ${selector}`, { hasText: phrase }).screenshot())
+    const base = await pixel('unchanged')
+    for (const [phrase, color] of [['before', [240, 20, 30]], ['after', [20, 210, 40]]]) {
+      const actual = await pixel(phrase)
+      const expected = base.map((value, channel) => Math.round(value * 0.86 + color[channel] * 0.14))
+      assert.ok(actual.every((value, channel) => Math.abs(value - expected[channel]) <= 2),
+        `${mode}/Diff/${phrase}/locate=${locate}：底色 ${base} 应叠为 ${expected}，实测 ${actual}`)
+    }
+  }
+  await diffSnippet.evaluate(el => el.remove())
   const wideMd = ['```md', '> ' + 'long quote '.repeat(45) + ' '.repeat(12), '```'].join('\n')
   await mdPage.evaluate((text) => {
     window.initCode(text)
@@ -1587,6 +1628,33 @@ try {
     assert.equal(readCopied, expected, `Reading ${label} 复制内容不符`)
     assert.equal(readCopied, liveCopied, `两视图 ${label} 实际按钮复制消息应逐字节一致`)
     assert.equal(docAfter, tabDoc, `${label} 双视图切换与复制不得改写源码`)
+  }
+  // vsidianPR909-001：引用前缀和 Tab 共用绝对制表位，行色按结构缩进，
+  // 复制仍按两视图各自原有的文本契约，不把词法输入写回。
+  for (const [prefix, liveSpace, readingSpace] of [['>\t', '  ', '  '], ['> \t', '\t', ''], ['>   ', '  ', '']]) {
+    const body = ['-int x = 127;', '+int x = 256;', ' +int y = 512;']
+    const withPrefix = p => body.map(line => p + line).join('\n')
+    const doc = ['>   ~~~diff&cpp', withPrefix(prefix), '>   ~~~'].join('\n')
+    await listPage.evaluate(text => window.initCode(text), doc)
+    for (const mode of ['live', 'reading']) {
+      await listPage.evaluate(mode => { window.setCodeMode(mode); window.clearCodeCopy() }, mode)
+      const scope = listPage.locator('.vsidian-view-' + mode)
+      const header = scope.locator('.vsidian-code-card-header')
+      await header.hover()
+      await header.locator('button.vsidian-code-card-copy').click()
+      const label = `${mode}/${JSON.stringify(prefix)}`
+      assert.equal(await listPage.evaluate(() => window.readCodeCopy()), withPrefix(mode === 'live' ? liveSpace : readingSpace), label)
+      const paint = await scope.locator('.vsidian-code-card-line .tok-number').evaluateAll(tokens => tokens.map(el => {
+        const row = el.closest('.vsidian-code-card-line')
+        return [el.textContent, getComputedStyle(row).backgroundImage]
+      }))
+      assert.deepEqual(paint.map(([number]) => number), ['127', '256', '512'], label)
+      assert.match(paint[0][1], /linear-gradient/, label)
+      assert.match(paint[1][1], /linear-gradient/, label)
+      assert.notEqual(paint[0][1], paint[1][1], label)
+      assert.equal(paint[2][1], 'none', label)
+      assert.equal(await listPage.evaluate(() => window.controller.getView().state.doc.toString()), doc, label)
+    }
   }
   await listPage.close()
 

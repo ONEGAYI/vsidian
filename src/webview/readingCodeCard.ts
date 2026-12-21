@@ -12,10 +12,10 @@
 // 卡内行号 2026-10 起阅读侧不再发射（codeblock.lineNumbers 仅 Live 生效，
 // 与引用内容先例统一——行号/悬挂缩进/sticky 列一并退场）。
 // 折叠（card 开启时）：块级类切换隐藏 pre（视图态由调用方持有集合）。
-import { resolveCodeLanguage } from '../shared/codeLangs'
+import { resolveCodeLanguage, type ResolvedCodeLanguage } from '../shared/codeLangs'
 import { EMPTY_CODE_HIGHLIGHTING, HIGHLIGHT_CACHE_LIMIT, HIGHLIGHT_MAX_LINES, hasHighlightEngine, highlightCode, splitRangeAtLineBreaks, type CodeHighlighting, type CodeTokenRange } from './codeHighlight'
 import { MARKDOWN_CODE_QUOTE_LINE } from './codeLanguages/markdown'
-import { NESTED_FENCE_END_ATTR, NESTED_FENCE_START_ATTR, NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
+import { DIFF_PREFIXES_ATTR, NESTED_FENCE_END_ATTR, NESTED_FENCE_START_ATTR, NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
 import type { ReadingBlock, ReadingCodeFence } from './readingBlocks'
 import {
   CODE_CARD_CLASS_NAMES,
@@ -43,9 +43,13 @@ export function bindReadingCodeContext(block: HTMLElement, text: string, slice: 
   block.toggleAttribute('data-vsidian-code-next-chunk', !slice.last)
 }
 
-function readingCodeHighlighting(block: HTMLElement, languageId: string, code: string): CodeHighlighting {
+function singleFenceHighlighting(codeEl: HTMLElement, language: ResolvedCodeLanguage, code: string): CodeHighlighting {
+  return highlightCode(language, code, 0, codeEl.getAttribute(DIFF_PREFIXES_ATTR)?.split(','))
+}
+
+function readingCodeHighlighting(block: HTMLElement, codeEl: HTMLElement, language: ResolvedCodeLanguage, code: string): CodeHighlighting {
   const context = codeContexts.get(block)
-  if (!context) return highlightCode(languageId, code)
+  if (!context) return singleFenceHighlighting(codeEl, language, code)
   const { text, slice } = context
   const { fence } = slice
   // Check the complete fence before allocating its body, including later-first mounts.
@@ -59,11 +63,13 @@ function readingCodeHighlighting(block: HTMLElement, languageId: string, code: s
   }
   const offset = slice.from - fence.from
   const end = offset + code.length
-  const { tokens, quoteLineStarts } = highlightCode(languageId, source, fence.openingIndent)
+  const { tokens, quoteLineStarts, diffLines } = highlightCode(language, source, fence.openingIndent)
   return {
     tokens: tokens.filter((token) => token.to > offset && token.from < end)
       .map((token) => ({ from: Math.max(token.from, offset) - offset, to: Math.min(token.to, end) - offset, cls: token.cls })),
     quoteLineStarts: quoteLineStarts.filter((at) => at >= offset && at < end).map((at) => at - offset),
+    diffLines: diffLines?.filter(line => line.from >= offset && line.from < end)
+      .map(line => ({ from: line.from - offset, kind: line.kind })),
   }
 }
 
@@ -134,8 +140,10 @@ function captureCodeSnapshot(codeEl: HTMLElement): void {
   // markdown-it 的 fence token.content 恒含一个尾随换行（CommonMark 语
   // 义）；剥掉以对齐 Live 侧 FenceSpan.code 的代码体口径（复制逐字节一致）
   codeEl.setAttribute(CODE_SRC_ATTR, raw.replace(/\n$/, ''))
-  const match = /language-([\w#+.-]+)/.exec(codeEl.className)
-  codeEl.setAttribute(CODE_INFO_ATTR, match?.[1] ?? '')
+  if (!codeEl.hasAttribute(CODE_INFO_ATTR)) {
+    const match = /language-([\w#+.&-]+)/.exec(codeEl.className)
+    codeEl.setAttribute(CODE_INFO_ATTR, match?.[1] ?? '')
+  }
 }
 
 const paintedNestedFences = new WeakMap<HTMLElement, boolean>()
@@ -201,10 +209,10 @@ export function refreshNestedPlainFences(block: HTMLElement, highlight: boolean)
     const trail = codeEl.getAttribute(NESTED_TRAIL_NL_ATTR) === '1'
     const lang = resolveCodeLanguage(info) ?? (codeEl.hasAttribute(NESTED_MARKDOWN_FENCE_ATTR) ? resolveCodeLanguage('markdown') : null)
     if (highlight && lang && hasHighlightEngine(lang.id)) {
-      const highlighting = highlightCode(lang.id, code)
+      const highlighting = singleFenceHighlighting(codeEl, lang, code)
       rebuildPlainCode(codeEl, code, highlighting)
       if (trail) {
-        const target = highlighting.quoteLineStarts.length ? codeEl.lastElementChild : null
+        const target = needsRows(highlighting) ? codeEl.lastElementChild : null
         ;(target ?? codeEl).append('\n')
       }
     } else {
@@ -232,7 +240,7 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   const trimmed = info.trim()
   const label = lang?.displayName ?? (trimmed === '' ? 'Plain text' : trimmed)
   const highlighting = opts.config.highlight && lang && hasHighlightEngine(lang.id)
-    ? readingCodeHighlighting(block, lang.id, code)
+    ? readingCodeHighlighting(block, codeEl, lang, code)
     : EMPTY_CODE_HIGHLIGHTING
 
   // 清旧结构（重增强幂等）
@@ -307,9 +315,13 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   rebuildCodeRows(codeEl, code, highlighting, true)
 }
 
+function needsRows(plan: CodeHighlighting): boolean {
+  return plan.quoteLineStarts.length > 0 || !!plan.diffLines?.length
+}
+
 function rebuildPlainCode(codeEl: HTMLElement, code: string, highlighting: CodeHighlighting): void {
-  // 朴素形态保留真实换行；只有 Markdown 引用底色需要整行盒。
-  if (highlighting.quoteLineStarts.length) rebuildCodeRows(codeEl, code, highlighting, false)
+  // 朴素形态保留真实换行，只有整行底色需要行盒。
+  if (needsRows(highlighting)) rebuildCodeRows(codeEl, code, highlighting, false)
   else rebuildCodeText(codeEl, highlighting.tokens, code)
 }
 
@@ -318,6 +330,7 @@ function rebuildCodeRows(
 ): void {
   codeEl.textContent = ''
   const quotes = new Set(highlighting.quoteLineStarts)
+  let nextDiff = 0
   const lines = code === '' ? [] : code.split('\n')
   let from = 0
   let nextToken = 0
@@ -328,6 +341,11 @@ function rebuildCodeRows(
     // 行类与 Live 同名（paint 探针 cardLineCount 跨视图同口径）
     row.className = card ? `${READING_CODE_LINE_CLASS} ${CODE_CARD_CLASS_NAMES.line}` : 'vsidian-md-code-plain-line'
     if (quotes.has(from)) row.classList.add(MARKDOWN_CODE_QUOTE_LINE)
+    const diff = highlighting.diffLines?.[nextDiff]
+    if (diff?.from === from) {
+      row.classList.add('vsidian-code-diff-' + diff.kind)
+      nextDiff++
+    }
     const text = card ? row.appendChild(document.createElement('span')) : row
     nextToken = appendTokenizedText(text, highlighting.tokens, nextToken, { from, to }, line)
     if (!card && i < lines.length - 1) row.append('\n')
