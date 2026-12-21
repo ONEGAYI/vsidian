@@ -62,9 +62,10 @@ async function wheel(page, amount, selector = root) {
   await page.waitForFunction(([s, top]) => document.querySelector(s).scrollTop !== top, [selector, before])
   await settle(page)
 }
-async function readCopy(page, handled = true) {
+async function readCopy(page, handled = true, key = 'Control+C') {
   await page.evaluate(() => navigator.clipboard.writeText('sentinel'))
-  await page.keyboard.press('Control+C')
+  if (key) await page.keyboard.press(key)
+  else await page.evaluate(() => document.execCommand('copy'))
   const result = await page.evaluate(async () => {
     const [item] = await navigator.clipboard.read()
     const text = (await (await item.getType('text/plain')).text()).replace(/\r\n?/g, '\n')
@@ -215,6 +216,61 @@ try {
   })
 
   const table = ['before table', '', '| Name | Value |', '| --- | --- |', '| begin | end |', '', ...rows.slice(0, 200).flatMap(s => [s, ''])].join('\n')
+  const selectedRow = '| begin | end |\n| --- | --- |'
+  async function selectRow(page) {
+    const start = await point(page.locator(root + ' td').first(), 2)
+    const end = await point(page.locator(root + ' td').nth(1), 2)
+    await down(page, start)
+    await page.mouse.move(end.x, end.y, { steps: 4 })
+    await page.mouse.up()
+    await settle(page)
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 2)
+    return end
+  }
+  await scenario('阅读格区接住 VS Code 拦截 Ctrl/Cmd+C 后回发的复制命令', async page => {
+    await selectRow(page)
+    await page.evaluate(() => {
+      // 桌面版 Webview 预载层阻止浏览器默认复制，宿主异步回发 execCommand。
+      window.addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          e.preventDefault()
+          queueMicrotask(() => document.execCommand('copy'))
+        }
+      })
+    })
+    for (const key of ['Control+c', 'Meta+c']) {
+      assert.equal((await readCopy(page, true, key)).text, selectedRow)
+    }
+    assert.equal(await page.evaluate(() => window.copies.length), 2)
+    assert.equal(await page.evaluate(() => {
+      const input = document.body.appendChild(document.createElement('input'))
+      const copy = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: new DataTransfer() })
+      input.dispatchEvent(copy)
+      return copy.defaultPrevented
+    }), false, '不接管阅读区外输入框的复制')
+    await page.keyboard.press('Escape')
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
+  }, table)
+  await scenario('右键菜单暂时移走 Webview 焦点，返回的复制命令仍只复制高亮格', async page => {
+    const end = await selectRow(page)
+    await page.evaluate(() => {
+      window.addEventListener('contextmenu', e => {
+        if (e.defaultPrevented) return
+        e.preventDefault()
+        window.menuOpened = true
+        document.activeElement.blur()
+        window.dispatchEvent(new Event('blur'))
+      }, { once: true })
+    })
+    await page.mouse.click(end.x, end.y, { button: 'right' })
+    await settle(page)
+    assert.ok(await page.evaluate(() => window.menuOpened))
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 2)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    assert.equal((await readCopy(page, true, null)).text, selectedRow)
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
+  }, table)
   await scenario('跨格交给格区，回首格/拖出转线性，表外扫入不激活，长选不扩大到整表', async page => {
     const start = await point(page.locator(root + ' td').first(), 2)
     const other = await point(page.locator(root + ' td').nth(1), 2)
