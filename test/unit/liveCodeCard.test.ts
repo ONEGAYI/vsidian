@@ -926,6 +926,18 @@ describe('渲染型围栏（mermaid）接入卡片', () => {
 })
 
 describe('语法高亮 mark（#83）', () => {
+  it('引用内组合 Diff 将底色挂在原文行首、词法挂在标记后，卡片开关不影响高亮', () => {
+    const text = ['> ```diff & js', '> -const x = 1', '> +const x = 2', '>  +ordinary', '> ```'].join('\n')
+    for (const card of [true, false]) {
+      const items = decos(text, text.indexOf('const'), { card })
+      expect(items.filter(i => i.cls?.includes('vsidian-code-diff-')).map(i => i.from))
+        .toEqual([text.indexOf('> -'), text.indexOf('> +')])
+      expect(items.filter(i => i.cls?.includes('tok-keyword')).map(i => text.slice(i.from, i.to)))
+        .toEqual(['const', 'const'])
+    }
+    expect(decos(text, 0, { highlight: false }).some(i => i.cls?.includes('vsidian-code-diff-'))).toBe(false)
+  })
+
   it('呈现态：代码内容携带 tok-* mark，且区间不越过围栏', () => {
     const items = decos(DOC, 0)
     const toks = items.filter((i) => typeof i.cls === 'string' && i.cls.includes('tok-'))

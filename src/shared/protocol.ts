@@ -3746,6 +3746,7 @@ export interface PaintProbe {
     /** #389 bounded paint observation on the existing passive view-state snapshot. */
     tokenPaint?: Array<{
       text: string; classes: string; color: string; visible: boolean
+      diffBackground?: string
       markdownStyle?: { fontWeight: string; fontStyle: string; backgroundColor: string }
     }>
     /** 阅读视口底栏画在底边且当前操作代码块。 */
@@ -4754,7 +4755,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
         Array.isArray(v.code.tokenPaint) && v.code.tokenPaint.length <= 64 &&
         v.code.tokenPaint.every((token) => isObject(token) &&
           typeof token.text === 'string' && token.text.length <= 160 &&
-          isString(token.classes) && isString(token.color) && typeof token.visible === 'boolean')
+          isString(token.classes) && isString(token.color) && typeof token.visible === 'boolean' &&
+          (token.diffBackground === undefined || isString(token.diffBackground)))
       )) &&
       (v.code.labels === undefined ||
         (Array.isArray(v.code.labels) && v.code.labels.every(isString)))

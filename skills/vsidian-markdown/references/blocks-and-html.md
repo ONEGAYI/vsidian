@@ -1,6 +1,6 @@
 # 块级语法、HTML 与文档样式参考
 
-本参考补充 Callout、脚注、YAML Frontmatter、原生 HTML 与文档内 `<style>` 的精确写法边界。数值上限与内置类型全表以自动同步文件 [语法事实速查表](facts.generated.md) 为准。
+本参考补充 Callout、脚注、YAML Frontmatter、原生 HTML、文档内 `<style>` 与 Diff 围栏的写法。数值上限与内置类型全表见[语法事实速查表](facts.generated.md)。
 
 ## 1. Callout 提示块
 
@@ -48,3 +48,19 @@ Vsidian 支持块级与行内原生 HTML（含合并单元格表格、`<details>
 - **层叠优先级**：文档内 `<style>` 挂在 CSS 片段之后，同特异性下文档样式胜出；`:where(...)` 不抬高特异性。
 - **at-rule 行为**：`@media`、`@supports`、`@layer`、`@container` 与 CSS 嵌套 `&` 均递归隔离；`@keyframes`、`@font-face`、`@property`、`@import` 保留文档级顶层形态。
 - **不要把示例 `<style>` 放进未围栏正文**：围栏代码、行内代码、HTML 注释与 Frontmatter 内的字面 `<style>` 不会被收集生效。
+
+## 6. 用 Diff 围栏展示代码改动
+
+读者需要对照修改前后的代码时，用 `diff&语言`。例如把 C++ 的重试次数从 3 改到 5：
+
+```diff&cpp
+ void connect() {
+-    int retries = 3;
++    int retries = 5;
+     retry(retries);
+ }
+```
+
+- **标记放在代码缩进之前**：删除行以 `-` 开头，新增行以 `+` 开头，未改动的上下文行以空格开头。复制会保留标记；要让读者直接复制运行，另给一份不带标记的普通语言围栏。
+- **按需选配色**：启用语法高亮时，实时预览和阅读模式都给删除行加红底、新增行加绿底。组合围栏保留代码本身的语法色；只想突出增删或不知道语言时，用 `diff`（别名 `patch`），文字也跟着变红、变绿。
+- **组合写法**：`cpp & diff`、`DIFF & C++` 和 `diff&cpp` 等价。换语言时用[速查表](facts.generated.md)中的高亮语言标识或别名，例如 `diff&py`。未知语言回退到普通 Diff。只写 `diff cpp` 会按普通 Diff 处理。

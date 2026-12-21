@@ -59,6 +59,21 @@ function decorate(block: HTMLElement, over: Partial<Parameters<typeof decorateRe
 }
 
 describe('阅读代码块卡片（#84）', () => {
+  it.each([0, 60])('组合 Diff：短围栏及先挂载续片都保留行色、词法、源码（前置 %i 行）', (count) => {
+    const body = '-int x = 13;\n+int x = 42;\n int y;'
+    const source = ['```C++ & DIFF title=example', ...Array(count).fill(' // line'), body, '```'].join('\n')
+    const block = createReadingBlockElement(splitReadingBlocks(source)[count ? 1 : 0]!, source)
+    decorate(block)
+    expect(block.querySelector('.vsidian-code-card-header-label')?.textContent).toContain('Diff & C++')
+    expect(block.querySelector('.vsidian-code-diff-deleted .tok-number')?.textContent).toBe('13')
+    expect(block.querySelector('.vsidian-code-diff-inserted .tok-number')?.textContent).toBe('42')
+    decorate(block, { config: { card: false, highlight: true, copyButton: false } })
+    expect(block.querySelector('code')?.textContent?.endsWith(body)).toBe(true)
+    expect(block.querySelector('.vsidian-code-diff-inserted')?.textContent).toContain('+int x = 42;')
+    decorate(block, { config: { card: true, highlight: false, copyButton: false } })
+    expect(block.querySelector('.vsidian-code-diff-inserted, .tok-number')).toBeNull()
+  })
+
   it('卡片 + 高亮：头部（徽标/标签/折叠/复制）、行结构与 tok 着色齐备，卡内行号不发射', () => {
     const block = makeBlock('js')
     decorate(block)

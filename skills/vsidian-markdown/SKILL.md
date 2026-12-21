@@ -21,6 +21,7 @@ description: 编写、修改或迁移将在 Vsidian（VS Code 类 Obsidian Markd
 | 写隐藏注释（仅源码可见） | `<!-- 注释内容 -->` | Live 淡化、阅读隐藏；**不要依赖 `%%...%%`**（编辑器不解析 `%%`） |
 | 给笔记打标签 | 写在 YAML Frontmatter 的 `tags:` 数组 | 正文 `#tag` 未实现标签节点，统一使用 Frontmatter 属性 |
 | 高亮重点文本 | `==重点内容==` | Live 与阅读双视图同款高亮 |
+| 展示代码改动 | 保留语法高亮用 `diff&语言`（如 `diff&cpp` 或 `cpp & diff`），只强调增删用 `diff` | 行首 `-` 标删除、`+` 标新增。组合围栏只加红绿底色；普通 Diff 的文字也变色 |
 | 提示块 / 可折叠说明 | `> [!note]+ 标题` / `> [!warning]- 标题` | 支持 13 类内置类型、14 别名、富标题、折叠与嵌套 |
 | 脚注与行内脚注 | `[^标签]` + 定义行，或 `^[行内说明]` | 续行缩进 2 空格，双视图按首次引用顺序统一编号 |
 | 单篇文档局部排版样式 | 文档内 `<style>` + 类/属性选择器 | **自动作用域隔离**，不污染工具栏与其他嵌入文档；全局样式改走 `vsidian-css` |
@@ -44,7 +45,7 @@ description: 编写、修改或迁移将在 Vsidian（VS Code 类 Obsidian Markd
 遇到以下分支时，再按需读取对应参考，不要一次全读：
 
 - 需要**双链解析优先级、绝对路径、`:行号`、代码/PDF 嵌入或图片缩放细节** → 阅读 [链接、嵌入与媒体参考](references/links-and-embeds.md)。
-- 需要**Callout 细则、脚注、Frontmatter 边界、原生 HTML 安全净化或文档内 `<style>` b2 作用域规则** → 阅读 [块级语法、HTML 与文档样式参考](references/blocks-and-html.md)。
+- 需要**Diff 围栏示例、Callout 细则、脚注、Frontmatter 边界、原生 HTML 安全净化或文档内 `<style>` b2 作用域规则** → 阅读 [块级语法、HTML 与文档样式参考](references/blocks-and-html.md)。
 - 需要**Mermaid（Pele 扩展节点/图标/公式）或可选附加组件（WaveDrom / TikZ / Excalidraw）** → 阅读 [图表与附加组件语法参考](references/diagrams-and-addons.md)。
 - 需要核对**完整内置 Callout 类型表、46 种高亮语言标识、数值上限或当前全部已知限制** → 阅读 [语法事实速查表](references/facts.generated.md)。
 

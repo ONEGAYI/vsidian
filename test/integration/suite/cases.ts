@@ -1049,6 +1049,7 @@ interface ViewState {
       /** #389 真实 token 文字绘制样本（有界；颜色与命中可见性独立断言） */
       tokenPaint?: Array<{
         text: string; classes: string; color: string; visible: boolean
+        diffBackground?: string
         markdownStyle?: { fontWeight: string; fontStyle: string; backgroundColor: string }
       }>
       readingScrollbarAtBottom?: boolean
@@ -10272,10 +10273,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
         light: 'rgb(179, 29, 40)', dark: 'rgb(249, 117, 131)' },
       { text: '+added_paint', kind: 'inserted', label: 'Diff',
         light: 'rgb(34, 134, 58)', dark: 'rgb(133, 232, 157)' },
+      { text: '127', kind: 'number', label: 'Diff & C++',
+        light: 'rgb(9, 134, 88)', dark: 'rgb(181, 206, 168)' },
+      { text: '256', kind: 'number', label: 'Diff & C++',
+        light: 'rgb(9, 134, 88)', dark: 'rgb(181, 206, 168)' },
     ]
     for (const mode of ['live', 'reading', 'live'] as const) {
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode })
       const colors = new Map<string, string>()
+      const diffPaint = new Map<string, string>()
       for (const sample of samples) {
         await vscode.commands.executeCommand(CMD.postToPanel, uri, {
           kind: 'view.locate', offset: diskBefore.indexOf(sample.text),
@@ -10299,9 +10305,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
           `${mode} ${sample.label} 应使用生产色板：${JSON.stringify(token)}`)
         assert(state.paint?.code?.labels?.includes(sample.label) === true,
           `${mode} 首词/别名应显示 ${sample.label} 标签：${JSON.stringify(state.paint?.code?.labels)}`)
+        if (sample.label.startsWith('Diff')) {
+          assert(token.diffBackground?.includes('linear-gradient'), `${mode} ${sample.text} 需要整行底色`)
+          diffPaint.set(sample.text, token.diffBackground!)
+        }
         colors.set(sample.kind, token.color)
       }
       assert(colors.get('inserted') !== colors.get('deleted'), `${mode} diff 增删文字应显示不同颜色`)
+      assert(diffPaint.get('-removed_paint') !== diffPaint.get('+added_paint') &&
+        diffPaint.get('127') === diffPaint.get('-removed_paint') && diffPaint.get('256') === diffPaint.get('+added_paint'),
+        `${mode} 组合 Diff 与普通 Diff 应保持相同的增删底色`)
     }
     assert(await readDisk(file) === diskBefore, '语言高亮及模式切换不得改写磁盘源文')
     const session = await vscode.commands.executeCommand(CMD.sessionState, uri) as SessionState

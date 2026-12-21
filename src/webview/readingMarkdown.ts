@@ -34,7 +34,7 @@ import { decodeCellView } from '../shared/tableCellEmbed'
 import { isStandaloneHtmlClosingLine, matchInlineHtmlFragmentAt } from '../shared/htmlInline'
 import { htmlInlineRenderHtml, HTML_SOURCE_FALLBACK_CLASS, IFRAME_APPROVED_ATTR } from './htmlSanitize'
 import { calloutDefaultTitle, parseCalloutDecl } from '../shared/calloutSyntax'
-import { resolveCodeLanguage } from '../shared/codeLangs'
+import { normalizedDiffInfo, resolveCodeLanguage } from '../shared/codeLangs'
 
 /** 渲染环境：行首/行尾 offset 表（lineStarts[i]/lineEnds[i] 为第 i 行界） */
 export interface ReadingRenderEnv {
@@ -173,6 +173,8 @@ function installMermaidFenceRenderer(md: InstanceType<typeof MarkdownIt>): void 
     }
     const syncedContent = nestedRange ? bounds?.nestedFenceContent?.(nestedRange.start, nestedRange.end) : undefined
     if (!isRenderedFenceInfo(token.info ?? '')) {
+      const diffInfo = normalizedDiffInfo(token.info)
+      if (diffInfo) token.attrSet('data-vsidian-code-info', diffInfo)
       // 列表/引用内的围栏代码块保留原始 li > pre > code 结构输出，通过锚点
       // 属性交由主阅读挂载层按 codeblock.card 开关动态包壳卡片或朴素着色；
       // 缩进代码块（code_block）与作者原生 pre 不走本规则，天然排除。

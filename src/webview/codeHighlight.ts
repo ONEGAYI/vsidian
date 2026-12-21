@@ -52,6 +52,7 @@ import { makefile } from './codeLanguages/makefile'
 import { spice } from './codeLanguages/spice'
 import { markdownCodeParser, markdownCodeStyles } from './codeLanguages/markdown'
 import { protobuf } from '@codemirror/legacy-modes/mode/protobuf'
+import type { ResolvedCodeLanguage } from '../shared/codeLangs'
 
 /** 超大围栏跳过着色的行数上限（降级纯文本；#85 性能文档记录） */
 export const HIGHLIGHT_MAX_LINES = 4096
@@ -70,6 +71,7 @@ export interface CodeTokenRange {
 export interface CodeHighlighting {
   tokens: readonly CodeTokenRange[]
   quoteLineStarts: readonly number[]
+  diffLines?: readonly { from: number; kind: 'inserted' | 'deleted' }[]
 }
 
 // legacy-modes 6.5.4 Tcl tokenBase labels ordinary double-quoted text as
@@ -197,7 +199,9 @@ const rangeCache = new Map<string, CodeHighlighting>()
  * 代码体 → tok-* token 区间与 Markdown 引用行首（code 内相对坐标）。
  * 纯文本/未识别/超大围栏返回空；结果按 (languageId, code) LRU 缓存。
  */
-export function highlightCode(languageId: string | null, code: string, openingIndent = 0): CodeHighlighting {
+export function highlightCode(language: string | ResolvedCodeLanguage | null, code: string, openingIndent = 0): CodeHighlighting {
+  const languageId = typeof language === 'string' ? language : language?.id ?? null
+  const inner = typeof language === 'string' ? undefined : language?.diffLanguage
   if (!hasHighlightEngine(languageId)) {
     return EMPTY_CODE_HIGHLIGHTING
   }
@@ -210,8 +214,8 @@ export function highlightCode(languageId: string | null, code: string, openingIn
       }
     }
   }
-  const indent = languageId === 'markdown' ? openingIndent : 0
-  const key = `${languageId}\u0000${indent}\u0000${code}`
+  const indent = languageId === 'markdown' || languageId === 'diff' ? openingIndent : 0
+  const key = `${languageId}&${inner ?? ''}\u0000${indent}\u0000${code}`
   const hit = rangeCache.get(key)
   if (hit) {
     // LRU：命中移到末尾
@@ -220,28 +224,76 @@ export function highlightCode(languageId: string | null, code: string, openingIn
     stats.cacheHits += 1
     return hit
   }
+  const source = indent > 0 ? unindentFenceBody(code, indent) : code
+  const plan = languageId === 'diff' ? highlightDiff(source, inner) : parseCode(languageId!, source)
+  const highlighting = projectCodeHighlighting(code, source, plan)
+  rangeCache.set(key, highlighting)
+  while (rangeCache.size > HIGHLIGHT_CACHE_LIMIT) {
+    const oldest = rangeCache.keys().next().value
+    if (oldest === undefined) break
+    rangeCache.delete(oldest)
+  }
+  return highlighting
+}
+
+function parseCode(languageId: string, source: string): CodeHighlighting {
   stats.parserCalls += 1
-  const source = indent > 0 ? unindentMarkdownBody(code, indent) : code
-  const tree = languageId === 'php' ? parsePhp(source) : PARSERS[languageId!]!.parse(source)
+  const tree = languageId === 'php' ? parsePhp(source) : PARSERS[languageId]!.parse(source)
   const ranges: CodeTokenRange[] = []
   highlightTree(tree, [classHighlighter, functionClassHighlighter], (from, to, cls) => {
     if (to > from) {
       ranges.push({ from, to, cls })
     }
   })
-  const plan = languageId === 'markdown'
+  return languageId === 'markdown'
     ? markdownCodeStyles(tree, source, ranges)
     : { tokens: ranges, quoteLineStarts: EMPTY_CODE_HIGHLIGHTING.quoteLineStarts }
-  const highlighting = projectCodeHighlighting(code, source, plan)
-  rangeCache.set(key, highlighting)
-  while (rangeCache.size > HIGHLIGHT_CACHE_LIMIT) {
-    const oldest = rangeCache.keys().next().value
-    if (oldest === undefined) {
-      break
-    }
-    rangeCache.delete(oldest)
+}
+
+function highlightDiff(source: string, inner?: string): CodeHighlighting {
+  const diffLines = []
+  const lines = source.split('\n')
+  let from = 0
+  for (const line of lines) {
+    const kind = line[0] === '+' ? 'inserted' : line[0] === '-' ? 'deleted' : null
+    if (kind) diffLines.push({ from, kind } as const)
+    from += line.length + 1
   }
-  return highlighting
+  if (!inner) return { ...parseCode('diff', source), diffLines }
+
+  // 旧版只绘制删除行，新版绘制新增及上下文。分开解析，避免旧版未闭合
+  // 的字符串、注释等改变新版词法；每一行都直接映回含标记的源码坐标。
+  const tokens: CodeTokenRange[] = []
+  function revision(language: string, old: boolean) {
+    const body: string[] = []
+    const map: { start: number; offset: number; paint: boolean }[] = []
+    let raw = 0
+    let start = 0
+    for (const line of lines) {
+      if (line[0] !== (old ? '+' : '-')) {
+        const changed = line[0] === (old ? '-' : '+')
+        const cut = changed ? 1 : 0
+        map.push({ start, offset: raw + cut - start, paint: !old || changed })
+        body.push(line.slice(cut))
+        start += line.length - cut + 1
+      }
+      raw += line.length + 1
+    }
+    if (!map.length) return
+    const code = body.join('\n')
+    let row = 0
+    for (const token of parseCode(language, code).tokens) {
+      for (const seg of splitRangeAtLineBreaks(code, token.from, token.to)) {
+        while (row + 1 < map.length && map[row + 1]!.start <= seg.from) row++
+        const { offset, paint } = map[row]!
+        if (paint) tokens.push({ from: seg.from + offset, to: seg.to + offset, cls: token.cls })
+      }
+    }
+  }
+  revision(inner, false)
+  if (diffLines.some(line => line.kind === 'deleted')) revision(inner, true)
+  tokens.sort((a, b) => a.from - b.from)
+  return { tokens, quoteLineStarts: [], diffLines }
 }
 
 export function highlightCodeRanges(languageId: string | null, code: string): readonly CodeTokenRange[] {
@@ -249,7 +301,7 @@ export function highlightCodeRanges(languageId: string | null, code: string): re
 }
 
 /** Remove the opening indent just for parsing; the displayed source is not changed. */
-function unindentMarkdownBody(raw: string, indent: number): string {
+function unindentFenceBody(raw: string, indent: number): string {
   return raw.split('\n').map((line) => {
     let col = 0
     let cut = 0
@@ -299,7 +351,13 @@ export function projectCodeHighlighting(raw: string, code: string, plan: CodeHig
     while (lineMap[row]!.parsed < offset) row++
     return lineMap[row]!.original
   })
-  return { tokens, quoteLineStarts }
+  if (!plan.diffLines) return { tokens, quoteLineStarts }
+  row = 0
+  const diffLines = plan.diffLines.map(({ from, kind }) => {
+    while (lineMap[row]!.parsed < from) row++
+    return { from: lineMap[row]!.original, kind }
+  })
+  return { tokens, quoteLineStarts, diffLines }
 }
 
 /**

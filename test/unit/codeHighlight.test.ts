@@ -6,6 +6,7 @@ import {
   HIGHLIGHT_MAX_LINES,
   getHighlightStats,
   hasHighlightEngine,
+  highlightCode,
   highlightCodeRanges,
   splitRangeAtLineBreaks,
 } from '../../src/webview/codeHighlight'
@@ -17,6 +18,28 @@ import { SPECIAL_CODE_LANGUAGE_FIXTURES } from '../fixtures/specialCodeLanguages
 const JS_SAMPLE = 'const x: number = 42; // hi\nfunction f() { return "s" }'
 
 describe('语言路由（#83）', () => {
+  it('Diff 可写在任意一侧，识别别名和空白，不吞掉后续属性', () => {
+    for (const info of ['diff&cpp', 'cpp&diff', ' DIFF &c++', 'CC\t&  patch title=x', 'patch& cpp']) {
+      expect(resolveCodeLanguage(info)).toEqual({ id: 'diff', diffLanguage: 'cpp', displayName: 'Diff & C++' })
+    }
+    for (const info of ['unknown & diff', 'diff&unknown', 'diff&diff']) {
+      expect(resolveCodeLanguage(info)).toEqual(resolveCodeLanguage('diff'))
+    }
+    expect(resolveCodeLanguage('js title=a&diff')).toEqual(resolveCodeLanguage('js'))
+    expect(resolveCodeLanguage('cpp&js')).toBeNull()
+  })
+
+  it('Diff 增删行分别按新旧版本解析，标记不入词法，公共行用新版本', () => {
+    const code = '-/* old\n+int x = 42;\n int y = 43;\n-end */\n+// done'
+    const plan = highlightCode(resolveCodeLanguage('cpp & diff'), code)
+    const texts = (cls: string) => plan.tokens.filter(t => t.cls.includes(cls)).map(t => code.slice(t.from, t.to))
+    expect(texts('tok-number')).toEqual(['42', '43'])
+    expect(texts('tok-comment')).toEqual(['/* old', 'end */', '// done'])
+    expect(plan.tokens.some(t => t.cls.includes('tok-inserted') || t.cls.includes('tok-deleted'))).toBe(false)
+    expect(highlightCode(resolveCodeLanguage('diff&cpp'), code)).toBe(plan)
+    expect(highlightCode('diff', code)).not.toBe(plan)
+  })
+
   it('注册表全部语言有着色引擎；text 与未知语言无', () => {
     for (const entry of CODE_LANGUAGES) {
       expect(hasHighlightEngine(entry.id), `${entry.id} 应有引擎`).toBe(true)

@@ -638,6 +638,10 @@ try {
       code: '[paint_section]\ncolor=blue', text: '[paint_section]', kind: 'meta' },
     { info: 'patch', id: 'diff', label: 'Diff', badge: '+−', badgeColor: 'rgb(86, 138, 53)',
       code: '-removed_paint\n+added_paint', text: '+added_paint', kind: 'inserted' },
+    ...['diff&cpp', 'C++ & DIFF title=paint'].map(info => ({
+      info, id: 'diff', label: 'Diff & C++', badge: '+−', badgeColor: 'rgb(86, 138, 53)',
+      code: '-int x = 127;\n+int x = 256;\n return x;', text: '256', kind: 'number',
+    })),
     { info: 'PGSQL title=paint', id: 'postgresql', label: 'PostgreSQL', badge: 'PG', badgeColor: 'rgb(227, 140, 0)',
       code: 'SELECT $tag$postgres -- paint$tag$;', text: 'postgres -- paint', kind: 'string' },
     { info: 'MYSQL', id: 'mysql', label: 'MySQL', badge: 'My', badgeColor: 'rgb(227, 140, 0)',
@@ -673,10 +677,29 @@ try {
         assert.equal(badge?.color, language.badgeColor, `${label}：徽标应使用对应语言色`)
         assert.equal(await page.locator(`${header} .vsidian-code-card-header-label`).evaluate((el) =>
           el.lastChild?.textContent), language.label, `${label}：首词/别名应显示规范标签`)
-        if (language.id === 'diff') {
+        if (language.label === 'Diff') {
           const removed = await assertTokenPaint(scope, 'tok-deleted', '-removed_paint', paintColors[theme].deleted, label)
           const added = await assertTokenPaint(scope, 'tok-inserted', '+added_paint', paintColors[theme].inserted, label)
           assert.notEqual(removed.color, added.color, `${label}：增删文本必须肉眼可区分`)
+        }
+        if (language.id === 'diff') {
+          if (language.kind === 'number') {
+            await assertTokenPaint(scope, 'tok-number', '127', paintColors[theme].number, label)
+            assert.equal(await page.locator(`${scope} :is(.tok-inserted, .tok-deleted)`).count(), 0)
+          }
+          const rows = await page.locator(`${scope} .vsidian-code-card-line:not(.vsidian-code-card-edge-top, .vsidian-code-card-edge-bottom)`)
+            .evaluateAll(lines => lines.map(line => ({
+              background: getComputedStyle(line).backgroundImage,
+              width: line.getBoundingClientRect().width,
+              textWidth: line.querySelector('[class*="tok-"]')?.getBoundingClientRect().width,
+            })))
+          assert.equal(rows.length, language.code.split('\n').length, label)
+          for (const row of rows.slice(0, 2)) {
+            assert.match(row.background, /linear-gradient/, label)
+            assert.ok(row.width > row.textWidth + 100, `${label}：底色应延伸至短行文字以外`)
+          }
+          assert.notEqual(rows[0].background, rows[1].background, label)
+          if (rows[2]) assert.equal(rows[2].background, 'none', label)
         }
       }
     }

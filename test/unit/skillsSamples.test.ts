@@ -8,7 +8,8 @@ import { calloutTypeOf, parseCalloutDecl } from '../../src/shared/calloutSyntax'
 import { resolveCodeLanguage } from '../../src/shared/codeLangs'
 import { collectDocumentStyles, scopeDocStyleSelector } from '../../src/shared/docStyle'
 import { parseFrontmatterTable } from '../../src/shared/frontmatterTable'
-import { frontmatterRange } from '../../src/shared/markdownDoc'
+import { extractFenceSpansFromText, frontmatterRange } from '../../src/shared/markdownDoc'
+import { highlightCode } from '../../src/webview/codeHighlight'
 import { parseImageSizeSuffix, splitAliasAndSize } from '../../src/shared/imageSize'
 import { splitLineSuffix } from '../../src/shared/vaultLink'
 import { parseWikilinkInner } from '../../src/shared/wikilink'
@@ -130,6 +131,26 @@ describe('vsidian-markdown 技能活样本语法契约', () => {
     expect(scoped).toContain('[data-vsidian-native-embed]')
     // :root 改写后被置于块级属性祖先之后，自然无法命中文档根
     expect(scopeDocStyleSelector(':root', 'doc').startsWith(':where([data-vsidian-doc-scope="doc"]) :is(:root)')).toBe(true)
+  })
+
+  it('技能中的组合 Diff 示例能识别增删行并保留两侧的 C++ 数字高亮', () => {
+    const refs = path.join(root, 'skills/vsidian-markdown/references')
+    const blocks = readFileSync(path.join(refs, 'blocks-and-html.md'), 'utf8').replace(/\r\n/g, '\n')
+    const sample = extractFenceSpansFromText(blocks).find(f => resolveCodeLanguage(f.info)?.diffLanguage === 'cpp')
+    expect(sample).toBeDefined()
+    const { code, info } = sample!
+    const plan = highlightCode(resolveCodeLanguage(info), code)
+    expect(plan.diffLines?.map(row => row.kind)).toEqual(['deleted', 'inserted'])
+    for (const row of plan.diffLines!) {
+      const end = code.indexOf('\n', row.from)
+      expect(plan.tokens.some(t => t.cls.includes('tok-number') && t.from > row.from &&
+        t.to <= (end < 0 ? code.length : end))).toBe(true)
+    }
+    const facts = readFileSync(path.join(refs, 'facts.generated.md'), 'utf8')
+    const pairs = [...facts.matchAll(/`([^`\n]+?\s*&\s*[^`\n]+?)`/g)].map(m => m[1]!)
+      .filter(value => resolveCodeLanguage(value)?.diffLanguage === 'cpp')
+    expect(pairs.some(value => value.startsWith('diff'))).toBe(true)
+    expect(pairs.some(value => value.endsWith('diff'))).toBe(true)
   })
 
   it('扩展词法语言标识（spice / makefile / graphql / php / sv）均命中内置高亮表', () => {

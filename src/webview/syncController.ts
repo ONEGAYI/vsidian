@@ -13030,7 +13030,9 @@ export class WebviewSyncController {
         visible = style.display !== 'none' && style.visibility !== 'hidden' &&
           style.visibility !== 'collapse' && style.opacity !== '0'
       }
+      const diffRow = token.closest('.vsidian-code-diff-inserted, .vsidian-code-diff-deleted')
       tokenPaint.push({
+        ...(diffRow && { diffBackground: getComputedStyle(diffRow).backgroundImage }),
         text: (token.textContent ?? '').slice(0, 160), classes: token.className, color, visible,
         ...(token.className.includes('tok-md-') && {
           markdownStyle: {

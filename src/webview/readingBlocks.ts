@@ -33,7 +33,7 @@ import { stripBlockIdMarks } from './blockIdStrip'
 import { parseWikilinkInner, soleEmbedOfLine } from '../shared/wikilink'
 import { refEmbedTargetIsImage } from '../shared/refContent'
 import { extractFenceSpansFromParsedText, fenceBodyIndentCols, fenceCopyCode, isRenderedFenceInfo } from '../shared/mermaid'
-import { codeInfoFirstWord } from '../shared/codeLangs'
+import { codeInfoFirstWord, normalizedDiffInfo } from '../shared/codeLangs'
 import { buildFrontmatterTableHtml, escapeHtml, frontmatterFencedSpans, parseFrontmatterTable } from '../shared/frontmatterTable'
 import { highlightCode } from './codeHighlight'
 import { t } from '../shared/i18n'
@@ -213,8 +213,10 @@ function fenceChunkHtml(
 ): string {
   const lang = codeInfoFirstWord(info).replace(/[^\w#+.-]/g, '')
   const cls = lang ? ` class="language-${lang}"` : ''
+  const diffInfo = normalizedDiffInfo(info)
+  const attr = diffInfo ? ` data-vsidian-code-info="${escapeHtml(diffInfo)}"` : ''
   return (
-    `<pre><code${cls}>${escapeHtml(text.slice(from, to))}</code></pre>`
+    `<pre><code${cls}${attr}>${escapeHtml(text.slice(from, to))}</code></pre>`
   )
 }
 

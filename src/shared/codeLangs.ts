@@ -79,6 +79,8 @@ export const PLAIN_TEXT_LANGUAGE: CodeLanguageEntry = {
 export interface ResolvedCodeLanguage {
   id: string
   displayName: string
+  /** 组合 Diff 仍用 diff 徽标，代码词法由此语言提供。 */
+  diffLanguage?: string
 }
 
 const ALL_ENTRIES: readonly CodeLanguageEntry[] = [...CODE_LANGUAGES, PLAIN_TEXT_LANGUAGE]
@@ -92,17 +94,36 @@ export function codeInfoFirstWord(info: string): string {
   return /^\S+/.exec(info.trim())?.[0] ?? ''
 }
 
-/** info string → 语言条目（首词语义）；空串/text/plaintext → 纯文本；
- *  未识别返回 null */
+function lookup(word: string): CodeLanguageEntry | undefined {
+  const key = word.toLowerCase()
+  return ALL_ENTRIES.find(entry => entry.id === key || entry.aliases.includes(key))
+}
+
+/** 只扩展开头的二元 Diff 表达式，不解析标题等后续属性。 */
+function resolveDiffPair(info: string): ResolvedCodeLanguage | null {
+  if (!info.includes('&')) return null
+  const pair = /^\s*([^\s&]+)\s*&\s*([^\s&]+)(?=\s|$)/.exec(info)
+  if (!pair) return null
+  const left = lookup(pair[1]!)
+  const right = lookup(pair[2]!)
+  if (left?.id !== 'diff' && right?.id !== 'diff') return null
+  const inner = left?.id === 'diff' ? right : left
+  return inner && inner.id !== 'diff' && inner.id !== 'text'
+    ? { id: 'diff', diffLanguage: inner.id, displayName: 'Diff & ' + inner.displayName }
+    : { id: 'diff', displayName: 'Diff' }
+}
+
+/** 阅读 HTML 的 language-* 首词会丢失空白分隔的后半段。 */
+export function normalizedDiffInfo(info: string): string | null {
+  const pair = resolveDiffPair(info)
+  return pair?.diffLanguage ? 'diff&' + pair.diffLanguage : pair?.id ?? null
+}
+
+/** Diff 组合以外仍走首词语义；空串/text/plaintext → 纯文本。 */
 export function resolveCodeLanguage(info: string): ResolvedCodeLanguage | null {
-  const key = codeInfoFirstWord(info).toLowerCase()
-  if (key === '') {
-    return { id: PLAIN_TEXT_LANGUAGE.id, displayName: PLAIN_TEXT_LANGUAGE.displayName }
-  }
-  for (const entry of ALL_ENTRIES) {
-    if (key === entry.id || entry.aliases.includes(key)) {
-      return { id: entry.id, displayName: entry.displayName }
-    }
-  }
-  return null
+  const pair = resolveDiffPair(info)
+  if (pair) return pair
+  const key = codeInfoFirstWord(info)
+  const entry = key ? lookup(key) : PLAIN_TEXT_LANGUAGE
+  return entry ? { id: entry.id, displayName: entry.displayName } : null
 }
