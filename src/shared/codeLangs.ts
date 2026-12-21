@@ -8,6 +8,9 @@
 // 标识语义，```js title=x 按 js 路由）；未识别 info string 不回退任何
 // 语言（卡片标签显示 trim 后原文，高亮按纯文本处理）。
 
+/** 超大围栏跳过着色及专用于高亮的行前缀提取。 */
+export const HIGHLIGHT_MAX_LINES = 4096
+
 export interface CodeLanguageEntry {
   /** 稳定语言 id（= 规范 info string，小写） */
   id: string

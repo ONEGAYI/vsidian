@@ -926,6 +926,18 @@ describe('渲染型围栏（mermaid）接入卡片', () => {
 })
 
 describe('语法高亮 mark（#83）', () => {
+  it('Diff 引用内跨界 Tab 的余列仍属于代码，增删标记与词法区间按原文定位', () => {
+    for (const info of ['diff', 'cpp & diff']) {
+      const text = ['>   ~~~' + info, '>\t-int x = 127;', '> \t+int x = 256;', '>\t +int y = 512;', '>   ~~~'].join('\n')
+      const items = decos(text, 0, { card: false })
+      expect(items.filter(i => i.cls?.includes('vsidian-code-diff-')).map(i => i.from))
+        .toEqual([text.indexOf('>\t-'), text.indexOf('> \t+')])
+      const spans = items.filter(i => i.cls?.match(/tok-(number|inserted|deleted)/))
+      expect(spans.map(i => text.slice(i.from, i.to))).toEqual(info === 'diff'
+        ? ['-int x = 127;', '+int x = 256;'] : ['127', '256', '512'])
+    }
+  })
+
   it.each(['  ', '>   ', '  >   '])('Diff 只抵消开围栏缩进，保留代码空白和原文位置：%j', prefix => {
     for (const info of ['diff', 'cpp & diff']) {
       const lines = ['~~~' + info, '-int x = 1;', '+int x = 2;', ' +ordinary', '~~~']

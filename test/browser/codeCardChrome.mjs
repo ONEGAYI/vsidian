@@ -1629,6 +1629,33 @@ try {
     assert.equal(readCopied, liveCopied, `两视图 ${label} 实际按钮复制消息应逐字节一致`)
     assert.equal(docAfter, tabDoc, `${label} 双视图切换与复制不得改写源码`)
   }
+  // vsidianPR909-001：引用前缀和 Tab 共用绝对制表位，行色按结构缩进，
+  // 复制仍按两视图各自原有的文本契约，不把词法输入写回。
+  for (const [prefix, liveSpace, readingSpace] of [['>\t', '  ', '  '], ['> \t', '\t', ''], ['>   ', '  ', '']]) {
+    const body = ['-int x = 127;', '+int x = 256;', ' +int y = 512;']
+    const withPrefix = p => body.map(line => p + line).join('\n')
+    const doc = ['>   ~~~diff&cpp', withPrefix(prefix), '>   ~~~'].join('\n')
+    await listPage.evaluate(text => window.initCode(text), doc)
+    for (const mode of ['live', 'reading']) {
+      await listPage.evaluate(mode => { window.setCodeMode(mode); window.clearCodeCopy() }, mode)
+      const scope = listPage.locator('.vsidian-view-' + mode)
+      const header = scope.locator('.vsidian-code-card-header')
+      await header.hover()
+      await header.locator('button.vsidian-code-card-copy').click()
+      const label = `${mode}/${JSON.stringify(prefix)}`
+      assert.equal(await listPage.evaluate(() => window.readCodeCopy()), withPrefix(mode === 'live' ? liveSpace : readingSpace), label)
+      const paint = await scope.locator('.vsidian-code-card-line .tok-number').evaluateAll(tokens => tokens.map(el => {
+        const row = el.closest('.vsidian-code-card-line')
+        return [el.textContent, getComputedStyle(row).backgroundImage]
+      }))
+      assert.deepEqual(paint.map(([number]) => number), ['127', '256', '512'], label)
+      assert.match(paint[0][1], /linear-gradient/, label)
+      assert.match(paint[1][1], /linear-gradient/, label)
+      assert.notEqual(paint[0][1], paint[1][1], label)
+      assert.equal(paint[2][1], 'none', label)
+      assert.equal(await listPage.evaluate(() => window.controller.getView().state.doc.toString()), doc, label)
+    }
+  }
   await listPage.close()
 
   assert.deepEqual(errors, [], '页面不得有脚本错误')

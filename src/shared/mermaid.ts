@@ -37,6 +37,7 @@
 
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { stripQuoteLayers, stripQuotePrefix, type ContentLineMapEntry } from './math'
+import { HIGHLIGHT_MAX_LINES, resolveCodeLanguage } from './codeLangs'
 
 /** #60 Mermaid 稳定类名（live widget 与阅读 fence 容器共用；Obsidian
  *  对应 `.mermaid`，见选择器映射表） */
@@ -148,6 +149,8 @@ export interface FenceSpan {
   bodyIndentCols?: number
   /** 代码体仍保留的开围栏缩进列数，用于词法解析；列表已剥离的部分不重复计算。 */
   openingIndent?: number
+  /** 引用内 Tab 必须在原文列上展开。逐行记录剥去容器后属于代码的前导空白。 */
+  diffPrefixes?: readonly string[]
   /** 同行列表开围栏（如 `- ```js`）中开围栏符号相对开围栏行首的 UTF-16 偏移 */
   openMarkOffset?: number
   /** 围栏所在的引用前缀层数（>0 时区分引用前缀与列表缩进区间） */
@@ -592,6 +595,10 @@ export function extractFenceSpansFromTree(
 
     const codeLines: string[] = []
     const copyLines: string[] = []
+    const diffPrefixes: string[] | undefined = (quoteDepth > 0 || inList) &&
+      closeLine.number - openLine.number - 1 <= HIGHLIGHT_MAX_LINES &&
+      resolveCodeLanguage(info)?.id === 'diff' ? [] : undefined
+    let hasTab = openLine.text.includes('\t')
     let copyDiffers = false
     const lineMap: ContentLineMapEntry[] = []
     let contentLen = 0
@@ -602,6 +609,13 @@ export function extractFenceSpansFromTree(
       const { chars, copyText } = consumeVisualIndent(line.text, q.prefixLen, bodyIndentCols, q.virtualSpaces)
       const indentEnd = q.prefixLen + chars
       const bare = line.text.slice(indentEnd)
+      if (diffPrefixes) {
+        hasTab ||= line.text.includes('\t')
+        // 仅供词法：保留 Tab 跨界余列，不能从剥掉引用后的列 0 重新展开。
+        const semantic = openIndentCols === bodyIndentCols ? copyText
+          : consumeVisualIndent(line.text, q.prefixLen, openIndentCols, q.virtualSpaces).copyText
+        diffPrefixes.push(/^[ \t]*/.exec(semantic)![0])
+      }
       codeLines.push(bare)
       copyLines.push(copyText)
       if (copyText !== bare) copyDiffers = true
@@ -621,6 +635,7 @@ export function extractFenceSpansFromTree(
     }
     if (listIndentCols > 0) span.listIndentCols = listIndentCols
     if (openIndentCols > bodyIndentCols) span.openingIndent = openIndentCols - bodyIndentCols
+    if (diffPrefixes && hasTab) span.diffPrefixes = diffPrefixes
     if (bodyIndentCols > 0 && bodyIndentCols !== listIndentCols) span.bodyIndentCols = bodyIndentCols
     if (inlineOpenMarkOffset !== undefined) span.openMarkOffset = inlineOpenMarkOffset
     if (quoteDepth > 0) span.quoteDepth = quoteDepth

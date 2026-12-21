@@ -52,10 +52,10 @@ import { makefile } from './codeLanguages/makefile'
 import { spice } from './codeLanguages/spice'
 import { markdownCodeParser, markdownCodeStyles } from './codeLanguages/markdown'
 import { protobuf } from '@codemirror/legacy-modes/mode/protobuf'
-import type { ResolvedCodeLanguage } from '../shared/codeLangs'
+import { HIGHLIGHT_MAX_LINES, type ResolvedCodeLanguage } from '../shared/codeLangs'
 
 /** 超大围栏跳过着色的行数上限（降级纯文本；#85 性能文档记录） */
-export const HIGHLIGHT_MAX_LINES = 4096
+export { HIGHLIGHT_MAX_LINES }
 
 /** token 区间缓存上限（键 = languageId + 源码；与 mermaid 装饰缓存同量级） */
 export const HIGHLIGHT_CACHE_LIMIT = 64
@@ -199,7 +199,9 @@ const rangeCache = new Map<string, CodeHighlighting>()
  * 代码体 → tok-* token 区间与 Markdown 引用行首（code 内相对坐标）。
  * 纯文本/未识别/超大围栏返回空；结果按 (languageId, code) LRU 缓存。
  */
-export function highlightCode(language: string | ResolvedCodeLanguage | null, code: string, openingIndent = 0): CodeHighlighting {
+export function highlightCode(
+  language: string | ResolvedCodeLanguage | null, code: string, openingIndent = 0, diffPrefixes?: readonly string[],
+): CodeHighlighting {
   const languageId = typeof language === 'string' ? language : language?.id ?? null
   const inner = typeof language === 'string' ? undefined : language?.diffLanguage
   if (!hasHighlightEngine(languageId)) {
@@ -213,6 +215,10 @@ export function highlightCode(language: string | ResolvedCodeLanguage | null, co
         return EMPTY_CODE_HIGHLIGHTING
       }
     }
+  }
+  if (languageId === 'diff' && diffPrefixes?.length === lineCount) {
+    const semantic = code.split('\n').map((line, i) => line.replace(/^[ \t]*/, diffPrefixes[i]!)).join('\n')
+    return projectCodeHighlighting(code, semantic, highlightCode(language, semantic))
   }
   const indent = languageId === 'markdown' || languageId === 'diff' ? openingIndent : 0
   const key = `${languageId}&${inner ?? ''}\u0000${indent}\u0000${code}`

@@ -36,6 +36,12 @@ import { htmlInlineRenderHtml, HTML_SOURCE_FALLBACK_CLASS, IFRAME_APPROVED_ATTR 
 import { calloutDefaultTitle, parseCalloutDecl } from '../shared/calloutSyntax'
 import { normalizedDiffInfo, resolveCodeLanguage } from '../shared/codeLangs'
 
+export interface NestedFenceContent {
+  /** 仅在需要纠正 markdown-it 的容器缩进时覆盖原显示/复制文本（含尾随 LF）。 */
+  content?: string
+  diffPrefixes?: readonly string[]
+}
+
 /** 渲染环境：行首/行尾 offset 表（lineStarts[i]/lineEnds[i] 为第 i 行界） */
 export interface ReadingRenderEnv {
   /** 仅本篇笔记有效的行内脚注槽，值为受信渲染器生成的按钮。 */
@@ -50,8 +56,8 @@ export interface ReadingRenderEnv {
   htmlBlockEnds?: ReadonlyMap<number, number>
   /** 核心解析输入中的字符位置 → 预处理前的全文位置，供表格格界记录。 */
   tableSourceOffset?: (offset: number) => number
-  /** 按嵌套围栏源起止偏移查询与 Live 树提取同源的 CommonMark 去缩进内容（含尾随 LF）。 */
-  nestedFenceContent?: (start: number, end: number) => string | undefined
+  /** 按嵌套围栏源起止偏移查询与 Live 树提取同源的显示文本和词法缩进。 */
+  nestedFenceContent?: (start: number, end: number) => NestedFenceContent | undefined
   references?: Record<string, unknown>
 }
 
@@ -59,6 +65,7 @@ export const READING_TABLE_CELL_SOURCE = 'data-vsidian-table-cell-source'
 export const NESTED_MARKDOWN_FENCE_ATTR = 'data-vsidian-nested-markdown-fence'
 export const NESTED_FENCE_START_ATTR = 'data-vsidian-nested-fence-start'
 export const NESTED_FENCE_END_ATTR = 'data-vsidian-nested-fence-end'
+export const DIFF_PREFIXES_ATTR = 'data-vsidian-diff-prefixes'
 export const EXPORT_FENCE_ATTR = 'data-vsidian-export-fence'
 
 /** 读取 stock table 已接受的行。和它的 escapedSplit 同口径：紧邻反斜杠
@@ -171,10 +178,12 @@ function installMermaidFenceRenderer(md: InstanceType<typeof MarkdownIt>): void 
         nestedRange = { start, end }
       }
     }
-    const syncedContent = nestedRange ? bounds?.nestedFenceContent?.(nestedRange.start, nestedRange.end) : undefined
+    const synced = nestedRange ? bounds?.nestedFenceContent?.(nestedRange.start, nestedRange.end) : undefined
+    const syncedContent = synced?.content
     if (!isRenderedFenceInfo(token.info ?? '')) {
       const diffInfo = normalizedDiffInfo(token.info)
       if (diffInfo) token.attrSet('data-vsidian-code-info', diffInfo)
+      if (synced?.diffPrefixes) token.attrSet(DIFF_PREFIXES_ATTR, synced.diffPrefixes.join(','))
       // 列表/引用内的围栏代码块保留原始 li > pre > code 结构输出，通过锚点
       // 属性交由主阅读挂载层按 codeblock.card 开关动态包壳卡片或朴素着色；
       // 缩进代码块（code_block）与作者原生 pre 不走本规则，天然排除。

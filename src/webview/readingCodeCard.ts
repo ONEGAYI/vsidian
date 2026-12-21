@@ -15,7 +15,7 @@
 import { resolveCodeLanguage, type ResolvedCodeLanguage } from '../shared/codeLangs'
 import { EMPTY_CODE_HIGHLIGHTING, HIGHLIGHT_CACHE_LIMIT, HIGHLIGHT_MAX_LINES, hasHighlightEngine, highlightCode, splitRangeAtLineBreaks, type CodeHighlighting, type CodeTokenRange } from './codeHighlight'
 import { MARKDOWN_CODE_QUOTE_LINE } from './codeLanguages/markdown'
-import { NESTED_FENCE_END_ATTR, NESTED_FENCE_START_ATTR, NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
+import { DIFF_PREFIXES_ATTR, NESTED_FENCE_END_ATTR, NESTED_FENCE_START_ATTR, NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
 import type { ReadingBlock, ReadingCodeFence } from './readingBlocks'
 import {
   CODE_CARD_CLASS_NAMES,
@@ -43,9 +43,13 @@ export function bindReadingCodeContext(block: HTMLElement, text: string, slice: 
   block.toggleAttribute('data-vsidian-code-next-chunk', !slice.last)
 }
 
-function readingCodeHighlighting(block: HTMLElement, language: ResolvedCodeLanguage, code: string): CodeHighlighting {
+function singleFenceHighlighting(codeEl: HTMLElement, language: ResolvedCodeLanguage, code: string): CodeHighlighting {
+  return highlightCode(language, code, 0, codeEl.getAttribute(DIFF_PREFIXES_ATTR)?.split(','))
+}
+
+function readingCodeHighlighting(block: HTMLElement, codeEl: HTMLElement, language: ResolvedCodeLanguage, code: string): CodeHighlighting {
   const context = codeContexts.get(block)
-  if (!context) return highlightCode(language, code)
+  if (!context) return singleFenceHighlighting(codeEl, language, code)
   const { text, slice } = context
   const { fence } = slice
   // Check the complete fence before allocating its body, including later-first mounts.
@@ -205,7 +209,7 @@ export function refreshNestedPlainFences(block: HTMLElement, highlight: boolean)
     const trail = codeEl.getAttribute(NESTED_TRAIL_NL_ATTR) === '1'
     const lang = resolveCodeLanguage(info) ?? (codeEl.hasAttribute(NESTED_MARKDOWN_FENCE_ATTR) ? resolveCodeLanguage('markdown') : null)
     if (highlight && lang && hasHighlightEngine(lang.id)) {
-      const highlighting = highlightCode(lang, code)
+      const highlighting = singleFenceHighlighting(codeEl, lang, code)
       rebuildPlainCode(codeEl, code, highlighting)
       if (trail) {
         const target = needsRows(highlighting) ? codeEl.lastElementChild : null
@@ -236,7 +240,7 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   const trimmed = info.trim()
   const label = lang?.displayName ?? (trimmed === '' ? 'Plain text' : trimmed)
   const highlighting = opts.config.highlight && lang && hasHighlightEngine(lang.id)
-    ? readingCodeHighlighting(block, lang, code)
+    ? readingCodeHighlighting(block, codeEl, lang, code)
     : EMPTY_CODE_HIGHLIGHTING
 
   // 清旧结构（重增强幂等）
