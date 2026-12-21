@@ -1351,6 +1351,24 @@ try {
       if (pixel.join() !== expectedQuote.join()) quoteFailures.push(new Error(`bare Callout/${outer}/${phrase}: ${pixel}`))
     }
   }
+  // 列表内 Callout 与差异行共用行盒。用上下文行作底色参照，在文字外验证红绿叠色。
+  const diffSnippet = await mdPage.addStyleTag({ content: '#app { --vscode-charts-red: rgb(240, 20, 30); --vscode-charts-green: rgb(20, 210, 40); }' })
+  const diffCallout = ['- > [!note]', '  >', '  > ```cpp & diff', '  >  int unchanged;', '  > -int before = 1;', '  > +int after = 2;', '  > ```'].join('\n')
+  await mdPage.evaluate(text => window.initCode(text), diffCallout)
+  for (const [mode, locate] of [['live', false], ['reading', false], ['live', true]]) {
+    await mdPage.evaluate(mode => window.setCodeMode(mode), mode)
+    if (locate) await mdPage.evaluate(offset => window.locateCode(offset), diffCallout.indexOf('after'))
+    const selector = mode === 'live' ? '.cm-line.callout' : '.vsidian-md-code-plain-line'
+    const pixel = async phrase => quotePaint(await mdPage.locator(`.vsidian-view-${mode} ${selector}`, { hasText: phrase }).screenshot())
+    const base = await pixel('unchanged')
+    for (const [phrase, color] of [['before', [240, 20, 30]], ['after', [20, 210, 40]]]) {
+      const actual = await pixel(phrase)
+      const expected = base.map((value, channel) => Math.round(value * 0.86 + color[channel] * 0.14))
+      assert.ok(actual.every((value, channel) => Math.abs(value - expected[channel]) <= 2),
+        `${mode}/Diff/${phrase}/locate=${locate}：底色 ${base} 应叠为 ${expected}，实测 ${actual}`)
+    }
+  }
+  await diffSnippet.evaluate(el => el.remove())
   const wideMd = ['```md', '> ' + 'long quote '.repeat(45) + ' '.repeat(12), '```'].join('\n')
   await mdPage.evaluate((text) => {
     window.initCode(text)

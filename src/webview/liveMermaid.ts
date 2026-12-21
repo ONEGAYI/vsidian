@@ -339,22 +339,13 @@ function mapFenceSpans(spans: readonly FenceSpan[], changes: Transaction['change
 
 function preserveMappedFence(m: MappedFence, changes: Transaction['changes']): FenceSpan {
   const preserved: FenceSpan = {
+    ...m.span,
     from: m.from,
     to: m.to,
-    char: m.span.char,
-    run: m.span.run,
-    rendered: m.span.rendered,
-    info: m.span.info,
-    code: m.span.code,
     // 窗口外保留围栏：lineMap 锚点随编辑映射到新坐标（from/to 同源
     // mapPos，assoc 与 from 一致——锚点处无编辑时为恒等映射）
     lineMap: m.span.lineMap.map((e) => ({ ...e, lineStart: changes.mapPos(e.lineStart, 1) })),
   }
-  if (m.span.listIndentCols !== undefined) preserved.listIndentCols = m.span.listIndentCols
-  if (m.span.bodyIndentCols !== undefined) preserved.bodyIndentCols = m.span.bodyIndentCols
-  if (m.span.openMarkOffset !== undefined) preserved.openMarkOffset = m.span.openMarkOffset
-  if (m.span.quoteDepth !== undefined) preserved.quoteDepth = m.span.quoteDepth
-  if (m.span.copyCode !== undefined) preserved.copyCode = m.span.copyCode
   return preserved
 }
 

@@ -146,6 +146,8 @@ export interface FenceSpan {
   listIndentCols?: number
   /** 正文与闭围栏行需剥离的列表缩进列数（仅与 listIndentCols 不同时设，如同行 `- ```js`） */
   bodyIndentCols?: number
+  /** 代码体仍保留的开围栏缩进列数，用于词法解析；列表已剥离的部分不重复计算。 */
+  openingIndent?: number
   /** 同行列表开围栏（如 `- ```js`）中开围栏符号相对开围栏行首的 UTF-16 偏移 */
   openMarkOffset?: number
   /** 围栏所在的引用前缀层数（>0 时区分引用前缀与列表缩进区间） */
@@ -168,6 +170,7 @@ export function fenceBodyIndentCols(span: Pick<FenceSpan, 'listIndentCols' | 'bo
  *  下一批行段以它为 initialOpen 传入，开放状态跨批延续） */
 export interface OpenFence {
   from: number
+  openingIndent?: number
   char: '`' | '~'
   run: number
   rendered: boolean
@@ -271,6 +274,7 @@ export function scanFencesDetailed(
   // 已累积长度（含分隔符——下一行的 contentOffset），depth 为开启行层数
   let open: {
     from: number
+    openingIndent?: number
     char: '`' | '~'
     run: number
     rendered: boolean
@@ -282,6 +286,7 @@ export function scanFencesDetailed(
   } | null = initialOpen
     ? {
         from: initialOpen.from,
+        openingIndent: initialOpen.openingIndent,
         char: initialOpen.char,
         run: initialOpen.run,
         rendered: initialOpen.rendered,
@@ -313,6 +318,7 @@ export function scanFencesDetailed(
         if (cols <= 3 && isFenceClose(consumed.slice(restStart), open.char, open.run)) {
           spans.push({
             from: open.from,
+            ...(open.openingIndent && { openingIndent: open.openingIndent }),
             to: lineStart + line.length,
             char: open.char,
             run: open.run,
@@ -342,6 +348,7 @@ export function scanFencesDetailed(
       if (hit && !(hit.char === '`' && hit.info.includes('`'))) {
         open = {
           from: lineStart,
+          openingIndent: cols,
           char: hit.char,
           run: hit.run,
           rendered: isRenderedFenceInfo(hit.info),
@@ -360,6 +367,7 @@ export function scanFencesDetailed(
     open: open
       ? {
           from: open.from,
+          ...(open.openingIndent && { openingIndent: open.openingIndent }),
           char: open.char,
           run: open.run,
           rendered: open.rendered,
@@ -612,6 +620,7 @@ export function extractFenceSpansFromTree(
       lineMap,
     }
     if (listIndentCols > 0) span.listIndentCols = listIndentCols
+    if (openIndentCols > bodyIndentCols) span.openingIndent = openIndentCols - bodyIndentCols
     if (bodyIndentCols > 0 && bodyIndentCols !== listIndentCols) span.bodyIndentCols = bodyIndentCols
     if (inlineOpenMarkOffset !== undefined) span.openMarkOffset = inlineOpenMarkOffset
     if (quoteDepth > 0) span.quoteDepth = quoteDepth

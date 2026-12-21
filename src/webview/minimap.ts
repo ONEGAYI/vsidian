@@ -120,7 +120,7 @@ function highlightFenceSlice(doc: Text, fence: FenceSpan, rows: readonly Minimap
     const line = doc.lineAt(entry.lineStart)
     slices.push(linePrefix(doc, line.from, line.to).slice(entry.prefixLen))
   }
-  const tokens = highlightCode(language, slices.join('\n')).tokens
+  const tokens = highlightCode(language, slices.join('\n'), fence.openingIndent).tokens
   if (!tokens.length) return
   let at = 0
   let token = 0

@@ -926,6 +926,19 @@ describe('渲染型围栏（mermaid）接入卡片', () => {
 })
 
 describe('语法高亮 mark（#83）', () => {
+  it.each(['  ', '>   ', '  >   '])('Diff 只抵消开围栏缩进，保留代码空白和原文位置：%j', prefix => {
+    for (const info of ['diff', 'cpp & diff']) {
+      const lines = ['~~~' + info, '-int x = 1;', '+int x = 2;', ' +ordinary', '~~~']
+      const text = lines.map(line => prefix + line).join('\n')
+      const items = decos(text, 0)
+      expect(items.filter(i => i.cls?.includes('vsidian-code-diff-')).map(i => i.from))
+        .toEqual([text.indexOf(prefix + '-int'), text.indexOf(prefix + '+int')])
+      const token = info === 'diff' ? 'tok-inserted' : 'tok-number'
+      expect(items.filter(i => i.cls?.includes(token)).map(i => text.slice(i.from, i.to)))
+        .toEqual(info === 'diff' ? ['+int x = 2;'] : ['1', '2'])
+    }
+  })
+
   it('引用内组合 Diff 将底色挂在原文行首、词法挂在标记后，卡片开关不影响高亮', () => {
     const text = ['> ```diff & js', '> -const x = 1', '> +const x = 2', '>  +ordinary', '> ```'].join('\n')
     for (const card of [true, false]) {

@@ -670,7 +670,7 @@ export function buildCodeCardDecorations(
     // Markdown needs container-aware de-indentation and gets paint from the
     // visible syntax ranges below. The card and copy still use this fence.
     if (config.highlight && !isFolded && lang && hasCardHighlight(lang.id)) {
-      const plan = highlightCode(lang, fence.code)
+      const plan = highlightCode(lang, fence.code, fence.openingIndent)
       for (const line of plan.diffLines ?? []) {
         const at = mapContentOffsetToDoc(fence.lineMap, line.from)
         out.push(diffLineDecos[line.kind].range(doc.lineAt(at).from))
@@ -797,6 +797,7 @@ function patchMappedCardDecorations(
         prev.info !== fence.info || prev.rendered !== fence.rendered ||
         (prev.listIndentCols ?? 0) !== (fence.listIndentCols ?? 0) ||
         fenceBodyIndentCols(prev) !== fenceBodyIndentCols(fence) ||
+        prev.openingIndent !== fence.openingIndent ||
         prev.openMarkOffset !== fence.openMarkOffset ||
         (prev.quoteDepth ?? 0) !== (fence.quoteDepth ?? 0) ||
         prev.copyCode !== fence.copyCode ||
