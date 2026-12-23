@@ -2,7 +2,7 @@
 
 # Vsidian 语法事实速查表（自动同步）
 
-> 适配基线：**Vsidian v1.26.1** · 事实源：`src/shared/calloutSyntax.ts`、`codeLangs.ts`、`imageSize.ts`、`markdownDoc.ts`、`styleContract.ts`。
+> 适配基线：**Vsidian v1.27.0** · 事实源：`src/shared/calloutSyntax.ts`、`codeLangs.ts`、`imageSize.ts`、`markdownDoc.ts`、`styleContract.ts`。
 
 ## 1. 数值与解析边界
 
