@@ -26,7 +26,7 @@ const section = (name, child) => [
 const DOC = [
   '# Alpha',
   'Alpha 开篇正文，撑起视口高度。'.repeat(10),
-  '## **Bold** 标题',
+  '## [fixed] **Bold** 标题',
   'Beta 正文段落。'.repeat(10),
   '### Gamma',
   'Gamma 深层正文。'.repeat(10),
@@ -38,7 +38,7 @@ const DOC = [
   'Zeta 结尾正文，撑出末尾控制域。'.repeat(12),
   '',
 ].join('\n')
-const HEADING_TEXTS = ['Alpha', 'Bold 标题', 'Gamma', 'Delta', 'Epsilon', 'Zeta']
+const HEADING_TEXTS = ['Alpha', '[fixed] Bold 标题', 'Gamma', 'Delta', 'Epsilon', 'Zeta']
 
 // #94：大纲文案经 t() 取词——注入生产同款 zh-cn 数据岛（fixture 入口 boot）
 const { islandHtml, zhCnMessages } = await buildZhLocaleIsland(root)
@@ -91,6 +91,19 @@ try {
   assert.equal((await page.evaluate(() => window.readSearchMarks())).count, 1)
   passed++
   console.log('[搜索回归][PASS] 匹配剥标记可见文本（plainText 口径）')
+
+  // 普通方括号是标题文字，搜索时连同两侧括号一起绘制。
+  await page.locator('.vsidian-outline-search').fill('[fixed]')
+  s = await page.evaluate(() => window.readSearch())
+  assert.deepEqual(s.hidden, [false, false, true, true, true, true])
+  const heading = page.locator('.cm-content .cm-line').filter({ hasText: 'Bold' })
+  assert.ok((await heading.innerText()).includes('[fixed]'), '正文的普通方括号不应隐藏')
+  assert.equal(await page.locator('.vsidian-outline-item').nth(1).textContent(), HEADING_TEXTS[1])
+  const tag = await page.evaluate(() => window.readSearchMarks())
+  assert.deepEqual(tag.texts, ['[fixed]'])
+  assert.equal(await page.locator('mark.vsidian-outline-search-hit').isVisible(), true)
+  passed++
+  console.log('[搜索回归][PASS] 搜索与高亮保留完整的方括号标签')
 
   // ---- 场景 D：无匹配占位；清空恢复（快照回放 + mark 消失 + 占位消失）----
   await page.locator('.vsidian-outline-search').fill('不存在词条')

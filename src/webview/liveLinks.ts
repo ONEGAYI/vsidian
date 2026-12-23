@@ -23,7 +23,7 @@
 import { EditorSelection, EditorState, Facet, RangeSet, Text, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view'
 import type { SyntaxNode, Tree } from '@lezer/common'
-import { chainAt, visitRange, type SourceRange } from '../shared/markdownDoc'
+import { chainAt, inlineLinkLabelMarks, visitRange, type SourceRange } from '../shared/markdownDoc'
 import { inlineCompositionSelection, inlineSourceTouchesRange, liveDecorationsField, selectionTouchesRange, type InlineCompositionSelection } from './liveDecorations'
 import { captureLivePointerPress, isCleanLivePointerClick, type LivePointerPress } from './liveDragScrollSelection'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
@@ -545,32 +545,6 @@ function insideTableRange(tree: Tree, from: number, to: number): boolean {
   return hit
 }
 
-/** LinkMark 子节点序列（升序） */
-function linkMarks(node: SyntaxNode): SyntaxNode[] {
-  const out: SyntaxNode[] = []
-  for (let c = node.firstChild; c; c = c.nextSibling) {
-    if (c.name === 'LinkMark') {
-      out.push(c)
-    }
-  }
-  return out
-}
-
-/** 内联形态（`[t](url)` / `![a](src)`）：闭括号后随 '(' 开标记。
- *  引用形态（`[t][ref]`，后随 LinkLabel）本票不装饰（源码降级） */
-function isInlineForm(node: SyntaxNode, doc: Text): boolean {
-  const marks = linkMarks(node)
-  const closer = marks[1]
-  if (!closer) {
-    return false
-  }
-  const next = closer.nextSibling
-  if (!next || next.name !== 'LinkMark') {
-    return false
-  }
-  return doc.sliceString(next.from, next.to).startsWith('(')
-}
-
 /** URL 子节点的目标文本（剥 <> 包裹形态） */
 function linkHrefOf(doc: Text, node: SyntaxNode): string | null {
   const url = childNamed(node, 'URL')
@@ -641,7 +615,7 @@ export function buildLinkImageDecorationRanges(
     const imageRanges: Array<{ from: number; to: number }> = []
     imageRangesByRange.push(imageRanges)
     visitRange(tree, range.from, range.to, (node) => {
-      if (node.name === 'Image' && isInlineForm(node, doc)) {
+      if (node.name === 'Image' && inlineLinkLabelMarks(node, doc)) {
         imageRanges.push({ from: node.from, to: node.to })
       }
     })
@@ -663,7 +637,7 @@ export function buildLinkImageDecorationRanges(
             out.push((active ? linkMarkDeco : renderedLinkMarkDeco).range(url.from, url.to))
           }
           if (!active) {
-            const marks = linkMarks(node)
+            const marks = node.getChildren('LinkMark')
             const href = linkHrefOf(doc, node)
             // CommonMark Autolink 仅含 URI 或邮箱（`<a@b.com>` 无 mailto 前缀），
             // 绝非本地相对路径——仅 http(s) 自动链接生成前置图标。
@@ -685,14 +659,13 @@ export function buildLinkImageDecorationRanges(
           return
         }
         case 'Link': {
-          if (!isInlineForm(node, doc)) {
+          const label = inlineLinkLabelMarks(node, doc)
+          if (!label) {
             return // 引用式：源码降级
           }
           seen.add(node)
-          const marks = linkMarks(node)
-          const opener = marks[0]
-          const closer = marks[1]
-          if (!opener || !closer || closer.from <= opener.to) {
+          const { opener, closer } = label
+          if (closer.from <= opener.to) {
             return
           }
           const active = inlineSourceTouchesRange(selection, node.from, node.to, compositionSelection)
@@ -724,7 +697,8 @@ export function buildLinkImageDecorationRanges(
           return
         }
         case 'Image': {
-          if (!isInlineForm(node, doc)) {
+          const label = inlineLinkLabelMarks(node, doc)
+          if (!label) {
             return // 引用式：源码降级
           }
           // #251 命中显形：独行图片的替换区间与活跃命中相交时回源码
@@ -736,11 +710,9 @@ export function buildLinkImageDecorationRanges(
             return // 光标进入该图片范围，显示源码供编辑
           }
           seen.add(node)
-          const marks = linkMarks(node)
-          const opener = marks[0]
-          const closer = marks[1]
+          const { opener, closer } = label
           const src = linkHrefOf(doc, node)
-          if (!opener || !closer || src === null) {
+          if (src === null) {
             return
           }
           const alt = doc.sliceString(opener.to, closer.from)
@@ -1099,13 +1071,11 @@ function mdLinkFacetsAt(state: EditorState, pos: number): { kind: 'link' | 'auto
     }
     return { kind: 'autolink', display: linkHrefOf(state.doc, node) ?? '' }
   }
-  const marks = linkMarks(node)
-  const opener = marks[0]
-  const closer = marks[1]
-  if (!opener || !closer || closer.from <= opener.to) {
+  const label = inlineLinkLabelMarks(node, state.doc)
+  if (!label || label.closer.from <= label.opener.to) {
     return null
   }
-  return { kind: 'link', display: state.doc.sliceString(opener.to, closer.from) }
+  return { kind: 'link', display: state.doc.sliceString(label.opener.to, label.closer.from) }
 }
 
 /**

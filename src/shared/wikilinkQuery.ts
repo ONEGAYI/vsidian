@@ -778,7 +778,7 @@ export function wikilinkFileCandidateSafe(insertPath: string, alias: string): bo
 /**
  * 标题候选写回往返校验（code-review F5）：`[[目标#标题]]` 须解析回同一
  * 标题（首个 `|` 被当别名分隔裂断标题、含 `#` 判多级标题非法、含 `^` 判
- * 标题块组合非法、以 `^` 开头判块引用、含 `[`/`]` 链接形态守卫拒绝）——
+ * 标题块组合非法、以 `^` 开头判块引用、方括号残缺或嵌套双链）——
  * 不合法标题不入候选列表，写入侧（wikilinkField 编辑计划）无需再防。
  */
 export function wikilinkHeadingCandidateSafe(heading: string): boolean {

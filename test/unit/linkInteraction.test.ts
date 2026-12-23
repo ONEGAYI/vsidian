@@ -636,6 +636,12 @@ describe('实时预览：宽松内联链接/图片装饰（#152）', () => {
     expect(inImage.some((i) => i.widget)).toBe(false)
   })
 
+  it('转义的方括号不形成宽松链接，成对的反斜杠不拦截真实链接', () => {
+    const text = '# \\[字面](a b.md) 与 \\\\[链接](a b.md)'
+    const labels = looseItems(text).filter(i => i.rendered).map(i => text.slice(i.from, i.to))
+    expect(labels).toEqual(['链接'])
+  })
+
   it('行内代码与围栏内不装饰（源码降级边界与既有链接一致）', () => {
     for (const text of [
       '前 `[代码](a b.md)` 后',

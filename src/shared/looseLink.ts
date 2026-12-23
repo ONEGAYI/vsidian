@@ -13,7 +13,7 @@
 // - 目标 = 括号内整段字面文本（两侧空白 trim、内部空格保留）：带引号的
 //   「标题」不拆分——`[t](a b "标题")` 的目标是 `a b "标题"`，完整渲染为
 //   一条链接，不产生部分链接（文件不存在由宿主探测后给 not-found 反馈）
-// - 反斜杠（`\!` 转义前缀 / 标签内转义 / 目标内转义）属标准层语义，宽松层
+// - 反斜杠（`\[` 或 `\!` 转义前缀 / 标签内转义 / 目标内转义）属标准层语义，宽松层
 //   一律不接管（维持现状）——转义会破坏「首个 ]」「首个空白」的位置判定
 // - 标签内部含 `[` / `]`、`[` 前紧贴 `[`（双链/三连括号域）、`[` 前紧贴
 //   `!` 的链接形态（该括号只按图片形态尝试，在 `!` 处解析）不匹配
@@ -25,6 +25,8 @@
 // trim + 容错 percent-decode 使两种写法解析到同一目标。
 //
 // 本模块不依赖 vscode/DOM/CM6（node 单测直驱；宿主与 webview 双产物共用）。
+
+import { isEscapedAt } from './tableCells'
 
 /** 宽松内联链接/图片出现（区间为输入字符串坐标；base 偏移由调用方叠加） */
 export interface LooseLinkHit {
@@ -96,16 +98,12 @@ export function standardInlineDestParses(content: string): boolean {
  * 层职责返回 null。limit 为扫描上界（阅读规则以行尾为界；缺省到串尾）。
  */
 export function parseLooseLinkAt(src: string, col: number, limit = src.length): LooseLinkHit | null {
-  if (col < 0 || limit > src.length || col >= limit) {
+  if (col < 0 || limit > src.length || col >= limit || isEscapedAt(src, col)) {
     return null
   }
   let at = col
   let image = false
   if (src.charCodeAt(at) === 0x21 /* ! */) {
-    // 转义前缀（\!）属标准层语义，不构成图片前缀
-    if (col > 0 && src.charCodeAt(col - 1) === 0x5c /* \ */) {
-      return null
-    }
     if (at + 1 >= limit || src.charCodeAt(at + 1) !== 0x5b /* [ */) {
       return null
     }
@@ -187,8 +185,9 @@ export function parseLooseLinkAt(src: string, col: number, limit = src.length): 
  * 扫描单行文本中的全部宽松内联链接/图片出现（base 为该行首的全文 offset，
  * 缺省 0；出现互不重叠，未命中的 `[` 只推进一格——其后出现的合法形态仍
  * 必须独立命中）。图片形态经 `[` 前紧贴的 `!` 识别（`!` 处解析）。
+ * acceptStart 按全文偏移检查行内上下文，拒绝时不吞掉候选范围内后续的真链接。
  */
-export function scanLooseLinksInLine(line: string, base = 0): LooseLinkHit[] {
+export function scanLooseLinksInLine(line: string, base = 0, acceptStart?: (from: number) => boolean): LooseLinkHit[] {
   const out: LooseLinkHit[] = []
   let at = 0
   for (;;) {
@@ -199,7 +198,7 @@ export function scanLooseLinksInLine(line: string, base = 0): LooseLinkHit[] {
     const prev = open > 0 ? line[open - 1] : ''
     const col = prev === '!' ? open - 1 : open
     const hit = parseLooseLinkAt(line, col)
-    if (hit) {
+    if (hit && (!acceptStart || acceptStart(base + hit.from))) {
       out.push({
         ...hit,
         from: base + hit.from,

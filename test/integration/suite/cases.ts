@@ -8875,7 +8875,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 断言口径：复制走 webview→宿主 clipboard.write 消息桥，宿主
     // env.clipboard.writeText 写入系统剪贴板——集成侧以 readText 读回对拍
     // （端到端：webview 载荷计算 → 消息桥 → 宿主拼接 → 剪贴板全程真实）；
-    // 标题链接另做「复制 → 注入定位」往返对拍（链路见下段注释）
+    // 标题链接另做「复制 → 注入定位」与「剪贴板成品 → 跨笔记实际点击」往返对拍
     await openWithEditor('outline-menu.md')
     await waitSessionReady('outline-menu.md')
     const uri = wsUri('outline-menu.md').toString()
@@ -8975,14 +8975,25 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(settled.selectionOffset === betaOffset,
       `Setext 链接不应移动光标（应保持 ${betaOffset}），实际 ${settled.selectionOffset}`)
 
-    // 形态学已知限制（不另造 fixture）：标题含「] | # ^」时 wikilink 无法表达该
-    // 标题——「]」触发扫描守卫、「|」切别名、「#」二次分割标题、「^」按块引用降级
-    // （见 src/shared/wikilink.ts 与 outlineLinkHeading 注释）。此类标题的链接既
-    // 不保证可表达也不保证可定位，属一期已知边界，本用例不覆盖。
-
-    // 收起侧栏收尾
+    // 方括号的故障点在双链扫描，而非宿主匹配：不能剥掉 [[ ]] 直接注入。
+    const bracketed = await copy(6, 'copyLink', '[[outline-menu#[fixed] 第二顶 数据[0]]]')
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
     await waitViewState('outline-menu.md', (v) => v.sidebar?.open === false)
+
+    const source = 'outline-link-source.md'
+    await vscode.workspace.fs.writeFile(wsUri(source), Buffer.from('引用：' + bracketed + '。'))
+    await openWithEditor(source)
+    await waitSessionReady(source)
+    await waitViewState(source, v => v.liveWikilinkCount === 1)
+    const sourceUri = wsUri(source).toString()
+    await vscode.commands.executeCommand(CMD.postToPanel, sourceUri, {
+      kind: 'link.test.mousedown', target: 'wikilink', index: 0,
+    })
+    const hit = await waitWikilinkLog(sourceUri, e => e.kind === 'wikilink-doc')
+    assert(hit.heading === '[fixed] 第二顶 数据[0]' && hit.locate === 'custom-panel',
+      `完整方括号标题应可定位，实际 ${JSON.stringify(hit)}`)
+    const bracketOffset = headingOffsetOf('# [fixed] 第二顶 数据[0]')
+    await waitViewState('outline-menu.md', v => v.selectionOffset === bracketOffset)
   }],
 
   ['大纲调整层级写回：钳制、单事务撤销、控制域外零变更（#69）', async () => {
@@ -9034,7 +9045,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const setextText = doc.getText()
     assert(setextText.includes('## Setext 标题\n') && !setextText.includes('============'),
       'Setext 调级应规范化为 ATX 单行（下划线行消除）')
-    assert(setextText.includes('# 第二顶\n\n内容。'), 'Setext 段后内容完整保留')
+    assert(setextText.includes('# [fixed] 第二顶 数据[0]\n\n内容。'), 'Setext 段后内容完整保留')
     // 撤销收尾回原文
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
     await waitViewState('outline-menu.md', (v) => v.outline?.items[5] !== undefined && v.outline.items[5].level === 1)
@@ -9086,7 +9097,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const deleted = await waitViewState('outline-menu.md', (v) =>
       v.outline !== undefined && v.outline.items.length === 5)
     assert(JSON.stringify(deleted.outline!.items.map((i) => i.text)) ===
-      JSON.stringify(['主标题', '**改名** 加粗', 'Alpha 子', 'Setext 标题', '第二顶']),
+      JSON.stringify(['主标题', '**改名** 加粗', 'Alpha 子', 'Setext 标题', '[fixed] 第二顶 数据[0]']),
       '删除应移除 Beta 与 Beta 深两条（控制域整体）')
     const deletedText = doc.getText()
     assert(!deletedText.includes('Beta'), '权威文档不再含 Beta 段')

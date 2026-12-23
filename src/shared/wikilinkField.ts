@@ -14,8 +14,7 @@
 // 识别口径（与 scanWikilinksInLine / scanEmbedsInLine 的守卫同向）：
 // - 前置守卫：`[[` 的前一字符为 `[` 时不命中（三连括号）；嵌入 `![[` 的
 //   `!` 前为 `[` 或 `!` 时不命中（`[![[x]]` 链接域 / `!![[x]]` 双叹）
-// - 围栏内部（开标记与 `]]` 之间）不得出现 `[` / `]` / 换行（行内识别
-//   天然无换行）
+// - 闭围栏与阅读、实时预览共用 findWikilinkClose；只有标题可含成对的方括号
 // - 光标必须在 `|` 之前（含左边界）——越过首个 `|` 即显示文字字段，不
 //   触发候选（规格「路径与显示文字」：编辑显示文字 B 不触发）
 // - 只认闭合围栏（`]]` 必须在光标之后存在）；未闭合保留普通输入
@@ -32,6 +31,8 @@
 // 转义口径）。pipeEscape 模式下围栏内只认 `\|` 为分隔符（pipeAt 指向 `\`，
 // pipeWidth=2），编辑计划插入/复用分隔符时写 `\|`。调用方负责把识别窗口
 // 收窄到格内容（裸管之外），本模块不判定表格形态。
+
+import { findWikilinkClose } from './wikilink'
 
 /** 目标区阶段：文件字段 / 标题锚点 / 块锚点（#378 T03） */
 export type WikilinkTargetStage = 'file' | 'heading' | 'block'
@@ -93,8 +94,6 @@ function findOpenMark(line: string, col: number): { openAt: number; embed: boole
     if (line[p] !== '[' || line[p + 1] !== '[') {
       continue
     }
-    // 遇到任意闭合右括号即停止：说明光标处于更早围栏之外或残缺形态，
-    // 再往左的开标记不可能包含光标（中间已有 `]]`）
     const prev = p > 0 ? line[p - 1] : ''
     if (prev === '[') {
       return { openAt: -1, embed: false } // 三连括号（[[[）：不识别（与扫描器前置守卫同向）
@@ -136,18 +135,14 @@ export function findWikilinkTargetField(
   // 光标左侧（开标记到光标）不得出现 `|`——越过即显示文字字段
   //（pipeEscape 下转义管的 `|` 同样被此拦下：col 越过 `\` 即字段外）
   const left = line.slice(innerFrom, col)
-  if (/[\[\]|]/.test(left)) {
+  if (left.includes('|')) {
     return null
   }
-  const closeAt = line.indexOf(']]', col)
-  if (closeAt < 0) {
-    return null // 未闭合：保留普通输入
+  const closeAt = findWikilinkClose(line, innerFrom)
+  if (closeAt < col) {
+    return null // 未闭合，或光标已越过闭围栏起点
   }
-  // 围栏内部不得出现 `[` / `]`（残缺形态）
   const inner = line.slice(innerFrom, closeAt)
-  if (/[\[\]]/.test(inner)) {
-    return null
-  }
   // 别名分隔符：默认围栏内首个 `|`；pipeEscape 下首个转义序列 `\|`
   //（pipeAt 指向 `\`——编辑计划据此复用/越过完整序列）
   let pipeAt: number

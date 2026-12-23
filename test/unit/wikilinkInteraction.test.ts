@@ -369,6 +369,41 @@ describe('实时预览：渲染态双链单击跳转，源码态普通单击编�
   })
 })
 
+describe('带方括号的标题链接', () => {
+  const link = '[[问题清单#[fixed] ISSUE-005 数据[0]]]'
+  const text = '开头\n\n见 ' + link + '。'
+
+  it('实时预览：整个双链显示为一个组件，点击标签上报完整标题和源区间', () => {
+    const h = makeBridge()
+    const c = mount(h, text)
+    const widget = host.querySelector<HTMLElement>('.vsidian-wikilink')
+    expect(widget?.textContent).toBe('问题清单#[fixed] ISSUE-005 数据[0]')
+    const hit = vi.spyOn(c.getView()!, 'posAtCoords').mockReturnValue(text.indexOf('fixed'))
+    try {
+      widget!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, ctrlKey: true }))
+      expect(sentOf(h, 'wikilink.activate')).toMatchObject([{
+        target: '问题清单#[fixed] ISSUE-005 数据[0]',
+        srcStart: text.indexOf(link), srcEnd: text.indexOf('。'),
+      }])
+    } finally {
+      hit.mockRestore()
+    }
+  })
+
+  it('阅读模式：标题末尾的 ] 属于标题，别名只改显示，不改跳转目标', () => {
+    const h = makeBridge()
+    const c = mount(h, text + ' 另见 [[#数据[0]|首项]]。')
+    c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
+    const links = [...readingContainer().querySelectorAll<HTMLAnchorElement>('a.vsidian-wikilink')]
+    expect(links.map(a => a.textContent)).toEqual(['问题清单#[fixed] ISSUE-005 数据[0]', '首项'])
+    for (const a of links) a.click()
+    expect(sentOf(h, 'wikilink.activate')).toMatchObject([
+      { target: '问题清单#[fixed] ISSUE-005 数据[0]' },
+      { target: '#数据[0]' },
+    ])
+  })
+})
+
 describe('阅读视图：双链渲染为 a.vsidian-wikilink 与单击上报', () => {
   it('合法双链渲染为可点击 a：href 为原文 target、显示别名或链接名；数量正确', () => {
     const h = makeBridge()

@@ -277,9 +277,26 @@ describe('scanWikilinksInLine：单行出现扫描（live/reading 共用语义�
     expect(hits.map((h) => h.inner)).toEqual(['笔记#^37066d', '普通'])
   })
 
-  it('内部含 [ 或 ] 的形态不匹配（残缺嵌套按原文降级）', () => {
+  it('标题内成对的方括号是原文，结尾的 ] 不占用双链闭合符', () => {
+    const first = '[[问题清单#[fixed] ISSUE-005]]'
+    const second = '[[#数据[0]]]'
+    const line = first + second + ' [[项目/笔记#[P1][Bug] 修复|查看]]'
+    const hits = scanWikilinksInLine(line)
+    expect(hits.map(h => h.inner)).toEqual(['问题清单#[fixed] ISSUE-005', '#数据[0]', '项目/笔记#[P1][Bug] 修复|查看'])
+    expect(hits[1]).toEqual({ from: first.length, to: first.length + second.length, inner: '#数据[0]' })
+    expect(wikilinkAtCol(line, first.length + second.length - 1)).toEqual(hits[1])
+    expect(parseWikilinkInner(hits[2]!.inner)).toMatchObject({
+      path: '项目/笔记', heading: '[P1][Bug] 修复', display: '查看',
+    })
+  })
+
+  it('残缺括号与路径、别名中的括号不生效，不能吞掉后续合法链接', () => {
     expect(scanWikilinksInLine('[[a[b]]')).toHaveLength(0)
     expect(scanWikilinksInLine('[[a]b]]')).toHaveLength(0)
+    for (const bad of ['[[a[b]#标题]]', '[[a#标题|[别名]]]', '[[a#数据[0]]', '[[a#x]y]]', '[[a#[x|y]]]', '[[a#[未闭合']) {
+      expect(scanWikilinksInLine(bad + ' [[正常]]').map(h => h.inner), bad).toEqual(['正常'])
+    }
+    expect(scanWikilinksInLine('[[a#外层 [[内层]] 尾]]').map(h => h.inner)).toEqual(['内层'])
   })
 
   it('未闭合 [[x] 不匹配；紧邻合法形态仍命中', () => {
