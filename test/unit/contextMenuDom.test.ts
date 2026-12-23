@@ -425,6 +425,40 @@ describe('键盘方向键导航（规格交互契约：Up/Down 移动、Right �
     menu.remove()
   })
 
+  it('点击打开的父项切到同级后不覆盖下一项，左键退出同步收起子面', () => {
+    const menu = mount()
+    const parent = btn(menu, 'parent')
+    parent.focus()
+    parent.click()
+    press(parent, 'ArrowUp')
+    expect(parent.getAttribute('aria-expanded')).toBe('false')
+    press(btn(menu, 'a'), 'ArrowDown')
+    press(parent, 'ArrowRight')
+    press(btn(menu, 'child1'), 'ArrowLeft')
+    expect(activeCommand(menu)).toBe('parent')
+    expect(parent.getAttribute('aria-expanded')).toBe('false')
+    press(parent, 'ArrowRight')
+    expect(activeCommand(menu)).toBe('child1')
+    menu.remove()
+  })
+
+  it('键盘后移入另一子项，Enter 目标跟随预览；禁用项和移出菜单清掉旧激活目标', () => {
+    const menu = mount()
+    btn(menu, 'parent').focus()
+    press(btn(menu, 'parent'), 'ArrowRight')
+    expect(activeCommand(menu)).toBe('child1')
+    btn(menu, 'child2').dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
+    expect(activeCommand(menu), '焦点展开后静止指针首次进入子面不夺键盘焦点').toBe('child1')
+    btn(menu, 'child2').dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
+    expect(activeCommand(menu)).toBe('child2')
+    btn(menu, 'off').dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
+    expect(document.activeElement).toBe(menu)
+    btn(menu, 'a').focus()
+    menu.dispatchEvent(new MouseEvent('pointerleave'))
+    expect(document.activeElement).toBe(menu)
+    menu.remove()
+  })
+
   it('顶级面 ArrowLeft 无操作；叶项 ArrowRight 无操作（均不抛错不挪焦点）', () => {
     const menu = mount()
     const leaf = btn(menu, 'a')
@@ -525,6 +559,18 @@ describe('三级子菜单（#656：Callout 类型路径的唯一扩容）', () =
     const grandchild = level2Host?.querySelector(`:scope > .${CONTEXT_MENU_CLASS_NAMES.submenu}`)
     expect(grandchild?.getAttribute('role')).toBe('menu')
     expect(grandchild?.querySelectorAll('button').length).toBe(4)
+  })
+
+  it('右缘三级优先沿二级向左，不能折回一级菜单后方', () => {
+    const menu = build(threeLevelGroups())
+    const faces = [...menu.querySelectorAll<HTMLElement>(`.${CONTEXT_MENU_CLASS_NAMES.submenu}`)]
+    for (const [index, face] of faces.entries()) {
+      Object.defineProperty(face, 'offsetWidth', { value: 170 })
+      face.parentElement!.getBoundingClientRect = () =>
+        index ? new DOMRect(768, 409, 160, 26) : new DOMRect(933, 279, 210, 26)
+    }
+    applySubmenuFlip(menu, 1280, undefined, 720)
+    expect(faces.map(face => face.classList.contains(CONTEXT_MENU_CLASS_NAMES.submenuFlip))).toEqual([true, true])
   })
 
   it('孙级菜单面分组线：无 Callout｜类型｜自定义 三组两条', () => {

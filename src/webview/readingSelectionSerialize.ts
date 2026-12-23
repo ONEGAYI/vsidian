@@ -52,7 +52,9 @@ function wrap(el: Element, inside: string): string {
  * 不依赖 textContent 的 UI 混排顺序，也不从源文搜索显示字符。分隔符属于
  * 相邻行/格之间，故裁剪第一格时不会带上前一格或多一列。
  */
-function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; from?: number; to?: number }) {
+function scan(root: HTMLElement, request: {
+  read?: DomCaret; locate?: number; from?: number; to?: number; itemOnly?: boolean; contentsOnly?: boolean
+}) {
   const { read, locate, from = 0, to = Infinity } = request
   const copying = request.from !== undefined
   let cursor = 0
@@ -86,8 +88,13 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
   function visit(node: Node): string {
     if (caret || offset !== null || cursor >= to) return ''
     if (node.nodeType === Node.TEXT_NODE) {
-      const raw = node.nodeValue ?? ''
+      let raw = node.nodeValue ?? ''
       const parent = node.parentElement!
+      if (request.itemOnly && parent === root) {
+        // 紧凑列表由 Markdown 渲染器在子列表前后插入排版 LF。
+        if (node.nextSibling instanceof Element && node.nextSibling.matches('ul,ol')) raw = raw.replace(/\n$/, '')
+        if (node.previousSibling instanceof Element && node.previousSibling.matches('ul,ol')) raw = raw.replace(/^\n/, '')
+      }
       // markdown-it 结构标签之间的排版换行不属于正文。<br> 后也有一个排版 LF。
       if (/^\s*\n\s*$/.test(raw) && !parent.closest('pre') && !parent.matches('p,li,td,th')) return ''
       const trim = node.previousSibling?.nodeName === 'BR' && raw.startsWith('\n') ? 1 : 0
@@ -115,6 +122,7 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
       if (closed && child.nodeName !== 'SUMMARY') continue
       if (child instanceof Element) {
         if (shouldSkipElement(child)) continue
+        if (request.itemOnly && el === root && child.matches('ol,ul')) continue
         if (collapsed && child.classList.contains('callout-content')) continue
         if (previous) {
           if (child.matches('th,td') && previous.matches('th,td')) emit('\t')
@@ -125,7 +133,8 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
       inside += visit(child)
     }
     if (read?.node === el && read.offset === index && offset === null) offset = cursor
-    return copying ? wrap(el, inside) : ''
+    if (!copying) return ''
+    return request.contentsOnly && el === root ? inside : wrap(el, inside)
   }
 
   const html = visit(root)
@@ -134,6 +143,14 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
 
 export function readingOffset(root: HTMLElement, read: DomCaret): number | null {
   return scan(root, { read }).offset
+}
+
+/** 右键独立块沿用选区的富文本白名单；紧凑列表项不把子列表混入当前项。 */
+export function serializeReadingElement(root: HTMLElement, contentsOnly = false): { text: string; html: string } {
+  const itemOnly = root.localName === 'li' && !contentsOnly
+  const { text, html } = scan(root, { from: 0, itemOnly, contentsOnly })
+  const list = root.parentElement
+  return { text, html: itemOnly && list ? wrap(list, html) : html }
 }
 
 export function readingCaret(root: HTMLElement, locate: number): DomCaret {

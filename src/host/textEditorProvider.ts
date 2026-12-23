@@ -527,6 +527,41 @@ function linkContextOfPath(fsPath: string): LinkContext {
   }
 }
 
+/** #38 单标签清理的 uri 等值判定：Windows 下 Tab API 与 TextDocument
+ *  对同一资源的盘符大小写不稳定（实测同一文档在两个 surface 分别为
+ *  /C:/ 与 /c:/，取决于 tab 的创建路径），按宿主平台归一化比较
+ *  （POSIX 宿主保持大小写敏感） */
+function isSameDocUri(a: vscode.Uri, b: vscode.Uri): boolean {
+  const x = a.toString()
+  const y = b.toString()
+  // darwin 默认文件系统（APFS）大小写不敏感，与 win32 同归一化；
+  // POSIX（linux 远程宿主）保持大小写敏感
+  const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin'
+  return caseInsensitive ? x.toLowerCase() === y.toLowerCase() : x === y
+}
+
+export function createTableExportPort(uri: vscode.Uri): NonNullable<PanelPort['exportTable']> {
+  return async (format, content) => {
+    try {
+      const name = path.posix.parse(uri.path).name + '-table.' + format
+      const target = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.joinPath(uri, '..', name),
+        filters: { [format === 'md' ? 'Markdown' : format.toUpperCase()]: [format] },
+      })
+      if (!target) return
+      if (isSameDocUri(target, uri)) {
+        void vscode.window.showErrorMessage(t('contextMenu.tableExportSource'))
+        return
+      }
+      // 电子表格直接打开时按 UTF-8 识别中文；Markdown 保持无 BOM。
+      const data = format === 'md' ? content : '\uFEFF' + content.replaceAll('\n', '\r\n')
+      await vscode.workspace.fs.writeFile(target, Buffer.from(data, 'utf8'))
+    } catch {
+      void vscode.window.showErrorMessage(t('contextMenu.tableExportFailed'))
+    }
+  }
+}
+
 export function createMarkdownExportPort(uri: vscode.Uri): NonNullable<PanelPort['exportMarkdown']> {
   return (scope) => {
     if (scope === 'folder') {
@@ -4835,6 +4870,7 @@ export function createTextEditorProvider(
             return null
           }
         },
+        exportTable: createTableExportPort(document.uri),
         // #111 图表导出端口：弹窗工具条 → 载荷校验 + showSaveDialog +
         // writeFile，结果经 diagram.export.result 回来源面板。测试钩子
         // 模式（VSIDIAN_TEST_HOOKS）短路真实对话框：记录消息形态供集成
@@ -6260,18 +6296,6 @@ export function createTextEditorProvider(
     return undefined
   }
 
-  /** #38 单标签清理的 uri 等值判定：Windows 下 Tab API 与 TextDocument
-   *  对同一资源的盘符大小写不稳定（实测同一文档在两个 surface 分别为
-   *  /C:/ 与 /c:/，取决于 tab 的创建路径），按宿主平台归一化比较
-   *  （POSIX 宿主保持大小写敏感） */
-  const isSameDocUri = (a: vscode.Uri, b: vscode.Uri): boolean => {
-    const x = a.toString()
-    const y = b.toString()
-    // darwin 默认文件系统（APFS）大小写不敏感，与 win32 同归一化；
-    // POSIX（linux 远程宿主）保持大小写敏感
-    const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin'
-    return caseInsensitive ? x.toLowerCase() === y.toLowerCase() : x === y
-  }
 
   /** 1.86 的 vscode.openWith 对「同资源不同编辑器」是新开 tab 而非原位
    *  替换（实测；T1 查证 1.86.0 源码：workbench.action.reopenWithEditor 虽

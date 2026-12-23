@@ -222,8 +222,8 @@ try {
     const menuCommands = await page.evaluate(() =>
       [...document.querySelectorAll('.vsidian-context-menu button[data-vsidian-command]')]
         .map((btn) => btn.getAttribute('data-vsidian-command')))
-    assert.deepEqual(menuCommands.slice(0, 3), ['openLink', 'copyLinkAddress', 'copyLinkText'],
-      '右键点击图标顶部三项应为链接命令')
+    assert.deepEqual(menuCommands.slice(0, 5), ['openLink', 'copy', 'moreCopy', 'copyLinkAddress', 'copyLinkText'],
+      '右键点击图标先显示打开链接，更多复制操作中优先展示地址和显示文字')
     await page.keyboard.press('Escape')
     await page.evaluate(() => window.setLiveCursor(0))
     passed++; console.log(`[${theme}] 源码态隐藏/点击图标与文字/右键菜单 ✓`)
@@ -370,7 +370,7 @@ try {
     const adjMenu = await page.evaluate(() =>
       [...document.querySelectorAll('.vsidian-context-menu button[data-vsidian-command]')]
         .map((btn) => btn.getAttribute('data-vsidian-command')))
-    assert.deepEqual(adjMenu.slice(0, 3), ['openLink', 'copyLinkAddress', 'copyLinkText'],
+    assert.deepEqual(adjMenu.slice(0, 5), ['openLink', 'copy', 'moreCopy', 'copyLinkAddress', 'copyLinkText'],
       '紧邻前驱节点时右键图标左半区仍须打开链接菜单')
     await page.keyboard.press('Escape')
     passed++; console.log(`[${theme}] 紧邻前驱节点图标左半区点击/右键 + 邮箱自动链零图标 ✓`)

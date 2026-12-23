@@ -2848,6 +2848,36 @@ body.vscode-high-contrast #app {
   right: 100%;
 }
 
+/* 右键目标与操作范围：同层先于菜单绘制，独立于正文的滚动和选区。 */
+.vsidian-menu-preview {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-radius: 3px;
+  color: var(--vscode-focusBorder, Highlight);
+  border: 1px solid color-mix(in srgb, currentColor 60%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  animation: vsidian-preview-in 100ms ease-out;
+}
+.vsidian-menu-preview[data-kind='hit'] {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.vsidian-menu-preview[data-kind='danger'] {
+  color: var(--vscode-errorForeground, var(--vscode-editorError-foreground, Mark));
+}
+.vsidian-menu-preview[data-kind='insert'] {
+  border: 0;
+  background: currentColor;
+}
+@keyframes vsidian-preview-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vsidian-menu-preview { animation: none; }
+}
+
 /* ---- #183 统一右键菜单（Live 正文全域接管；blockMenu #162 退役并入）：
    自绘浮层挂 body（fixed 定位）。三簇分组线、级联子菜单（:hover/
    :focus-within 显隐 + 点击兜底 open 类 + 右缘放不下装配期翻左 flip 类）、
@@ -3016,6 +3046,20 @@ body.vscode-high-contrast #app {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* 阅读菜单专用的单色遮罩：16px 槽位随菜单前景着色，折叠向内、展开向外。 */
+.vsidian-context-menu [data-icon='find'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='6.75' cy='6.75' r='4.75'/%3E%3Cpath d='M10.25 10.25 14 14'/%3E%3C/svg%3E");
+}
+.vsidian-context-menu [data-icon='editHere'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linejoin='round'%3E%3Cpath d='M2 14l.9-3.9 8-8a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2l-8 8zM9.5 3.5l3 3'/%3E%3C/svg%3E");
+}
+.vsidian-context-menu [data-icon='foldHeading'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2.5l4 4 4-4M4 13.5l4-4 4 4'/%3E%3C/svg%3E");
+}
+.vsidian-context-menu [data-icon='unfoldHeading'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.5l4-4 4 4M4 9.5l4 4 4-4'/%3E%3C/svg%3E");
 }
 
 /* #441 图标接线：菜单挂 body

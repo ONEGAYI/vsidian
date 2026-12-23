@@ -7,6 +7,10 @@ import {
 const REGION_CLASSES = Object.values(TABLE_REGION_CLASSES)
 const REGION_ACTIVE = 'vsidian-reading-table-region-active'
 
+function inReadingMenu(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[data-vsidian-body-menu="reading"]')
+}
+
 /** 阅读正文的格区只消费真实 GFM 表格。原生选字继续跟随鼠标，以便拖回首格
  *  或拖出表格时无缝恢复；跨格时暂不绘制原生高亮，松手才移除原生范围。 */
 export class ReadingTableSelection {
@@ -31,6 +35,10 @@ export class ReadingTableSelection {
     root.addEventListener('contextmenu', event => {
       this.menuActive = !!this.selected && !this.anchor && !event.defaultPrevented
     }, { signal })
+    // 控制器可能在上述监听之后接管菜单，且焦点可能来自 body，不一定有 root.focusout。
+    doc.addEventListener('focusin', event => {
+      if (this.menuActive && inReadingMenu(event.target)) this.menuActive = false
+    }, { signal })
     doc.defaultView!.addEventListener('blur', () => { if (!this.menuActive) this.clear() }, { signal })
     doc.defaultView!.addEventListener('focus', () => { this.menuActive = false }, { signal })
     root.addEventListener('focusout', this.onFocusOut, { signal })
@@ -44,6 +52,11 @@ export class ReadingTableSelection {
   dispose(): void {
     this.listeners.abort()
     this.clear()
+  }
+
+  /** 仅暴露已经结束的拖选。菜单闭包保留当次表与坐标，后续 clear 不改写它们。 */
+  menuSelection(): { table: HTMLTableElement; region: Readonly<TableRegion> } | null {
+    return this.anchor ? null : this.selected
   }
 
   releaseWithin(block: HTMLElement): void {
@@ -69,7 +82,7 @@ export class ReadingTableSelection {
   }
 
   private readonly onDown = (event: PointerEvent): void => {
-    if (event.button !== 0 || event.pointerType !== 'mouse') return
+    if (event.button !== 0 || event.pointerType !== 'mouse' || inReadingMenu(event.target)) return
     this.clear()
     if (!(event.target instanceof Element) || !this.root.contains(event.target) ||
         event.target.closest('.vsidian-embed-card, .vsidian-reading-html, input, textarea, button, select')) return
@@ -181,6 +194,7 @@ export class ReadingTableSelection {
   }
 
   private readonly onFocusOut = (event: FocusEvent): void => {
+    if (inReadingMenu(event.relatedTarget)) return
     if (this.menuActive && !event.relatedTarget) return
     if (!this.root.contains(event.relatedTarget as Node | null)) this.clear()
   }
@@ -190,6 +204,7 @@ export class ReadingTableSelection {
     const { table } = this.selected
     const doc = this.root.ownerDocument
     const ownsTarget = (target: EventTarget | null) => target === doc.body || target === this.root ||
+      (event.type === 'copy' && inReadingMenu(target)) ||
       (target instanceof Element && table.contains(target) &&
         !target.closest('input, textarea, button, select, [contenteditable="true"], .vsidian-embed-card'))
     return ownsTarget(event.target) && ownsTarget(doc.activeElement)

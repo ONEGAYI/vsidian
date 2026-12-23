@@ -210,12 +210,15 @@ try {
   // ---- 场景 9：键盘导航三级（方向键到达叶 + Enter 执行） ----
   const paraPos = state.text.indexOf('孤立段')
   await page.evaluate((pos) => window.post({ kind: 'contextMenu.test.contextMenu', pos }), paraPos)
-  // 键盘：顶级可达项 = wikilink、insertExternalLink、copyBlockLink（孤立
-  // 段有块目标）、textFormat、paragraphStyle、insert——ArrowDown×6 到
+  // 上一步保留了 my-note 选区，复制和更多复制操作都可用。键盘验证必须经过这两项。
   // insert → ArrowRight 进二级 → 二级 6 项（脚注/table/hr/code/math/callout）
   // Down×5 到 Callout → ArrowRight 进三级首项
   const menu = page.locator('.vsidian-context-menu')
-  for (const key of [...Array(6).fill('ArrowDown'), 'ArrowRight', ...Array(5).fill('ArrowDown'), 'ArrowRight']) {
+  for (const expected of ['copy', 'moreCopy', 'wikilink', 'link', 'textFormat', 'paragraphStyle', 'insert']) {
+    await page.keyboard.press('ArrowDown')
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.vsidianCommand), expected)
+  }
+  for (const key of ['ArrowRight', ...Array(5).fill('ArrowDown'), 'ArrowRight']) {
     // page.keyboard.press：事件派发到当前焦点元素（locator.press 会先聚焦
     // 容器，每键都从容器起点重走——无法形成连续导航）
     await page.keyboard.press(key)

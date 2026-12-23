@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// 正文统一右键菜单交互契约（#183）：contentDOM contextmenu 全域接管装配
-// （空行/普通文本/表格行/围栏内/图形块上均接管，frontmatter 头区与阅读态
-// 放行原生菜单）、安全降级矩阵（结构敏感区写操作置灰）、块链接两项（自
+// 正文统一右键菜单交互契约（#183）：Live 注册表接管 contentDOM 的空行、
+// 普通文本、表格行、围栏和图形块；阅读模式另用只读动作集，成型 frontmatter
+// 头区透传原生菜单。安全降级矩阵（结构敏感区写操作置灰）、块链接两项（自
 // blockMenuPanel.test.ts 迁移，断言语义不变：复制标题链接 = linkHeading
 // 出站；复制块链接 = 无 id 先自动补写单笔 edit.request 再 linkBlock 出站、
 // 有 id 直接 linkBlock 零写回）、剪贴板四项（cut/copy = 选区文本桥写 +
@@ -107,6 +107,10 @@ const allCommands = () =>
 const buttonOf = (command: string) =>
   menuEl()?.querySelector<HTMLButtonElement>(`button[data-vsidian-command="${command}"]`)
 
+const childrenOf = (command: string) =>
+  [...buttonOf(command)!.nextElementSibling!.querySelectorAll<HTMLButtonElement>('button')]
+    .map(button => button.dataset.vsidianCommand)
+
 /** doc 偏移便捷值（与 DOC 常量对齐计算） */
 const POS = {
   fmLine: DOC.indexOf('title'), // 头区行内
@@ -125,24 +129,25 @@ describe('全域接管与不接管位（contextMenu.test.contextMenu 钩子）',
     expect(menuEl(), 'body 应挂载统一菜单').toBeTruthy()
     expect(menuEl()!.getAttribute('role')).toBe('menu')
     expect(topCommands()).toEqual([
-      'wikilink', 'link', 'copyBlockLink',
+      'copy', 'moreCopy', 'wikilink', 'link',
       'textFormat', 'paragraphStyle', 'insert',
-      'cut', 'copy', 'paste', 'pastePlain', 'selectAll',
+      'cut', 'paste', 'pastePlain', 'selectAll',
     ])
+    expect(childrenOf('moreCopy')).toEqual(['copyPlain', 'copyRich', 'copyMarkdown', 'copyQuote', 'copyBlockLink'])
   })
 
   it('标题行：簇 1 含复制标题链接在前；空行：接管但块链接两项隐藏', () => {
     const h = makeBridge()
     const { c } = mountPanel(h)
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: POS.heading })
-    expect(topCommands().slice(0, 4)).toEqual([
-      'wikilink', 'link', 'copyHeadingLink', 'copyBlockLink',
-    ])
+    expect(topCommands().slice(0, 4)).toEqual(['copy', 'moreCopy', 'wikilink', 'link'])
+    expect(childrenOf('moreCopy').slice(-2)).toEqual(['copyHeadingLink', 'copyBlockLink'])
     const blankPos = DOC.split('\n').slice(0, 3).join('\n').length + 1
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: blankPos })
     expect(menuEl(), '空行同样接管（全域接管验收线）').toBeTruthy()
-    expect(topCommands()).not.toContain('copyBlockLink')
-    expect(topCommands()).not.toContain('copyHeadingLink')
+    expect(allCommands()).not.toContain('copyBlockLink')
+    expect(allCommands()).not.toContain('copyHeadingLink')
+    expect(allCommands()).not.toContain('moreCopy')
   })
 
   it('frontmatter 头区不接管（无菜单，原生菜单照常）', () => {
@@ -458,6 +463,34 @@ describe('剪贴板四项（宿主桥链路）', () => {
     expect(h.sent.filter(m => m.kind === 'clipboard.read' || m.kind === 'clipboard.write' || m.kind === 'edit.request'),
       '失效渲染选区不读写剪贴板，也不发出文档改动').toEqual([])
     expect(menuEl()).toBeNull()
+  })
+
+  it.each([
+    ['copyPlain', 'Hello world\nnext'],
+    ['copyMarkdown', '**Hello** [world](https://example.com)\nnext'],
+    ['copyQuote', '> **Hello** [world](https://example.com)\n> next'],
+  ])('更多复制操作 %s 取打开菜单时的跨行选区，不取命中处或后续选区', (command, expected) => {
+    const h = makeBridge()
+    const source = '**Hello** [world](https://example.com)\nnext'
+    const { c } = mountPanel(h, source + '\n\nOther')
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: 0, head: source.length } })
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: source.length + 3 })
+    expect(childrenOf('moreCopy')).toContain(command)
+    view.dispatch({ selection: { anchor: source.length + 3 } })
+    buttonOf(command)!.click()
+    expect(h.sent.filter(m => m.kind === 'clipboard.write')).toEqual([{ kind: 'clipboard.write', text: expected }])
+    expect(h.sent.filter(m => m.kind === 'edit.request')).toEqual([])
+  })
+
+  it('无选区的复制 Markdown 使用整个命中段，保留软换行', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: POS.paraLine2 })
+    buttonOf('copyMarkdown')!.click()
+    expect(h.sent.filter(m => m.kind === 'clipboard.write')).toEqual([
+      { kind: 'clipboard.write', text: '段落甲\n段落甲第二行' },
+    ])
   })
 
   it('copy：选区文本经 clipboard.write 直写，零写回', () => {
@@ -847,10 +880,9 @@ describe('链接场景三项：呈现与显隐（#439）', () => {
     const h = makeBridge()
     const { c } = mountPanel(h, LINK_DOC)
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: LINK_DOC.indexOf('别名') })
-    expect(topCommands().slice(0, 6)).toEqual([
-      'openLink', 'copyLinkAddress', 'copyLinkText',
-      'wikilink', 'link', 'copyBlockLink',
-    ])
+    expect(topCommands().slice(0, 5)).toEqual(['openLink', 'copy', 'moreCopy', 'wikilink', 'link'])
+    expect(childrenOf('moreCopy').slice(0, 2)).toEqual(['copyLinkAddress', 'copyLinkText'])
+    expect(childrenOf('moreCopy')).toContain('copyBlockLink')
     for (const command of ['openLink', 'copyLinkAddress', 'copyLinkText']) {
       expect(buttonOf(command)!.disabled, `${command} enable 恒可用`).toBe(false)
     }
@@ -872,8 +904,8 @@ describe('链接场景三项：呈现与显隐（#439）', () => {
     const { c } = mountPanel(h, LINK_DOC)
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: LINK_DOC.indexOf('普通段落') })
     expect(topCommands()).not.toContain('openLink')
-    expect(topCommands()).not.toContain('copyLinkAddress')
-    expect(topCommands()).not.toContain('copyLinkText')
+    expect(allCommands()).not.toContain('copyLinkAddress')
+    expect(allCommands()).not.toContain('copyLinkText')
     const blankPos = LINK_DOC.split('\n').slice(0, 3).join('\n').length + 1
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: blankPos })
     expect(topCommands()).not.toContain('openLink')
@@ -1348,14 +1380,84 @@ describe('表格专属簇执行链（#437）', () => {
     const { c } = mountPanel(h, TOP)
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('| 3 |') + 2 })
     expect(topCommands()).toEqual([
-      'wikilink', 'link', 'copyBlockLink',
-      ...CLUSTER,
+      'copyCell', 'moreCopy', 'wikilink', 'link',
+      'tableInsert', 'tableDelete', 'tableSelect', 'tableQuote', 'columnAlignment', 'exportTable',
       'textFormat', 'paragraphStyle', 'insert',
-      'cut', 'copy', 'paste', 'pastePlain', 'selectAll',
+      'cut', 'paste', 'pastePlain', 'selectAll',
     ])
+    expect(childrenOf('tableInsert')).toEqual(CLUSTER.slice(0, 4))
+    expect(childrenOf('tableDelete')).toEqual(CLUSTER.slice(4, 7))
+    expect(childrenOf('tableSelect')).toEqual(CLUSTER.slice(7, 10))
+    expect(childrenOf('tableQuote')).toEqual(CLUSTER.slice(11))
+    expect(childrenOf('columnAlignment')).toEqual([
+      'alignColumnLeft', 'alignColumnCenter', 'alignColumnRight', 'alignColumnDefault',
+    ])
+    expect(buttonOf('alignColumnDefault')!.getAttribute('aria-checked')).toBe('true')
+    expect(childrenOf('exportTable')).toEqual(['exportCsv', 'exportTsv', 'exportTableMarkdown'])
+    expect(childrenOf('moreCopy')).toEqual(expect.arrayContaining(['copyBlockLink', 'copyTableMarkdown',
+      'copyRow', 'copyColumn', 'copyPlain', 'copyRich', 'copyCsv']))
+    expect(childrenOf('moreCopy')).not.toContain('copyWholeTable')
     expect(buttonOf('tableQuoteRemove')!.disabled, '顶层表 0 层不可减').toBe(true)
     expect(buttonOf('tableQuoteAdd')!.disabled).toBe(false)
     expect(buttonOf('deleteTable')!.disabled).toBe(false)
+  })
+
+  it('导出 CSV 使用右键命中整表，不缩为选区、不写剪贴板', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    selectTableRegion(c.getView()!, { tableFrom: 0, rowFrom: 1, rowTo: 2, columnFrom: 1, columnTo: 1 })
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('2') })
+    expect(childrenOf('moreCopy')).toContain('copyCsv')
+    buttonOf('exportCsv')!.click()
+    expect(h.sent).toContainEqual(expect.objectContaining({
+      kind: 'table.export', sessionId: 's1', docUri: DOC_URI, format: 'csv', content: 'a,b\n1,2\n3,4',
+    }))
+    expect(editRequests(h)).toEqual([])
+    expect(clipboardWrites(h)).toEqual([])
+    expect(menuEl()).toBeNull()
+  })
+
+  it('列对齐只修改命中列的分隔标记，单笔写回；分隔行不提供对齐菜单', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('---') })
+    expect(buttonOf('columnAlignment')).toBeNull()
+    expect(buttonOf('exportTable')).toBeNull()
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('4') })
+    buttonOf('alignColumnCenter')!.click()
+    expect(c.getView()!.state.doc.toString()).toMatch(/^\| a \| b \|\n\|---\|:-+:\|\n\| 1 \| 2 \|\n\| 3 \| 4 \|$/)
+    expect(editRequests(h)).toHaveLength(1)
+    expect(menuEl()).toBeNull()
+  })
+
+  it('菜单打开后会话转为暂停，之前可点的列对齐也不能修改正文', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('4') })
+    const button = buttonOf('alignColumnRight')!
+    expect(button.disabled).toBe(false)
+    c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
+    button.click()
+    expect(c.getView()!.state.doc.toString()).toBe(TOP)
+    expect(editRequests(h)).toEqual([])
+  })
+
+  it('自定义复制不被单元格命中替换，隐藏的子项不再出现', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    const handler = vi.fn()
+    overrideContextMenuItem('copy', { label: 'Custom copy', handler, enable: () => true })
+    overrideContextMenuItem('insertRowBelow', { hidden: true })
+    overrideContextMenuItem('copyTableMarkdown', { hidden: true })
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('3') })
+    expect(buttonOf('copy')?.textContent).toContain('Custom copy')
+    expect(childrenOf('moreCopy')).toContain('copyCell')
+    expect(childrenOf('moreCopy')).not.toContain('copyTableMarkdown')
+    expect(childrenOf('moreCopy')).not.toContain('copyWholeTable')
+    expect(childrenOf('tableInsert')).not.toContain('insertRowBelow')
+    buttonOf('copy')!.click()
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(clipboardWrites(h)).toEqual([])
   })
 
   it('结构项：命中数据行执行 insertRowAbove——命中行上方插空行，单笔写回', () => {
@@ -1492,6 +1594,7 @@ describe('表格专属簇执行链（#437）', () => {
     expect(view.state.field(tableRegionField)).not.toBeNull()
     expect(view.dom.querySelector('.vsidian-table-region-cell')).toBeNull()
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+    expect(buttonOf('columnAlignment')).toBeNull()
     const disabled = buttonOf('copy')!.disabled
     buttonOf('copy')!.click()
     c.handleHostMessage({ kind: 'contextMenu.test.menuClose' })
@@ -1512,6 +1615,7 @@ describe('表格专属簇执行链（#437）', () => {
     c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
     expect(view.dom.querySelectorAll('.vsidian-table-region-cell')).toHaveLength(2)
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+    expect(buttonOf('columnAlignment')).toBeNull()
     expect(buttonOf('copy')!.disabled).toBe(false)
     c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'copy' })
     view.focus()
@@ -1548,11 +1652,17 @@ describe('表格专属簇执行链（#437）', () => {
       tableFrom: 0, rowFrom: 1, rowTo: 2, columnFrom: 0, columnTo: 1,
     })
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('| 3 |') + 2 })
+    expect(buttonOf('copyTableMarkdown')?.textContent).toContain('contextMenu.copySelectedMarkdown')
+    expect(childrenOf('moreCopy')).toContain('copyWholeTable')
+    expect(childrenOf('moreCopy')).not.toContain('copyMarkdown')
     c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'copyTableMarkdown' })
     expect(clipboardWrites(h).map((m) => (m as { text: string }).text))
       .toEqual(['| 1 | 2 |\n| --- | --- |\n| 3 | 4 |'])
     // 命中表头行（不在格区内）→ 回落整表
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('a') })
+    expect(buttonOf('copyTableMarkdown')?.textContent).toContain('contextMenu.copyWholeTable')
+    expect(childrenOf('moreCopy')).toContain('copyMarkdown')
+    expect(childrenOf('moreCopy')).not.toContain('copyWholeTable')
     c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'copyTableMarkdown' })
     const texts = clipboardWrites(h).map((m) => (m as { text: string }).text)
     expect(texts[1]).toBe('| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |')

@@ -5472,9 +5472,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const paint = selected.paint!.table!
     assert(paint.regionTopBorderWidth === '2px' && paint.regionLeftBorderWidth === '2px',
       `阅读态格区须画出 2px 外框：${JSON.stringify(paint)}`)
-    assert(paint.regionBackgroundColor?.endsWith('/ 0.14)'),
-      `阅读态格区应使用 14% 主题色淡底：${paint.regionBackgroundColor}`)
+    // focusBorder 允许半透明；底色取同一边框色的 14%，非固定 alpha=0.14。
+    // Chromium 的 rgba() 仅显示三位小数，按 VS Code 的 8 位颜色还原输入。
+    const border = paint.regionBorderColor?.match(/^rgba?\(\d+, \d+, \d+(?:, ([\d.]+))?\)$/)
+    const alpha = Math.round(Number(border?.[1] ?? 1) * 255) / 255
+    const fill = Number(paint.regionBackgroundColor?.match(/\/ ([\d.]+)\)$/)?.[1])
+    assert(border && alpha > 0 && Math.abs(fill - alpha * 0.14) < 0.000001,
+      `阅读态格区应使用 14% 主题色淡底：${paint.regionBackgroundColor}，边框：${paint.regionBorderColor}`)
     assert(selected.text === reading.text, '阅读态选择不得写回内容')
+    await vscode.commands.executeCommand(CMD.postToPanel, uri,
+      { kind: 'contextMenu.test.contextMenu', pos: reading.text.indexOf('|') })
+    const menu = await waitViewState('table.md', v => v.paint?.contextMenu?.visible === true)
+    const commands = menu.paint!.contextMenu!.commands ?? []
+    assert(commands.includes('copy') && commands.includes('moreCopy') && commands.includes('copyColumn') &&
+      !commands.includes('paste') && !commands.includes('cut'), '阅读格区菜单须包含复制变体且没有写操作')
+    assert(menu.paint!.table?.regionCellCount === 4 && menu.paint!.table.regionTopBorderWidth === '2px',
+      '右键菜单取焦期间须保留格区外框')
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'contextMenu.test.menuClose' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri,
       { kind: 'settings.snapshot', values: { 'editor.readableLineWidth': 420 } })
     const fitted = await waitViewState('table.md', (v) => {
@@ -13046,9 +13060,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '结尾段落。',
       '',
     ].join('\n')
-    const CLUSTER_COMMANDS = ['insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight',
-      'deleteRow', 'deleteColumn', 'deleteTable', 'selectTableRow', 'selectTableColumn',
-      'selectWholeTable', 'copyTableMarkdown', 'tableQuoteRemove', 'tableQuoteAdd']
+    const CLUSTER_COMMANDS = ['tableInsert', 'insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight',
+      'tableDelete', 'deleteRow', 'deleteColumn', 'deleteTable', 'tableSelect', 'selectTableRow', 'selectTableColumn',
+      'selectWholeTable', 'tableQuote', 'tableQuoteRemove', 'tableQuoteAdd',
+      'columnAlignment', 'alignColumnLeft', 'alignColumnCenter', 'alignColumnRight', 'alignColumnDefault',
+      'exportTable', 'exportCsv', 'exportTsv', 'exportTableMarkdown']
     await openWithEditor('table-cluster.md')
     await waitSessionReady('table-cluster.md')
     const uri = wsUri('table-cluster.md').toString()
@@ -13058,13 +13074,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
       vscode.commands.executeCommand(CMD.sessionState, uri) as PromiseLike<SessionState>
     const base = await sessionState()
 
-    // 1) 表格区开菜单：绘制层断言——簇命令清单齐全（13 项真实渲染）且浮层可见
+    // 1) 表格区开菜单：绘制层断言——结构、选择、引用、对齐与复制子项齐全且浮层可见
     await post({ kind: 'contextMenu.test.contextMenu', pos: TABLE_CLUSTER_DOC.indexOf('| 1 |') + 2 })
     const tableMenu = await waitViewState('table-cluster.md', (v) => v.paint?.contextMenu != null)
     const probe = tableMenu.paint!.contextMenu!
     assert(probe.visible === true, `表格簇菜单应真实绘制（实际 ${JSON.stringify(probe)}）`)
-    assert(JSON.stringify(probe.tableCommands) === JSON.stringify(CLUSTER_COMMANDS),
-      `表格簇 13 项应全部真实渲染（实际 ${JSON.stringify(probe.tableCommands)}）`)
+    assert(JSON.stringify(probe.tableCommands) === JSON.stringify(CLUSTER_COMMANDS) &&
+      probe.commands?.includes('moreCopy') && probe.commands.includes('copyTableMarkdown'),
+      `表格操作应分成六组，复制表格移至更多复制操作（实际 ${JSON.stringify(probe.commands)}）`)
     await post({ kind: 'contextMenu.test.menuClose' })
 
     // 2) 复制表格 Markdown：执行零写回（真实宿主剪贴板读回对拍沿 #183 既有

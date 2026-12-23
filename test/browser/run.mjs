@@ -253,7 +253,7 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   // 在受限 CI runner 上接近单脚本预算，插入中段会改变并发重叠）。
   'pdfExportPreview',
   // 内置编辑器主题（「折光 · 暖纸 / 暗金」）真实 Chromium 绘制层与用户片段覆写优先序
-  'editorThemes',
+  'editorThemes', 'menuPreview',
   'footnotes']
 // 默认全量；CI 的六个分片与本地 test:full 均按 core 选择，当前覆盖全部套件。
 const group = parseBrowserGroupEnv(process.env.VSIDIAN_TEST_BROWSER_GROUP)

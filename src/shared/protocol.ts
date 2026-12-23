@@ -2169,6 +2169,8 @@ type WebviewMessage =
    *  LF（CM6 LF 模型）；宿主按文档 EOL 归一后写剪贴板（webview 不触碰
    *  剪贴板权限） */
   | { kind: 'codeblock.copy'; sessionId: string; docUri: string; text: string }
+  /** 表格另存：页面只提供格式和内容，保存位置由宿主对话框选定。 */
+  | { kind: 'table.export'; sessionId: string; docUri: string; format: 'csv' | 'tsv' | 'md'; content: string }
   /** 图表导出（#111）：图表弹窗工具条 → 宿主另存为对话框落盘。content：
    *  SVG 为文档文本，PNG 为 dataURL 去前缀的 base64；宿主按上限校验后
    *  showSaveDialog + writeFile，结果经 diagram.export.result 回报来源面板 */
@@ -3411,6 +3413,7 @@ export interface PaintProbe {
     columnBackgroundColor: string | null
     regionCellCount?: number
     regionBackgroundColor?: string | null
+    regionBorderColor?: string | null
     regionTopBorderWidth?: string | null
     regionLeftBorderWidth?: string | null
     readingColumnWidths?: number[]
@@ -4660,6 +4663,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isNullOrString(v.table.columnBackgroundColor) &&
       (v.table.regionCellCount === undefined || isNonNegativeInt(v.table.regionCellCount)) &&
       (v.table.regionBackgroundColor === undefined || isNullOrString(v.table.regionBackgroundColor)) &&
+      (v.table.regionBorderColor === undefined || isNullOrString(v.table.regionBorderColor)) &&
       (v.table.regionTopBorderWidth === undefined || isNullOrString(v.table.regionTopBorderWidth)) &&
       (v.table.regionLeftBorderWidth === undefined || isNullOrString(v.table.regionLeftBorderWidth)) &&
       (v.table.readingColumnWidths === undefined || (Array.isArray(v.table.readingColumnWidths) &&
@@ -5684,6 +5688,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         isString(v.docUri) &&
         isString(v.text)
       )
+    case 'table.export':
+      return isString(v.sessionId) && isString(v.docUri) &&
+        (v.format === 'csv' || v.format === 'tsv' || v.format === 'md') &&
+        typeof v.content === 'string' && v.content.length > 0
     case 'diagram.export':
       return (
         isString(v.sessionId) &&

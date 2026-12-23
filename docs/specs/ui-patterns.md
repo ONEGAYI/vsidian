@@ -325,6 +325,7 @@ aside（合并模式侧区）
 | 模式 | 形态要点 | 事实源与契约指针 |
 | --- | --- | --- |
 | 菜单族（正文右键/大纲菜单/排序菜单/快速操作标题菜单） | `menu` 变量族、圆角 4–5px、padding 3–4px、阴影 §1.3；真实 button 逐项、键盘可达 | [context-menu.md](editor-chrome.md)、[tooltip.md](editor-chrome.md)；公开契约 menu/chrome 类目 |
+| 正文右键目标与范围 | Live 与阅读共用菜单层（40）。命中淡底取焦点色 6%，操作预览 10%，1px 轮廓、3px 圆角；删除用错误色，插入用 2px 定位线。真实格区保留 14% 淡底与 2px 外框。预览层不接收指针，按滚动口裁剪，只量已挂载内容，100ms 淡入，减少动态效果时关闭动画。 | [菜单交互](editor-chrome.md)；`menuPreview` 键鼠与绘制回归 |
 | 菜单三级子菜单与视口封顶（#656/T05） | 「插入 → Callout → 类型」沿用菜单族圆角、阴影和主题变量。内容超高的菜单面才启用纵向滚动；它的直属子菜单用视口定位避开裁剪。子菜单在底部空间不足时向上调整，再按视口余量封顶，低窗口下仍可滚到末项。类型叶项无图标位（色底预览见下一行） | [context-menu.md](editor-chrome.md)「扩展约定」；`calloutMenu` 浏览器绘制与低高度回归 |
 | Callout 类型页逐项分隔与取色预览槽（#658/T07） | 类型页（两处共用内置和生效组件类型，别名勾选对应规范项）相邻可见项之间各一条分隔线（复用 `-separator` 形态，`itemSeparators` 通道，首尾无孤线、不进焦点序列——仅该两处子菜单）；每行 `-swatch` 预览槽 24×16px、圆角默认取菜单条目 4px 档（尊重探针透传的 `--callout-radius` 定制，不新设档位）、色底为正文同款双通道表达式（标准色渐变/三元组 bgc 互斥）、内嵌 12px 图标位走正文图标计算值（mask 通道或净化 SVG 注入态 currentColor）；「无 Callout」行引用呈现变体（引用底色 + 竖条 inset）、自定义行透明占位；颜色经隐藏探针（#app 内、双正文作用域祖先 + 文档样式身份）读计算值内联注入——菜单 DOM 零 `.callout` 类名，不冒充正文上下文 | [callout.md](blocks-and-media.md) §7「逐行颜色与分隔线」；styleContract context-menu 条目；`calloutMenu` 浏览器套件 |
 | 悬停提示（tooltip） | 两 webview 共享 `tooltipCard.css`；`--vsidian-tooltip-*` 公开变量（radius 6px、出现延迟等）；悬停词唯一承载 `data-tooltip` | [tooltip.md](editor-chrome.md)；styleContract tooltip 类目 |

@@ -315,7 +315,9 @@ vsidian/
         │   ├── markdown.ts # Markdown 围栏浅渲染区间
         │   ├── php.ts      # PHP顶层选择与标签适配
         │   └── spice.ts    # SPICE网表词法
+        ├── contextActions.ts             # 正文右键动作、菜单分组与命中避让
         ├── contextMenuDom.ts             # 统一菜单 DOM 装配与子菜单翻转
+        ├── contextMenuPreview.ts         # 双模式右键目标与操作范围绘制
         ├── css.d.ts                      # CSS 导入类型声明
         ├── cssSnippetSettings.ts         # CSS 片段管理视图
         ├── defaultEditorSettings.ts      # 设置页默认编辑器委托组
@@ -368,6 +370,7 @@ vsidian/
         ├── liveBlockId.ts                # 块 id 标记 live 淡化装饰
         ├── liveCalloutWrap.ts            # Callout wrapper 容器扩展
         ├── liveCodeCard.ts               # Live 代码块卡片装饰
+        ├── liveContextMenu.ts            # 实时预览菜单分组与复制变体
         ├── liveDecorations.ts            # 语法树驱动 Live 装饰（#8）
         ├── liveDragScrollSelection.ts    # Live 拖选静止滚屏的选区跟随
         ├── liveEmbed.ts                  # Live 嵌入装饰与源码显隐
@@ -428,12 +431,14 @@ vsidian/
         ├── quickActionState.ts           # 快速操作状态判定
         ├── readingBlocks.ts              # markdown-it 阅读块切分
         ├── readingCodeCard.ts            # 阅读代码块卡片增强
+        ├── readingContextMenu.ts         # 阅读正文右键命中、选区与结构块操作
         ├── readingDragScrollSelection.ts # Reading 拖选静止滚屏的选区跟随
         ├── readingFind.ts                # 阅读查找源坐标与字符高亮
         ├── readingFindSource.ts          # 阅读查找只读源码浮层
         ├── readingHorizontalScroll.ts    # 阅读视口横向滚动条
         ├── readingLogicalSelection.ts    # 阅读模式逻辑选区
         ├── readingMarkdown.ts            # markdown-it 安全渲染层
+        ├── readingMediaMenu.ts           # 阅读链接、图片、图形与公式菜单
         ├── readingProbe.ts               # 阅读视图性能探针
         ├── readingSelectionSerialize.ts  # 阅读坐标映射与双格式复制
         ├── readingStyleSnapshot.ts       # 阅读样式快照纯逻辑
@@ -482,6 +487,8 @@ vsidian/
         ├── tableCellInput.ts             # 表格独立原生输入面
         ├── tableCellInputState.ts        # 格内输入与留白状态
         ├── tableColumnWidth.ts           # 表格列宽采样与轨道计划纯函数
+        ├── tableContextActions.ts        # 双模式表格行列与多格式复制
+        ├── tableContextAlignment.ts      # 实时预览右键命中列对齐事务
         ├── tableControls.ts              # 表格可见行控件与拖动
         ├── tableCreate.ts                # 光标处建表规划纯函数
         ├── tableEditing.ts               # 表格输入钩子（#12）
