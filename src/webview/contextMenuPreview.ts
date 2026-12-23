@@ -1,4 +1,6 @@
+import { chainAt } from '../shared/markdownDoc'
 import type { LiveMenuInput, MenuPreviewInput, MenuScope } from './contextActions'
+import { liveDecorationsField } from './liveDecorations'
 
 type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>
 type GridScope = 'cell' | 'row' | 'column' | 'table'
@@ -69,7 +71,24 @@ function liveGrid(live: LiveMenuInput, scope: GridScope): Box | null {
   return bounds(cells)
 }
 
-function liveScope({ snapshot }: LiveMenuInput, command: string): MenuScope | undefined {
+function liveScope(live: LiveMenuInput, command: string): MenuScope | undefined {
+  const { snapshot, view } = live
+  // 行格式命令沿用 CM 主选区，不以右键所在段落替代光标行。Setext 标题转换
+  // 同时改写标题和下划线；直接复用现有语法树，不在 hover 时重新解析全文。
+  if (/^(heading(?:[1-6]|None)|bulletList|orderedList|taskList|quote)$/.test(command)) {
+    if (snapshot.hasSelection || snapshot.renderedSelectionAtOpen) return 'selection'
+    return () => {
+      const { doc, selection } = view.state
+      const pos = selection.main.from
+      const field = view.state.field(liveDecorationsField, false)
+      const heading = field && command.startsWith('heading')
+        ? chainAt(field.tree, pos).find(node => /^SetextHeading[12]$/.test(node.name)) : undefined
+      return mountedLines(live, {
+        start: doc.lineAt(heading?.from ?? pos).number - 1,
+        end: doc.lineAt(heading?.to ?? pos).number - 1,
+      }, '.cm-line')
+    }
+  }
   switch (command) {
     case 'deleteRow':
     case 'insertRowAbove':

@@ -13,7 +13,7 @@ const app = document.getElementById('app')!
 const readingIcons = ['find', 'editHere', 'foldHeading', 'unfoldHeading']
 const commands = ['copyRow', 'copyColumn', 'copyTable', 'deleteRow', 'deleteColumn', 'deleteTable',
   'insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight', 'disabled', 'section',
-  'copyMarkdown', 'calloutType:note', 'copySubtree', 'copyLinkText', ...readingIcons]
+  'copyMarkdown', 'calloutType:note', 'copySubtree', 'copyLinkText', 'heading1', ...readingIcons]
 const noop = () => {}
 const services = { copy: noop, edit: noop, heading: noop, find: noop, block: noop, documentLink: noop }
 let close = noop
@@ -34,6 +34,13 @@ function mount(mode: string, selected = false, rowIndex = 1) {
     root.innerHTML = splitReadingBlocks(source).map(block => block.html).join('')
     app.append(root)
     target = root.querySelector(mode === 'link' ? 'a' : 'li')!
+  } else if (mode === 'paragraph') {
+    view = new EditorView({ parent: app, doc: 'first line\nsecond line', extensions: livePreviewDecorations })
+    root = view.dom
+    target = root.querySelectorAll('.cm-line')[1]!
+    live = { view, target, services,
+      snapshot: { zone: 'normal', pos: 13, renderedSelectionAtOpen: false, hasSelection: false,
+        blockTarget: { block: { start: 0, end: 1 }, heading: null }, line: PLAIN_MENU_LINE } }
   } else if (mode === 'callout') {
     view = new EditorView({ parent: app, doc: 'Intro\n\n> [!tip] Heading\n> Body\n\nEnd',
       extensions: [livePreviewDecorations, liveCalloutWrap] })

@@ -413,6 +413,9 @@ Object.assign(window, {
   embedLiveSent(): WebviewToHost[] {
     return [...sent]
   },
+  embedBoundPorts(): string[] {
+    return [...boundPorts]
+  },
   suggestionPaint() {
     controller.handleHostMessage({ kind: 'view.state.request' })
     const state = [...sent].reverse().find(message => message.kind === 'view.state')

@@ -540,8 +540,12 @@ function isSameDocUri(a: vscode.Uri, b: vscode.Uri): boolean {
   return caseInsensitive ? x.toLowerCase() === y.toLowerCase() : x === y
 }
 
-export function createTableExportPort(uri: vscode.Uri): NonNullable<PanelPort['exportTable']> {
-  return async (format, content) => {
+export function createTableExportPort(
+  panelUri: vscode.Uri, resolveSource: (portId: string) => vscode.Uri | undefined,
+): NonNullable<PanelPort['exportTable']> {
+  return async (format, content, sourcePortId) => {
+    const uri = sourcePortId === undefined ? panelUri : resolveSource(sourcePortId)
+    if (!uri) return
     try {
       const name = path.posix.parse(uri.path).name + '-table.' + format
       const target = await vscode.window.showSaveDialog({
@@ -549,7 +553,7 @@ export function createTableExportPort(uri: vscode.Uri): NonNullable<PanelPort['e
         filters: { [format === 'md' ? 'Markdown' : format.toUpperCase()]: [format] },
       })
       if (!target) return
-      if (isSameDocUri(target, uri)) {
+      if (isSameDocUri(target, uri) || isSameDocUri(target, panelUri)) {
         void vscode.window.showErrorMessage(t('contextMenu.tableExportSource'))
         return
       }
@@ -4870,7 +4874,10 @@ export function createTextEditorProvider(
             return null
           }
         },
-        exportTable: createTableExportPort(document.uri),
+        exportTable: createTableExportPort(document.uri, portId => {
+          const binding = refPorts.lookup(portId, sessionId, document.uri.toString())
+          return binding ? sessions.get(binding.targetUri)?.doc.uri : undefined
+        }),
         // #111 图表导出端口：弹窗工具条 → 载荷校验 + showSaveDialog +
         // writeFile，结果经 diagram.export.result 回来源面板。测试钩子
         // 模式（VSIDIAN_TEST_HOOKS）短路真实对话框：记录消息形态供集成

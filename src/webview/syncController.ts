@@ -388,7 +388,7 @@ import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom,
 import { avoidMenuTarget, indexActions, renderActions, type LiveMenuInput, type MenuAction, type MenuServices } from './contextActions'
 import { readingActions } from './readingContextMenu'
 import { readingMediaActions } from './readingMediaMenu'
-import { liveMenuPlan } from './liveContextMenu'
+import { liveMenuPlan, menuDocumentLines } from './liveContextMenu'
 import { mountMenuPreview } from './contextMenuPreview'
 import { caretFromPoint } from './readingDragScrollSelection'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
@@ -431,7 +431,6 @@ import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 import { hasCopyableTableRegion, runCreateTable, runTableEdit, runTableEditAt, selectedTableRegionMarkdown, tableRowsAt } from './tableEditing'
 import { planTableRegionDelete, serializeTableRegion, type TableRegion } from './tableRegion'
 import { planTableQuoteLevel } from './tableStructure'
-import { frontmatterRange } from '../shared/markdownDoc'
 import {
   outlineChangesOrdered,
   outlineCopyText,
@@ -653,14 +652,6 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
 type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean; pos: number }
-
-/** 菜单命中与块 id 查重共用正文起点，避免 YAML 多行值里的围栏吞掉正文。 */
-function menuDocumentLines(doc: Text): { lines: string[]; bodyStart: number } {
-  const text = doc.toString()
-  const fm = frontmatterRange(text)
-  // CM6 行号从 1 开始，头区末行号即下一行的 0-based 索引。
-  return { lines: text.split('\n'), bodyStart: fm ? doc.lineAt(fm.end).number : 0 }
-}
 
 type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'graphicOps' }>['command']
 const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
@@ -8704,12 +8695,13 @@ export class WebviewSyncController {
   // clipboard.read 消息），全选为 CM6 纯选区事务。快捷键与命令面板入口经
   // 宿主 blockLink.copy 消息汇到同一 runBlockCopyAtCursor。
 
-  private menuServices(docUri: string): MenuServices {
+  private menuServices(docUri: string, sourcePortId?: string | null): MenuServices {
     const write = (text: string) => this.bridge.postMessage({ kind: 'clipboard.write', text })
     return {
-      exportTable: (format, content) => {
+      exportTable: sourcePortId === null ? undefined : (format, content) => {
         if (this.sessionId) this.bridge.postMessage({
           kind: 'table.export', format, content, sessionId: this.sessionId, docUri: this.docUri,
+          ...(sourcePortId !== undefined ? { sourcePortId } : {}),
         })
       },
       copy: (text, html) => {
@@ -9019,7 +9011,7 @@ export class WebviewSyncController {
     const embed = this.embedCards?.liveViewEntry(view)
     const live = this.liveMenuInput = { view, snapshot, target: target instanceof Element ? target : view.contentDOM,
       editable: this.targetEditable(view, embed?.instance ?? null),
-      services: this.menuServices(embed?.docUri ?? this.docUri) }
+      services: this.menuServices(embed?.docUri ?? this.docUri, view === this.view ? undefined : embed?.portId ?? null) }
     const menu = this.buildLiveMenu(live, types)
     menu.dataset.vsidianBodyMenu = 'live'
     this.contextMenuView = view

@@ -3193,6 +3193,7 @@ it('表格另存仅接受本会话就绪面板发出的文本和指定格式，�
   expect(isWebviewToHost(message)).toBe(true)
   expect(isWebviewToHost({ ...message, format: '../other' })).toBe(false)
   expect(isWebviewToHost({ ...message, content: {} })).toBe(false)
+  expect(isWebviewToHost({ ...message, sourcePortId: '' })).toBe(false)
   await session.handleWebviewMessage(message, sessionId)
   await session.handleWebviewMessage({ kind: 'ready' }, sessionId)
   await session.handleWebviewMessage({ ...message, docUri: 'file:///other.md' }, sessionId)
@@ -3200,9 +3201,11 @@ it('表格另存仅接受本会话就绪面板发出的文本和指定格式，�
   expect(exportTable).not.toHaveBeenCalled()
   for (const format of ['csv', 'tsv', 'md'] as const) {
     await session.handleWebviewMessage({ ...message, format }, sessionId)
-    expect(exportTable).toHaveBeenLastCalledWith(format, message.content)
+    expect(exportTable).toHaveBeenLastCalledWith(format, message.content, undefined)
   }
   expect(exportTable).toHaveBeenCalledTimes(3)
+  await session.handleWebviewMessage({ ...message, sourcePortId: 'port-B' }, sessionId)
+  expect(exportTable).toHaveBeenLastCalledWith('csv', message.content, 'port-B')
 })
 
 describe('图表导出路由（#111）', () => {

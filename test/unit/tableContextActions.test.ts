@@ -44,10 +44,10 @@ function mountReading(text = source) {
   return { actions, select, root, cell, clear: tableSelection.clear }
 }
 
-function mountLive() {
-  const view = new EditorView({ doc: source, extensions: [liveDecorationsField, tableEditing], parent: document.body })
+function mountLive(text = source) {
+  const view = new EditorView({ doc: text, extensions: [liveDecorationsField, tableEditing], parent: document.body })
   cleanup.push(() => view.destroy())
-  const pos = source.indexOf('one')
+  const pos = text.indexOf('one')
   const snapshot: LiveMenuInput['snapshot'] = {
     pos, zone: 'table', line: PLAIN_MENU_LINE, blockTarget: null, hasSelection: false, renderedSelectionAtOpen: false,
     table: { pos, rowIndex: 1, columnIndex: 0, inHeader: false, rowCount: 3, columnCount: 3, lines: { start: 2, end: 5 },
@@ -55,7 +55,7 @@ function mountLive() {
   }
   const actions = () => liveTableActions({ view, snapshot, target: view.contentDOM, services })
   const select = () => selectTableRegion(view, {
-    tableFrom: source.indexOf('| A'), rowFrom: 1, rowTo: 2, columnFrom: 1, columnTo: 2,
+    tableFrom: text.indexOf('| A'), rowFrom: 1, rowTo: 2, columnFrom: 1, columnTo: 2,
   })
   return { actions, select, clear: () => selectTableRegion(view, null), view, snapshot }
 }
@@ -70,6 +70,15 @@ function run(set: ActionSet, command: string, scope: string) {
 }
 
 describe.each([['Reading', mountReading], ['Live', mountLive]] as const)('%s 表格菜单', (_name, mount) => {
+  it('另存整表 Markdown 保留列对齐，不套用格区复制的空白分隔行', () => {
+    const aligned = source.replace('| --- | --- | --- |', '| :--- | :---: | ---: |')
+    const save = services.exportTable = vi.fn()
+    const { actions } = mount(aligned)
+    const entry = actions()!.groups!.flat().find(item => item.command === 'exportTable')!
+    entry.children!.find(item => item.command === 'exportTableMarkdown')!.run!()
+    expect(save).toHaveBeenCalledWith('md', aligned.split('\n\n')[1])
+  })
+
   it('独立导出菜单：即使有格区，也只导出右键命中整表，不写剪贴板', () => {
     const { actions, select } = mount()
     expect(actions()?.groups?.flat().some(item => item.command === 'exportTable')).not.toBeTruthy()

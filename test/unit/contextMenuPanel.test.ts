@@ -483,6 +483,23 @@ describe('剪贴板四项（宿主桥链路）', () => {
     expect(h.sent.filter(m => m.kind === 'edit.request')).toEqual([])
   })
 
+  it('纯文本复制按所选范围识别围栏代码，不能随右键位置改变', () => {
+    const h = makeBridge()
+    const source = '**title**\n\n~~~md\n**literal**\n~~~'
+    const { c } = mountPanel(h, source)
+    const view = c.getView()!
+    const code = source.indexOf('**literal')
+    for (const pos of [2, code]) {
+      for (const [anchor, head, text] of [[0, source.length, 'title\n\n**literal**'],
+        [code, code + 11, '**literal**']] as const) {
+        view.dispatch({ selection: { anchor, head } })
+        c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+        buttonOf('copyPlain')!.click()
+        expect(h.sent.filter(m => m.kind === 'clipboard.write').at(-1)).toEqual({ kind: 'clipboard.write', text })
+      }
+    }
+  })
+
   it('无选区的复制 Markdown 使用整个命中段，保留软换行', () => {
     const h = makeBridge()
     const { c } = mountPanel(h)

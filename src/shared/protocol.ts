@@ -2170,7 +2170,9 @@ type WebviewMessage =
    *  剪贴板权限） */
   | { kind: 'codeblock.copy'; sessionId: string; docUri: string; text: string }
   /** 表格另存：页面只提供格式和内容，保存位置由宿主对话框选定。 */
-  | { kind: 'table.export'; sessionId: string; docUri: string; format: 'csv' | 'tsv' | 'md'; content: string }
+  | { kind: 'table.export'; sessionId: string; docUri: string; format: 'csv' | 'tsv' | 'md'; content: string;
+      /** 嵌入表格的来源由宿主按面板绑定反查，不接收页面指定的路径。 */
+      sourcePortId?: string }
   /** 图表导出（#111）：图表弹窗工具条 → 宿主另存为对话框落盘。content：
    *  SVG 为文档文本，PNG 为 dataURL 去前缀的 base64；宿主按上限校验后
    *  showSaveDialog + writeFile，结果经 diagram.export.result 回报来源面板 */
@@ -5690,6 +5692,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       )
     case 'table.export':
       return isString(v.sessionId) && isString(v.docUri) &&
+        (v.sourcePortId === undefined || (typeof v.sourcePortId === 'string' && v.sourcePortId.length > 0)) &&
         (v.format === 'csv' || v.format === 'tsv' || v.format === 'md') &&
         typeof v.content === 'string' && v.content.length > 0
     case 'diagram.export':

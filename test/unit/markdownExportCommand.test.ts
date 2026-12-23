@@ -193,9 +193,28 @@ async function setup(options?: { remote?: boolean; sourceScheme?: string; folder
 
 const menuContext = 'vsidianMarkdownExport.canExport'
 
+it('嵌入表格按已绑定的来源另存，保护父笔记和来源笔记，端口失效不回落', async () => {
+  const parent = Uri.file('/vault/A.md')
+  const source = Uri.file('/vault/sub/B.md')
+  const save = createTableExportPort(parent, id => id === 'port-B' ? source : undefined)
+  await save('md', 'body', 'stale')
+  expect(state.pick).not.toHaveBeenCalled()
+  for (const note of [source, parent]) {
+    state.pick.mockResolvedValueOnce(note)
+    await save('md', 'body', 'port-B')
+    expect(state.error).toHaveBeenLastCalledWith('contextMenu.tableExportSource')
+  }
+  expect(state.writeTable).not.toHaveBeenCalled()
+  expect(state.pick.mock.calls[0]![0]?.defaultUri?.path).toBe('/vault/sub/B-table.md')
+  const target = Uri.file('/vault/sub/out.md')
+  state.pick.mockResolvedValueOnce(target)
+  await save('md', 'body', 'port-B')
+  expect(state.writeTable).toHaveBeenCalledWith(target, Buffer.from('body'))
+})
+
 it('表格另存保留远端 URI 与中文，取消和源文同路径都不覆盖笔记', async () => {
   const src = new TestUri('/vault/示例.md', 'vscode-remote', 'ssh-remote+test')
-  const save = createTableExportPort(src as unknown as Uri)
+  const save = createTableExportPort(src as unknown as Uri, () => undefined)
   state.pick.mockResolvedValueOnce(undefined).mockResolvedValueOnce(src)
   await save('csv', '中文,内容')
   expect(state.pick.mock.calls[0]![0]?.defaultUri?.toString()).toBe('vscode-remote://ssh-remote+test/vault/示例-table.csv')

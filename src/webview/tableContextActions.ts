@@ -1,7 +1,7 @@
 import type { EditorState } from '@codemirror/state'
 import { escapeHtml } from '../shared/escapeHtml'
 import { decodeCellView } from '../shared/tableCellEmbed'
-import { tableRowCellsForColumns } from '../shared/tableCells'
+import { parseTableDelimiter, tableRowCellsForColumns, type TableAlign } from '../shared/tableCells'
 import type { ActionSet, LiveMenuInput, MenuAction, MenuServices, ReadingMenuInput } from './contextActions'
 import { stripHtmlComments } from './htmlComment'
 import { LIVE_CLASS_NAMES, liveDecorationsField } from './liveDecorations'
@@ -16,6 +16,7 @@ type Region = Partial<Pick<TableRegion, 'rowFrom' | 'rowTo' | 'columnFrom' | 'co
 interface Slice {
   /** 是否包含原表头。仅 Markdown 输出会把纯数据选区的首行升为表头。 */
   header: boolean
+  alignments(): (TableAlign | null)[]
   source(): string[][]
   display(): Cell[][]
 }
@@ -30,6 +31,11 @@ interface Hit {
 function readingCells(table: HTMLTableElement, source: string): ReadCells {
   return (region = {}) => ({
     header: !region.rowFrom,
+    // 读取 markdown-it 生成的表头声明，不用主题或用户片段的计算样式。
+    alignments: () => Array.from(table.rows[0]!.cells, cell => {
+      const align = cell.style.textAlign
+      return align === 'left' || align === 'right' || align === 'center' ? align : null
+    }),
     source: () => readReadingTableCells(table, source)
       .slice(region.rowFrom, end(region.rowTo))
       .map(row => row.slice(region.columnFrom, end(region.columnTo))),
@@ -70,6 +76,10 @@ function liveCells(state: EditorState, pos: number, columns: number): ReadCells 
   }
   return (region = {}) => ({
     header: !region.rowFrom,
+    alignments: () => {
+      const delimiter = tableRowsAt(state, pos, state.field(liveDecorationsField).tree)?.[1]
+      return delimiter ? parseTableDelimiter(state.doc.lineAt(delimiter.lineFrom).text, delimiter.prefixLen) ?? [] : []
+    },
     source: () => read(region),
     display: () => read(region).map(row => row.map(displayCell)),
   })
@@ -138,7 +148,7 @@ function exportMenu(whole: Slice, format: 'reading' | 'gfm', save: NonNullable<M
       run: () => {
         if (type === 'md') {
           const rows = whole.source()
-          if (rows.length) save(type, serializeTableRegionCells(rows, format))
+          if (rows.length) save(type, serializeTableRegionCells(rows, format, whole.alignments()))
         } else {
           const rows = whole.display()
           if (rows.length) save(type, separated(rows, type === 'csv'))

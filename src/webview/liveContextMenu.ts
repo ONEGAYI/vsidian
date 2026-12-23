@@ -1,3 +1,6 @@
+import type { Text } from '@codemirror/state'
+import { scanFenceBlocks } from '../shared/blockId'
+import { frontmatterRange } from '../shared/markdownDoc'
 import { contextMenuItemSources, type RenderedMenuGroup, type RenderedMenuItem } from '../shared/contextMenu'
 import { escapeHtml } from '../shared/escapeHtml'
 import type { MessageKey } from '../shared/locales/en'
@@ -8,6 +11,20 @@ import { serializeReadingSelection } from './readingSelectionSerialize'
 import { liveTableActions } from './tableContextActions'
 import { liveColumnAlignment } from './tableContextAlignment'
 import { tableRegionField } from './tableRegionField'
+
+/** 菜单命中、块 id 查重与选区围栏判断共用正文起点，跳过 YAML。 */
+export function menuDocumentLines(doc: Text): { lines: string[]; bodyStart: number } {
+  const text = doc.toString()
+  const fm = frontmatterRange(text)
+  return { lines: text.split('\n'), bodyStart: fm ? doc.lineAt(fm.end).number : 0 }
+}
+
+function insideFenceBody(doc: Text, from: number, to: number): boolean {
+  const { lines, bodyStart } = menuDocumentLines(doc)
+  const start = doc.lineAt(from).number - 1
+  return scanFenceBlocks(lines, bodyStart).some(fence => start > fence.start &&
+    to <= (fence.closed ? doc.line(fence.end + 1).from : doc.length))
+}
 
 /** 仅在用户真正执行格式转换时解析选中片段，沿用阅读模式的安全标签和纯文本规则。 */
 function formatted(source: string, code: boolean) {
@@ -39,7 +56,7 @@ function textCopies({ view, snapshot, services }: LiveMenuInput): MenuAction[] {
     to: doc.line(blockTarget!.block.end + 1).to,
   }
   const source = () => doc.sliceString(from, to)
-  const convert = () => formatted(source(), hasSelection && (zone === 'fence' || zone === 'graphic'))
+  const convert = () => formatted(source(), hasSelection && insideFenceBody(doc, from, to))
   return [
     { command: 'copyPlain', labelKey: 'contextMenu.copyPlain', iconKey: 'copy', scope,
       run: () => services.copy(convert().text) },

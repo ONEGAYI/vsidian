@@ -201,7 +201,7 @@ export interface PanelPort {
   ): void
   /** 当前页面启动了完成后可能出站编辑的请求；返回的回调在回包之后释放保护。 */
   beginAsyncPageWrite?(): () => void
-  exportTable?(format: 'csv' | 'tsv' | 'md', content: string): void
+  exportTable?(format: 'csv' | 'tsv' | 'md', content: string, sourcePortId?: string): void
   /** #111 图表导出（vscode 层注入：载荷校验 + showSaveDialog + writeFile）；
    *  report 回报取消/校验失败/写盘失败/成功 */
   exportDiagram?(
@@ -1121,7 +1121,7 @@ export class DocumentSession {
         return Promise.resolve()
       case 'table.export':
         if (panel.ready && message.docUri === this.docUri && message.sessionId === sessionId) {
-          panel.port.exportTable?.(message.format, message.content)
+          panel.port.exportTable?.(message.format, message.content, message.sourcePortId)
         }
         return Promise.resolve()
       case 'diagram.export': {

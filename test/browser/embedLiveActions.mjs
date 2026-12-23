@@ -44,6 +44,25 @@ try {
   const settle = (ms = 200) => page.waitForTimeout(ms)
   const sent = () => page.evaluate(() => window.embedLiveSent())
 
+  // 嵌入表格另存必须带目标端口，不能用父文档地址当作唯一来源。
+  const tablePage = await browser.newPage({ viewport: { width: 900, height: 640 } })
+  tablePage.on('pageerror', error => errors.push(error.message))
+  await tablePage.setContent(`<body>${islandHtml}<div id="app" style="height:100vh"></div></body>`)
+  await tablePage.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+  await tablePage.addScriptTag({ path: bundle })
+  const targetTable = '| A | B |\n| --- | --- |\n| a | b |'
+  await tablePage.evaluate(([parent, table]) => window.initEmbedLiveDoc(parent, table), [PARENT_DOC, targetTable])
+  await tablePage.locator('.vsidian-embed-card .vsidian-table-grid-cell').last().click({ button: 'right', timeout: 5000 })
+  await tablePage.locator('[data-vsidian-command="exportTable"]').hover({ timeout: 3000 })
+  await tablePage.locator('[data-vsidian-command="exportTableMarkdown"]').click({ timeout: 3000 })
+  const saved = await tablePage.evaluate(() => window.embedLiveSent().filter(m => m.kind === 'table.export'))
+  assert.equal(saved.length, 1)
+  assert.deepEqual(await tablePage.evaluate(() => window.embedBoundPorts()), [saved[0].sourcePortId],
+    '导出来源必须是当前绑定的嵌入端口')
+  assert.equal(saved[0].content, targetTable)
+  await tablePage.close()
+  passed++
+
   // 装载：Live 父 → 嵌入继承内部 Live 并绑定端口
   await page.evaluate((text) => window.initEmbedLiveDoc(text), PARENT_DOC)
   await page.locator('.vsidian-embed-card').first().waitFor({ timeout: 5000 })
