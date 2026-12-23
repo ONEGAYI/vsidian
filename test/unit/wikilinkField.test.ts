@@ -154,6 +154,17 @@ describe('findWikilinkTargetField（锚点字段阶段识别）', () => {
     expect(target('[[A#H]]', 5)).toMatchObject({ stage: 'heading', anchorTo: 5, pipeAt: -1, closeFrom: 5 })
   })
 
+  it('带方括号的标题可重新编辑，替换到最后一个下标右括号，不留下多余的 ]', () => {
+    const line = '[[A#[fixed] 数据[0]]]'
+    const col = line.indexOf('fixed')
+    const field = target(line, col)!
+    expect(field).toMatchObject({ stage: 'heading', anchorTo: line.length - 2, closeFrom: line.length - 2 })
+    expect(target(line, line.length - 2)).toEqual(field)
+    expect(target(line, line.length - 1)).toBeNull()
+    const plan = planWikilinkFieldEdit(field, 'confirm', col, null, { heading: '[TODO]', alias: 'A' })
+    expect(applyPlan(line, plan!)).toBe('[[A#[TODO]¦|A]]')
+  })
+
   it('已有锚点标记时光标在 # 左边界（含）之前仍是文件阶段', () => {
     expect(target('[[A#H]]', 3)).toMatchObject({ stage: 'file', fileTo: 3, hashAt: 3 })
     expect(target('[[A#H|B]]', 2)).toMatchObject({ stage: 'file', fileTo: 3 })

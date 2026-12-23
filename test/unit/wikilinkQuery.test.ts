@@ -420,14 +420,18 @@ describe('F5：候选写回语法往返校验（wikilinkFileCandidateSafe / wiki
     expect(wikilinkFileCandidateSafe('  ', 'x')).toBe(false)
   })
 
-  it('正常标题通过；含 | / # / ^ / 以 ^ 开头 / 含 [ ] 的标题不安全', () => {
+  it('正常标题和成对方括号通过；含 | / # / ^ 或括号残缺、嵌套双链的标题不安全', () => {
     expect(wikilinkHeadingCandidateSafe('预算')).toBe(true)
     expect(wikilinkHeadingCandidateSafe('L2 / 子项：Q3')).toBe(true)
     expect(wikilinkHeadingCandidateSafe('标|题')).toBe(false)
     expect(wikilinkHeadingCandidateSafe('一级#二级')).toBe(false)
     expect(wikilinkHeadingCandidateSafe('标^题')).toBe(false)
     expect(wikilinkHeadingCandidateSafe('^intro')).toBe(false)
-    expect(wikilinkHeadingCandidateSafe('带[括]号')).toBe(false)
+    expect(wikilinkHeadingCandidateSafe('带[括]号')).toBe(true)
+    expect(wikilinkHeadingCandidateSafe('[fixed] 数据[0]')).toBe(true)
+    expect(wikilinkHeadingCandidateSafe('带[括号')).toBe(false)
+    expect(wikilinkHeadingCandidateSafe('带]括号')).toBe(false)
+    expect(wikilinkHeadingCandidateSafe('带[[双链]]')).toBe(false)
     expect(wikilinkHeadingCandidateSafe('  ')).toBe(false)
   })
 })

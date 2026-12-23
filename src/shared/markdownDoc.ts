@@ -339,6 +339,24 @@ export function visitRange(
   rec(tree.topNode, [])
 }
 
+/**
+ * 行内链接 / 图片的标签边界，供正文、大纲和出链提取共用。
+ * Lezer 也会把 `[fixed]` 解析为 Link。仅当 `]` 后跟目标起始标记 `(` 时
+ * 才是行内形态；不能用 URL 节点判断，因为 `[文字]()` 的目标可以为空。
+ */
+export function inlineLinkLabelMarks(node: SyntaxNode, source: Text | string): {
+  opener: SyntaxNode
+  closer: SyntaxNode
+} | null {
+  const [opener, closer] = node.getChildren('LinkMark')
+  const next = closer?.nextSibling
+  if (!opener || !closer || next?.name !== 'LinkMark') {
+    return null
+  }
+  const mark = typeof source === 'string' ? source.slice(next.from, next.to) : source.sliceString(next.from, next.to)
+  return mark.startsWith('(') ? { opener, closer } : null
+}
+
 export interface MarkdownMathSource {
   doc: Text
   tree: Tree | undefined

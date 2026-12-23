@@ -51,7 +51,7 @@ import {
   type VaultLinkShortnameLookupResult,
 } from '../shared/vaultLink'
 import { sortEdges, type VaultEdge, type VaultEdgeKind } from '../shared/vaultIndexModel'
-import { chainAt, frontmatterRange, lineHasTableRow, markdownTreeParser } from '../shared/markdownDoc'
+import { chainAt, frontmatterRange, inlineLinkLabelMarks, lineHasTableRow, markdownTreeParser } from '../shared/markdownDoc'
 
 /**
  * 出链面板的边准入判别（出链面板批次）：外部 scheme（https:// 等）与危险
@@ -124,32 +124,6 @@ function childNamed(node: SyntaxNode, name: string): SyntaxNode | null {
     }
   }
   return null
-}
-
-/** LinkMark 子节点序列（升序） */
-function linkMarks(node: SyntaxNode): SyntaxNode[] {
-  const out: SyntaxNode[] = []
-  for (let c = node.firstChild; c; c = c.nextSibling) {
-    if (c.name === 'LinkMark') {
-      out.push(c)
-    }
-  }
-  return out
-}
-
-/** 内联形态（`[t](url)` / `![a](src)`）：与 liveLinks.isInlineForm 同一判定
- *  ——闭 LinkMark 后随 `(` 开标记。引用式形态（`[t][ref]`）返回 false。 */
-function isInlineForm(node: SyntaxNode, text: string): boolean {
-  const marks = linkMarks(node)
-  const closer = marks[1]
-  if (!closer) {
-    return false
-  }
-  const next = closer.nextSibling
-  if (!next || next.name !== 'LinkMark') {
-    return false
-  }
-  return text.slice(next.from, next.to).startsWith('(')
 }
 
 /** URL 子节点的目标文本（剥 <> 包裹形态，与 liveLinks.linkHrefOf 同口径） */
@@ -330,7 +304,7 @@ export function extractVaultEdges(
     switch (node.name) {
       case 'Link': {
         // 引用式使用形态（无 URL 子节点或非内联形态）不产边（差异见模块头）
-        if (isInlineForm(node, text) && !(fmEnd !== null && node.from < fmEnd)) {
+        if (inlineLinkLabelMarks(node, text) && !(fmEnd !== null && node.from < fmEnd)) {
           const href = urlTextOf(node, text)
           if (href !== null) {
             pushLinkEdge('mdlink', href, node.from, node.to)
@@ -348,7 +322,7 @@ export function extractVaultEdges(
         break
       }
       case 'Image': {
-        if (isInlineForm(node, text) && !(fmEnd !== null && node.from < fmEnd)) {
+        if (inlineLinkLabelMarks(node, text) && !(fmEnd !== null && node.from < fmEnd)) {
           const src = urlTextOf(node, text)
           if (src !== null) {
             const target = classifyImageTarget(src, linkCtx)

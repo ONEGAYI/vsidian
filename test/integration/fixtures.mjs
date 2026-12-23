@@ -810,7 +810,7 @@ const OUTLINE_STYLE_DOC = [
 // #69 右键菜单样例：多级嵌套 + 跨级（H4 挂 H2 下）+ 行内标记标题（重命名
 // 的资产保留断言）+ Setext（调级/重命名规范化 ATX 的载体）+ 文末段。
 // 条目序列：0 主(H1) 1 加粗 Alpha(H2) 2 Alpha 子(H3) 3 Beta(H2) 4 Beta 深(H4)
-//           5 Setext 标题(H1) 6 第二顶(H1)
+//           5 Setext 标题(H1) 6 [fixed] 第二顶 数据[0](H1，标题链接以三个 ] 结尾)
 const OUTLINE_MENU_DOC = [
   '# 主标题',
   '',
@@ -835,7 +835,7 @@ const OUTLINE_MENU_DOC = [
   '',
   'Setext 内容。',
   '',
-  '# 第二顶',
+  '# [fixed] 第二顶 数据[0]',
   '',
   '内容。',
   '',

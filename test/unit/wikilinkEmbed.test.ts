@@ -133,6 +133,16 @@ describe('#246 embedAtPosition：位置精确命中（inline 渲染规则与扫�
     expect(embedAtPosition(line, hits[1]!.from, line.length)?.to).toBe(hits[1]!.to)
   })
 
+  it('与普通双链共用标题方括号边界，位置扫描不越过阅读渲染上界', async () => {
+    const { embedAtPosition } = await import('../../src/shared/wikilink')
+    const line = '![[笔记#[fixed] 数据[0]]]'
+    const hit = { from: 0, to: line.length, inner: '笔记#[fixed] 数据[0]' }
+    expect(scanEmbedsInLine(line)).toEqual([hit])
+    expect(embedAtPosition(line, 0, line.length)).toEqual(hit)
+    expect(embedAtPosition(line, 0, line.length - 1)).toBeNull()
+    expect(scanWikilinksInLine(line)).toEqual([])
+  })
+
   it('非起点/越界/前置守卫形态返回 null', async () => {
     const { embedAtPosition } = await import('../../src/shared/wikilink')
     const line = 'x [![[甲]]](u) 与 !![[乙]] 及 ![[丙]]'

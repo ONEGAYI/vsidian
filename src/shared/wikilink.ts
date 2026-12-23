@@ -5,7 +5,7 @@
 //
 // 支持形态（ADR-0002 / mvp.md / #159 锚点跳转）：
 // - [[笔记]]、[[目录/笔记]]（含中文与空格）、[[笔记|显示文字]]、
-//   [[笔记#标题]]、组合 [[目录/笔记#标题|显示]]
+//   [[笔记#标题]]、组合 [[目录/笔记#标题|显示]]，标题可含成对方括号（如 [fixed]、数据[0]）
 // - 块引用 [[笔记#^块ID]] 及其别名组合（Obsidian `#^` 标准形态；块 ID 仅
 //   拉丁字母/数字/连字符——Obsidian 官方约束。#159 起块级定位跳转已接入，
 //   引用更新仍不属本期）
@@ -15,7 +15,7 @@
 // 降级规则（不支持即按原文显示，不改写源文——源码保真）：
 // - 路径裸含 ^（Obsidian 文件名非法字符）、标题文本含 ^（非 #^ 开头）、
 //   空/越集块 ID、多级标题 [[a#b#c]]、空锚点 [[#]]：parse 返回 null
-// - 嵌入 ![[…]]、残缺嵌套（前置 [ 或内部含 [ ]）：双链扫描层不命中
+// - 嵌入 ![[…]]、三连左括号、非标题字段的方括号、标题内残缺括号或嵌套双链：双链扫描层不命中
 //   （#222 起嵌入由独立扫描器 scanEmbedsInLine 识别——语法角色分离，
 //   守卫不动；嵌入内部解析复用本模块 parseWikilinkInner）
 // - 扩展名省略按 Markdown 处理（宿主补 .md 候选，本模块不管文件系统）
@@ -150,7 +150,50 @@ export function parseWikilinkInner(inner: string, opts?: WikilinkParseOptions): 
   }
 }
 
-/** 一次双链出现（全文 offset 语义；from 含 `[[`，to 含 `]]`） */
+/**
+ * 从开围栏之后找闭围栏起点。只判断边界，不要求字段已填完，联想也用它。
+ * `[[笔记#数据[0]]]` 的第一个右括号属于标题；遇到新的 `[[` 则放弃外层，
+ * 让扫描器继续识别下一条链接。别名、文件名和块 ID 不接收方括号。
+ */
+export function findWikilinkClose(text: string, innerFrom: number, limit = text.length): number {
+  let field: 'path' | 'heading' | 'block' | 'alias' = 'path'
+  let depth = 0
+  for (let i = innerFrom; i < limit; i++) {
+    const ch = text[i]
+    if (ch === '\n' || ch === '\r') return -1
+    if (ch === '#' && field === 'path') {
+      field = text[i + 1] === '^' ? 'block' : 'heading'
+    } else if (ch === '|') {
+      if (depth > 0) return -1
+      field = 'alias'
+    } else if (ch === '[') {
+      if (field !== 'heading' || text[i + 1] === '[') return -1
+      depth++
+    } else if (ch === ']') {
+      if (depth === 0) return i + 1 < limit && text[i + 1] === ']' ? i : -1
+      depth--
+    }
+  }
+  return -1
+}
+
+/** 普通双链的精确起点识别：行扫描与 markdown-it 的 inline 规则共用。 */
+export function wikilinkAtPosition(text: string, start: number, limit: number): {
+  inner: string
+  parsed: ParsedWikilink
+  to: number
+} | null {
+  if (start < 0 || start + 2 > limit || !text.startsWith('[[', start)) return null
+  const prev = text[start - 1]
+  if (prev === '[' || prev === '!') return null
+  const close = findWikilinkClose(text, start + 2, limit)
+  if (close < 0) return null
+  const inner = text.slice(start + 2, close)
+  const parsed = parseWikilinkInner(inner)
+  return parsed ? { inner, parsed, to: close + 2 } : null
+}
+
+/** 一次双链出现（全文 offset 语义；[from, to) 覆盖完整的 `[[…]]`） */
 export interface WikilinkOccurrence {
   from: number
   to: number
@@ -160,8 +203,7 @@ export interface WikilinkOccurrence {
 
 /**
  * 扫描单行文本中的全部合法双链出现（base 为该行首的全文 offset，缺省 0）。
- * 守卫：前置 `[`（三连括号）与前置 `!`（嵌入 `![[…]]` 属二期）不命中；
- * 内部含 `[`/`]` 的形态不命中。扫描从命中尾部继续（不重叠）。
+ * 扫描从命中尾部继续（不重叠）。嵌入 `![[…]]` 由 scanEmbedsInLine 独立识别。
  */
 export function scanWikilinksInLine(line: string, base = 0): WikilinkOccurrence[] {
   const out: WikilinkOccurrence[] = []
@@ -171,16 +213,10 @@ export function scanWikilinksInLine(line: string, base = 0): WikilinkOccurrence[
     if (open < 0) {
       return out
     }
-    const prev = open > 0 ? line[open - 1] : ''
-    if (prev === '[' || prev === '!') {
-      at = open + 1 // 前置换过守卫字符，继续找下一处 [[
-      continue
-    }
-    const close = line.indexOf(']]', open + 2)
-    const inner = close >= 0 ? line.slice(open + 2, close) : null
-    if (inner !== null && !/[\[\]\n]/.test(inner) && parseWikilinkInner(inner) !== null) {
-      out.push({ from: base + open, to: base + close + 2, inner })
-      at = close + 2 // 命中：后续扫描不与自身重叠
+    const hit = wikilinkAtPosition(line, open, line.length)
+    if (hit) {
+      out.push({ from: base + open, to: base + hit.to, inner: hit.inner })
+      at = hit.to
       continue
     }
     // 未闭合/内部残缺/形态非法：只推进到本 [[ 之后——其后出现的合法双链
@@ -215,8 +251,7 @@ export interface EmbedOccurrence {
  * 扫描命中）。
  *
  * 守卫：`!` 前为 `[`（`[![[x]]](url)` 链接域嵌套）或 `!`（`!![[x]]` 字面
- * 前缀）不命中；内部含 `[`/`]`/换行或形态非法（parseWikilinkInner 同源
- * 降级）不命中。内部目标解析与双链完全同源（复用 parseWikilinkInner：
+ * 前缀）不命中；闭围栏与目标解析和双链同源（复用 findWikilinkClose、parseWikilinkInner：
  * 全文/标题章节/块/别名、本文件锚点 `![[#锚]]`）。扫描从命中尾部继续
  * （不重叠）；未闭合/残缺只推进到本 `![[` 之后，其后的合法嵌入照常命中。
  */
@@ -231,16 +266,10 @@ export function scanEmbedsInLine(line: string, base = 0): EmbedOccurrence[] {
     if (open < 0) {
       return out
     }
-    const prev = open > 0 ? line[open - 1] : ''
-    if (prev === '[' || prev === '!') {
-      at = open + 1 // 前置换过守卫字符，继续找下一处 ![[（不吞后续合法嵌入）
-      continue
-    }
-    const close = line.indexOf(']]', open + 3)
-    const inner = close >= 0 ? line.slice(open + 3, close) : null
-    if (inner !== null && !/[\[\]\n]/.test(inner) && parseWikilinkInner(inner, { embed: true }) !== null) {
-      out.push({ from: base + open, to: base + close + 2, inner })
-      at = close + 2 // 命中：后续扫描不与自身重叠
+    const hit = embedAtPosition(line, open, line.length, base)
+    if (hit) {
+      out.push(hit)
+      at = hit.to - base
       continue
     }
     // 未闭合/内部残缺/形态非法：推进到本 ![[ 之后（同双链扫描的容错语义）
@@ -285,8 +314,7 @@ export function embedAtCol(line: string, col: number): EmbedOccurrence | null {
 /**
  * 位置精确命中（#246 混排嵌入的 inline 渲染入口）：text[start..limit) 从
  * `![[` 起、到 `]]` 止恰好构成一个合法嵌入时返回该出现，否则 null。判定
- * 与 scanEmbedsInLine 逐字节同源（prev `[`/`!` 守卫、inner 禁 `[`/`]`/换
- * 行、parseWikilinkInner 同款降级）——两入口对同一文本的命中集合由
+ * 与 scanEmbedsInLine 逐字节同源（前置守卫、闭围栏和目标解析）——两入口对同一文本的命中集合由
  * wikilinkEmbed 对拍测试钉住，供 markdown-it inline 规则逐位置试探而不
  * 引入第二套形态学。base 缺省 0（返回值 from/to 为 start + base 语义）。
  */
@@ -303,12 +331,12 @@ export function embedAtPosition(text: string, start: number, limit: number, base
   if (prev === '[' || prev === '!') {
     return null // 前置守卫与 scanEmbedsInLine 一致（[![[x]] 链接域 / !! 双叹）
   }
-  const close = text.indexOf(']]', start + 3)
-  if (close < 0 || close + 2 > limit) {
+  const close = findWikilinkClose(text, start + 3, limit)
+  if (close < 0) {
     return null
   }
   const inner = text.slice(start + 3, close)
-  if (/[\[\]\n]/.test(inner) || parseWikilinkInner(inner, { embed: true }) === null) {
+  if (parseWikilinkInner(inner, { embed: true }) === null) {
     return null
   }
   return { from: base + start, to: base + close + 2, inner }

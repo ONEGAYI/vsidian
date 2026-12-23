@@ -336,6 +336,24 @@ describe('extractOutline：行内标记结构（#65 白名单透传）', () => {
 })
 
 describe('extractOutline：双链与链接（#65 纯文本降级）', () => {
+  it('普通方括号保留原文，只有行内链接和图片去掉目标', () => {
+    const items = extractOutline(text([
+      '## [fixed] ISSUE-005 数据[0] ![草稿]',
+      '## [P1] [Bug] [x] [文字][ref] [折叠][]',
+      '## [链接](目标.md) ![插图](图.png) [空目标]()',
+      '',
+      '[**重点**] 说明',
+      '---',
+    ].join('\n')))
+    expect(items.map(i => i.plainText)).toEqual([
+      '[fixed] ISSUE-005 数据[0] ![草稿]',
+      '[P1] [Bug] [x] [文字][ref] [折叠][]',
+      '链接 插图 空目标',
+      '[重点] 说明',
+    ])
+    expect(items[3]!.spans).toEqual([{ kind: 'strong', start: 1, end: 3 }])
+  })
+
   it('标题内 wikilink 显示别名纯文本（无别名显示路径或路径#标题）', () => {
     const items = extractOutline(text('# [[笔记|别名]] 双链\n'))
     expect(items[0]!.text).toBe('[[笔记|别名]] 双链')
@@ -346,7 +364,7 @@ describe('extractOutline：双链与链接（#65 纯文本降级）', () => {
 
   it('非法 wikilink（块引用/未闭合）按原文保留', () => {
     const items = extractOutline(text('# [[笔记^块]] 与 [[未闭合\n'))
-    expect(items[0]!.plainText).toBe('[笔记^块] 与 [[未闭合')
+    expect(items[0]!.plainText).toBe('[[笔记^块]] 与 [[未闭合')
     expect(items[0]!.spans).toEqual([])
   })
 
@@ -354,6 +372,17 @@ describe('extractOutline：双链与链接（#65 纯文本降级）', () => {
     const items = extractOutline(text('# [链接文字](https://example.com) 尾注\n'))
     expect(items[0]!.plainText).toBe('链接文字 尾注')
     expect(items[0]!.spans).toEqual([])
+  })
+
+  it('含空格路径的链接和图片与正文同样只显示标签，保留嵌套样式和代码字面量', () => {
+    const items = extractOutline(text(
+      '# [[A|甲]] [**设计**](文件 路径.md) ![图](图 1.png) [fixed] `[例](a b)`\n',
+    ))
+    expect(items[0]!.plainText).toBe('甲 设计 图 [fixed] [例](a b)')
+    expect(items[0]!.spans).toEqual([
+      { kind: 'strong', start: 2, end: 4 },
+      { kind: 'code', start: 15, end: 23 },
+    ])
   })
 
   it('链接文字内的行内标记仍解析（与 live 呈现一致）', () => {

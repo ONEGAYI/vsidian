@@ -20,7 +20,7 @@ import { LIST_INDENT_COLUMNS, listMarkerEndAt } from '../shared/listPrefix'
 import katexPlugin from '@vscode/markdown-it-katex'
 import { MATH_CLASS_NAMES, mathCrossesLinkLabel, scanMathInLine, singleDollarMathEnd, stripInlineTexTicks, type MathLinkRanges } from '../shared/math'
 import { GRAPHIC_LANG_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR, MERMAID_STATE_ATTR, isRenderedFenceInfo } from '../shared/mermaid'
-import { WIKILINK_CLASS_NAMES, embedAtPosition, parseWikilinkInner } from '../shared/wikilink'
+import { WIKILINK_CLASS_NAMES, embedAtPosition, parseWikilinkInner, wikilinkAtPosition } from '../shared/wikilink'
 import { imageSizeAttrs, splitAliasAndSize, type ImageSize } from '../shared/imageSize'
 import { IMAGE_SIZE_PCT_ATTR } from './imageResource'
 import { refEmbedTargetIsImage } from '../shared/refContent'
@@ -278,35 +278,18 @@ function renderMathInInlineHtml(html: string): string {
 /**
  * 双链 inline 规则（#11）：合法 `[[…]]` 渲染为 `<a class="vsidian-wikilink"
  * href="原文target">显示文字</a>`。与 live 装饰、宿主解析共用
- * shared/wikilink 形态学（三处语义逐字节一致）；嵌入 `![[…]]`、块引用 `^`、
+ * shared/wikilink 形态学（三处语义逐字节一致）；嵌入 `![[…]]`、
  * 残缺形态返回 false——markdown-it 按普通文本渲染，源码保真降级。
  * href 为 `|` 之前的原文（未 trim）：单击经 syncController 的事件委托上报
  * wikilink.activate，规范化在宿主侧。
  */
 function vsidianWikilinkInlineRule(state: StateInline, silent: boolean): boolean {
-  const src = state.src
-  const start = state.pos
-  if (start + 1 >= state.posMax || src.charCodeAt(start) !== 0x5b || src.charCodeAt(start + 1) !== 0x5b) {
-    return false
-  }
-  // 前置 !（嵌入）与前置 [（三连括号）不匹配：二期形态按原文降级
-  const prev = start > 0 ? src.charCodeAt(start - 1) : -1
-  if (prev === 0x21 /* ! */ || prev === 0x5b /* [ */) {
-    return false
-  }
-  const close = src.indexOf(']]', start + 2)
-  if (close < 0 || close + 2 > state.posMax) {
-    return false
-  }
-  const inner = src.slice(start + 2, close)
-  if (/[\[\]\n]/.test(inner)) {
-    return false
-  }
-  const parsed = parseWikilinkInner(inner)
-  if (!parsed) {
+  const hit = wikilinkAtPosition(state.src, state.pos, state.posMax)
+  if (!hit) {
     return false
   }
   if (!silent) {
+    const { inner, parsed } = hit
     const pipeAt = inner.indexOf('|')
     const target = pipeAt >= 0 ? inner.slice(0, pipeAt) : inner
     const open = state.push('link_open', 'a', 1)
@@ -318,7 +301,7 @@ function vsidianWikilinkInlineRule(state: StateInline, silent: boolean): boolean
     text.content = parsed.display
     state.push('link_close', 'a', -1)
   }
-  state.pos = close + 2
+  state.pos = hit.to
   return true
 }
 

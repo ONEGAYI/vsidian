@@ -148,6 +148,16 @@ describe('工具条装配（#68：布局与可访问性）', () => {
 })
 
 describe('搜索过滤与片段高亮（#68）', () => {
+  it('搜索 [fixed] 高亮完整标签，不匹配仅显示 fixed 的行内链接', () => {
+    const h = makeBridge()
+    const { c, parent } = mountPanel(h, '# **[fixed]** ISSUE-005\n# [fixed](目标.md) ISSUE-006')
+    const d = searchDom(parent)
+    c.handleHostMessage({ kind: 'outline.test.searchInput', text: '[fixed]' })
+    expect(d.hiddenIndices()).toEqual([1])
+    expect(d.texts()).toEqual(['[fixed] ISSUE-005', 'fixed ISSUE-006'])
+    expect(d.marksOf(0)).toEqual(['[fixed]'])
+  })
+
   it('输入即时生效：无关标题隐藏（hidden 类）、匹配路径祖先保留', () => {
     const h = makeBridge()
     const { c, parent } = mountPanel(h)

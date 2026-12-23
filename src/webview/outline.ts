@@ -17,9 +17,9 @@
 // 栈记类型、内容区间剥两端标记；双链 [[…]] 不在树中（外层括号是普通文
 // 本、内层被误判为快捷引用链接），按 live 同款行扫描形态学
 // （shared/wikilink 单一事实源）替换为显示文字且不解析内部标记；行内
-// 链接/图片只显示标题文字（URL 不透出，不可点），引用式链接（含
-// LinkLabel）与 live 一致按原文呈现；行内代码内不做双链替换（live 双链
-// 装饰同边界）。标记区间（spans）落在剥标记可见文本（plainText）坐标
+// 链接/图片只显示标题文字（URL 不透出，不可点），普通方括号和引用式
+// 链接与 live 一致按原文呈现；行内代码内不做链接替换。
+// 标记区间（spans）落在剥标记可见文本（plainText）坐标
 // 上，供渲染与搜索/无障碍口径复用；text 保留原文（重命名等编辑场景）。
 //
 // 本期（#66 起）：条目可点击跳转与常驻高亮（交互装配在 syncController，
@@ -31,12 +31,14 @@ import type { SyntaxNode, Tree } from '@lezer/common'
 import type { OutlineSpanInfo, OutlineSpanKind } from '../shared/protocol'
 import type { OutlineSearchRange } from './outlineSearch'
 import { bindLocale, bindLocaleAttrs, bindLocaleFnAttrs } from './localeDom'
+import { scanLooseLinksInLine } from '../shared/looseLink'
 import { parseWikilinkInner, scanWikilinksInLine } from '../shared/wikilink'
 import {
   docInput,
   frontmatterHeadText,
   frontmatterRange,
   headingLevelOf,
+  inlineLinkLabelMarks,
   markdownTreeParser,
   visitRange,
 } from '../shared/markdownDoc'
@@ -133,8 +135,8 @@ const SPAN_KIND_BY_NODE: Record<string, OutlineSpanKind> = {
   Highlight: 'highlight',
 }
 
-/** 双链替换出现（doc 坐标；display = 别名 ?? 路径(#标题)） */
-interface WikilinkSubst {
+/** 行扫描替换（doc 坐标）：双链替换成显示文字；宽松链接的标记和目标替换为空串。 */
+interface LinkSubst {
   from: number
   to: number
   display: string
@@ -170,27 +172,27 @@ function stripAtxClosing(raw: string): string {
 
 /**
  * 剥标记可见文本的增量构建器：按 doc 顺序入列文本段（每段携带打开中的
- * 标记栈，外→内），双链替换只发生一次（wikiIdx 单调推进）且替换文本不
+ * 标记栈，外→内），链接替换只发生一次（substIdx 单调推进）且替换文本不
  * 带标记（栈为空入列——与 live 整体替换 widget 的呈现一致）。换行归一
  * 为空格（1:1 保长，与 text 字段的 Setext 归一同口径）。
  */
 class PlainTextCollector {
   private readonly segments: Array<{ text: string; kinds: readonly OutlineSpanKind[] }> = []
   private plain = ''
-  private wikiIdx = 0
-  /** 已替换双链的结束位置（单调；跳过被替换区间内的原文） */
+  private substIdx = 0
+  /** 已替换区间的结束位置（单调；跳过被替换区间内的原文） */
   private consumedTo = 0
 
   constructor(
     private readonly doc: Text,
-    private readonly wikis: readonly WikilinkSubst[],
+    private readonly substitutions: readonly LinkSubst[],
   ) {}
 
   get plainText(): string {
     return this.plain
   }
 
-  /** [from,to) 原文入列；subst 时先做双链替换（行内代码内 subst=false）。
+  /** [from,to) 原文入列；subst 时先做链接替换（行内代码内 subst=false）。
    *  替换文字以无标记段入列（外层标记栈不延续——与 live 整体替换 widget
    *  一致：字面部分与替换部分各自成段，span 自然裁剪） */
   pushRange(from: number, to: number, kinds: readonly OutlineSpanKind[], subst: boolean): void {
@@ -198,26 +200,24 @@ class PlainTextCollector {
       return
     }
     let pos = from
-    if (subst && this.wikis.length > 0) {
-      // 越过已替换区间（跳过的节点留下的区间起点可能落在已消费双链内）
-      while (this.wikiIdx < this.wikis.length && this.wikis[this.wikiIdx]!.to <= pos) {
-        this.wikiIdx += 1
-      }
-      if (pos < this.consumedTo) {
-        pos = Math.min(to, this.consumedTo)
-      }
-      while (this.wikiIdx < this.wikis.length) {
-        const w = this.wikis[this.wikiIdx]!
-        if (w.from >= to) {
+    if (subst && this.substitutions.length > 0) {
+      pos = Math.max(pos, this.consumedTo)
+      while (this.substIdx < this.substitutions.length) {
+        const sub = this.substitutions[this.substIdx]!
+        if (sub.from >= to) {
           break
         }
-        if (w.from > pos) {
-          this.pushSegment(this.normalized(pos, w.from), kinds)
+        this.substIdx += 1
+        // 已跳过的源码（如行内代码）或目标路径内的双链不再替换。
+        if (sub.to <= pos || sub.from < this.consumedTo) {
+          continue
         }
-        this.pushSegment(w.display.replace(/\n/g, ' '), [])
-        pos = Math.max(pos, w.to)
-        this.consumedTo = Math.max(this.consumedTo, w.to)
-        this.wikiIdx += 1
+        if (sub.from > pos) {
+          this.pushSegment(this.normalized(pos, sub.from), kinds)
+        }
+        this.pushSegment(sub.display, [])
+        pos = sub.to
+        this.consumedTo = sub.to
       }
     }
     if (pos < to) {
@@ -255,16 +255,21 @@ class PlainTextCollector {
     return out
   }
 
-  /** 区间完整落在某双链替换内（该区间内的树节点不单独贡献文本） */
-  insideWikilink(from: number, to: number): boolean {
-    return this.wikis.some((w) => w.from <= from && to <= w.to)
+  /** 已由替换覆盖的节点（如双链内的 Link、链接目标内的标记）不单独贡献文本。 */
+  insideSubstitution(from: number, to: number): boolean {
+    if (to <= this.consumedTo) {
+      return true
+    }
+    // 按源码顺序遍历，只需检查下一处尚未消费的替换。
+    const next = this.substitutions[this.substIdx]
+    return next !== undefined && next.from <= from && to <= next.to
   }
 }
 
-/** 白名单/链接节点的标记名集合（内容区间 = 首、末标记之间） */
+/** 白名单节点的标记名集合（内容区间 = 首、末标记之间） */
 const MARK_NAMES = /^(EmphasisMark|CodeMark|StrikethroughMark|HighlightMark)$/
 
-/** 白名单节点（或 Link/Image）首末标记之间的内容区间，clamp 到 [from,to] */
+/** 白名单节点首末标记之间的内容区间，clamp 到 [from,to] */
 function markedContentRange(node: SyntaxNode, from: number, to: number): { from: number; to: number } {
   let first: SyntaxNode | null = null
   let last: SyntaxNode | null = null
@@ -281,32 +286,10 @@ function markedContentRange(node: SyntaxNode, from: number, to: number): { from:
   return cFrom < cTo ? { from: cFrom, to: cTo } : { from: cFrom, to: cFrom }
 }
 
-/** 行内链接/图片的标题文字区间：首个 LinkMark 之后到第二个 LinkMark 之前
- *  （图片首标记为 `![`；标题可为无子节点的 gap——由区间遍历补齐）。
- *  引用式链接（含 LinkLabel 子节点）返回 null（按原文呈现，与 live 一致） */
-function linkTitleRange(node: SyntaxNode): { from: number; to: number } | null {
-  let first: SyntaxNode | null = null
-  let second: SyntaxNode | null = null
-  for (let c = node.firstChild; c; c = c.nextSibling) {
-    if (c.name === 'LinkLabel') {
-      return null
-    }
-    if (c.name === 'LinkMark' && !first) {
-      first = c
-    } else if (c.name === 'LinkMark' && !second) {
-      second = c
-    }
-  }
-  if (!first || !second || second.from < first.to) {
-    return null
-  }
-  return { from: first.to, to: second.from }
-}
-
 /**
  * 标题内容区间的行内结构遍历（gap 感知：lezer 树不为纯文本建叶节点，
  * 子节点之间的空隙按原文入列），结果写入 collector。kinds 为打开中的
- * 标记栈（外→内）；subst=false 时不做双链替换（行内代码内）。
+ * 标记栈（外→内）；subst=false 时不做链接替换（行内代码内）。
  */
 function collectInline(
   doc: Text,
@@ -319,7 +302,8 @@ function collectInline(
 ): void {
   let pos = from
   for (let child = node.firstChild; child; child = child.nextSibling) {
-    if (child.to <= from || child.from >= to) {
+    // 真链接已限定到标签内部；其余括号随原文空隙一起收集，不拆散 **[fixed]** 的样式和高亮。
+    if (child.to <= from || child.from >= to || child.name === 'LinkMark') {
       continue
     }
     const lo = Math.max(child.from, from)
@@ -350,41 +334,37 @@ function collectInlineNode(
   collector: PlainTextCollector,
   kinds: readonly OutlineSpanKind[],
 ): void {
-  // 完整落在双链替换内的节点（如 [[…]] 内层被误判的快捷引用 Link）不
-  // 单独贡献文本——替换文字已由区间统一入列
-  if (collector.insideWikilink(node.from, node.to)) {
+  if (collector.insideSubstitution(node.from, node.to)) {
     return
   }
   const spanKind = SPAN_KIND_BY_NODE[node.name]
   if (spanKind) {
     const content = markedContentRange(node, from, to)
-    // 行内代码内容是字面文本：不做双链替换（live 装饰同边界）
+    // 行内代码内容是字面文本：不做链接替换（live 装饰同边界）
     collectInline(doc, node, content.from, content.to, collector, [...kinds, spanKind], node.name !== 'InlineCode')
     return
   }
   if (node.name === 'Link' || node.name === 'Image') {
     // 标题文字纯文本降级：URL/标题部分不透出，不可点；文字内的嵌套标记
     // 仍解析（live 视图对链接文字内的行内 span 照常装饰，两侧一致）
-    const title = linkTitleRange(node)
-    if (title) {
-      collectInline(doc, node, title.from, title.to, collector, kinds, true)
+    const label = inlineLinkLabelMarks(node, doc)
+    if (label) {
+      collectInline(doc, node, label.opener.to, label.closer.from, collector, kinds, true)
       return
     }
-    collectInline(doc, node, from, to, collector, kinds, true)
-    return
   }
   if (node.firstChild) {
     collectInline(doc, node, from, to, collector, kinds, true)
     return
   }
-  // 叶子（Text/Escape/URL/LinkMark 等）：原样入列（未白名单的语法按
+  // 叶子（Text/Escape/URL 等）：原样入列（未白名单的语法按
   // 源码呈现，与 live 的局部降级语义一致）
   collector.pushRange(from, to, kinds, true)
 }
 
-/** 标题内容区间的双链出现预扫描（live 同款形态学；只取内容区间内的） */
-function scanHeadingWikilinks(doc: Text, from: number, to: number): WikilinkSubst[] {
-  const out: WikilinkSubst[] = []
+/** 与 live 共用行扫描规则，只处理标题内容区间内的链接。 */
+function scanHeadingLinks(doc: Text, from: number, to: number): LinkSubst[] {
+  const out: LinkSubst[] = []
   let pos = from
   while (pos < to) {
     const line = doc.lineAt(pos)
@@ -395,9 +375,16 @@ function scanHeadingWikilinks(doc: Text, from: number, to: number): WikilinkSubs
         out.push({ from: occ.from, to: occ.to, display: parseWikilinkInner(occ.inner)!.display })
       }
     }
+    // 含空格路径的链接在语法树中只有标签。仅隐藏首尾，标签里的样式仍由树处理。
+    for (const link of scanLooseLinksInLine(lineText, line.from)) {
+      if (link.from >= from && link.to <= to) {
+        out.push({ from: link.from, to: link.labelFrom, display: '' })
+        out.push({ from: link.labelTo, to: link.to, display: '' })
+      }
+    }
     pos = line.to + 1
   }
-  return out
+  return out.sort((a, b) => a.from - b.from)
 }
 
 /**
@@ -453,7 +440,7 @@ export function extractOutline(doc: Text, tree?: Tree): OutlineItem[] {
       // 退化为内容结束位置所在行行尾）
       headingTo = mark ? doc.line(underlineLine).to : doc.lineAt(Math.max(0, node.to)).to
     }
-    const collector = new PlainTextCollector(doc, scanHeadingWikilinks(doc, contentFrom, contentEnd))
+    const collector = new PlainTextCollector(doc, scanHeadingLinks(doc, contentFrom, contentEnd))
     collectInline(doc, node, contentFrom, contentEnd, collector, [], true)
     items.push({
       level,

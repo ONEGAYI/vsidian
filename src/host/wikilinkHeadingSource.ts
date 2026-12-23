@@ -107,7 +107,7 @@ export async function queryWikilinkHeadings(
   // 省略文件名（本文件锚点）→ alias 空串：确认写回不补文件名默认别名
   // （`[[#标题]]` 直接成立）；显式写出的目标（含显式自引）仍按文件名补
   const alias = selfAnchor ? '' : defaultAliasOf(path.basename(targetFsPath), 'markdown')
-  // F5：标题写回语法往返校验——含 | / # / ^ / [ / ] 的标题经确认写回后
+  // F5：标题写回语法往返校验——含 | / # / ^、残缺括号或嵌套双链的标题经确认写回后
   // 引用静默损坏或表格格内裂格（`[[t#标题]]` 解析不回同一标题），不入
   // 候选列表（与文件候选 insertPath 往返失败丢弃同口径）
   const items = filterWikilinkHeadings(enumerateAtxHeadings(doc.text), query)
