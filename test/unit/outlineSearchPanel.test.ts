@@ -148,6 +148,15 @@ describe('工具条装配（#68：布局与可访问性）', () => {
 })
 
 describe('搜索过滤与片段高亮（#68）', () => {
+  it('宽松链接的目标不可搜，转义后的字面文本可完整搜索和高亮', () => {
+    const h = makeBridge()
+    const { c, parent } = mountPanel(h, '# \\[x](a b.md)\n# [x](a b.md)')
+    const d = searchDom(parent)
+    c.handleHostMessage({ kind: 'outline.test.searchInput', text: '[x](a b.md)' })
+    expect(d.hiddenIndices()).toEqual([1])
+    expect(d.marksOf(0)).toEqual(['[x](a b.md)'])
+  })
+
   it('搜索 [fixed] 高亮完整标签，不匹配仅显示 fixed 的行内链接', () => {
     const h = makeBridge()
     const { c, parent } = mountPanel(h, '# **[fixed]** ISSUE-005\n# [fixed](目标.md) ISSUE-006')

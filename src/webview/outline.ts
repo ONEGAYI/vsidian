@@ -31,6 +31,7 @@ import type { SyntaxNode, Tree } from '@lezer/common'
 import type { OutlineSpanInfo, OutlineSpanKind } from '../shared/protocol'
 import type { OutlineSearchRange } from './outlineSearch'
 import { bindLocale, bindLocaleAttrs, bindLocaleFnAttrs } from './localeDom'
+import { inlineHtmlFragmentsOfTree } from '../shared/htmlInline'
 import { scanLooseLinksInLine } from '../shared/looseLink'
 import { parseWikilinkInner, scanWikilinksInLine } from '../shared/wikilink'
 import {
@@ -40,6 +41,8 @@ import {
   headingLevelOf,
   inlineLinkLabelMarks,
   markdownTreeParser,
+  scanMathInMarkdownLine,
+  type SourceRange,
   visitRange,
 } from '../shared/markdownDoc'
 
@@ -363,8 +366,9 @@ function collectInlineNode(
 }
 
 /** 与 live 共用行扫描规则，只处理标题内容区间内的链接。 */
-function scanHeadingLinks(doc: Text, from: number, to: number): LinkSubst[] {
+function scanHeadingLinks(doc: Text, tree: Tree, fm: SourceRange | null, from: number, to: number): LinkSubst[] {
   const out: LinkSubst[] = []
+  let html: ReturnType<typeof inlineHtmlFragmentsOfTree> | undefined
   let pos = from
   while (pos < to) {
     const line = doc.lineAt(pos)
@@ -375,12 +379,27 @@ function scanHeadingLinks(doc: Text, from: number, to: number): LinkSubst[] {
         out.push({ from: occ.from, to: occ.to, display: parseWikilinkInner(occ.inner)!.display })
       }
     }
-    // 含空格路径的链接在语法树中只有标签。仅隐藏首尾，标签里的样式仍由树处理。
-    for (const link of scanLooseLinksInLine(lineText, line.from)) {
-      if (link.from >= from && link.to <= to) {
-        out.push({ from: link.from, to: link.labelFrom, display: '' })
-        out.push({ from: link.labelTo, to: link.to, display: '' })
+    let math: ReturnType<typeof scanMathInMarkdownLine> | undefined
+    const links = scanLooseLinksInLine(lineText, line.from, start => {
+      // 含空格路径在树中只留下标签；紧跟 [fixed] 时可能是第二组 LinkLabel。
+      // 转义、代码、属性和注释中的字面括号不是标签起点。
+      const marker = tree.resolveInner(start, 1)
+      if (start < from || marker.from !== start || (marker.name !== 'LinkMark' && marker.name !== 'LinkLabel')) return false
+      // Lezer 仍会在完整 HTML 元素和公式内部产生 Link 节点，按正文实际消费的范围排除。
+      const contains = (r: { from: number; to: number }) => r.from <= start && start < r.to
+      if (lineText.includes('<')) {
+        html ??= inlineHtmlFragmentsOfTree(tree, doc, from, to)
+        if (html.some(contains)) return false
       }
+      if (lineText.includes('$')) {
+        math ??= scanMathInMarkdownLine(lineText, line.from, { doc, tree, fm })
+        if (math.some(contains)) return false
+      }
+      return true
+    })
+    for (const link of links) {
+      out.push({ from: link.from, to: link.labelFrom, display: '' })
+      out.push({ from: link.labelTo, to: link.to, display: '' })
     }
     pos = line.to + 1
   }
@@ -440,7 +459,7 @@ export function extractOutline(doc: Text, tree?: Tree): OutlineItem[] {
       // 退化为内容结束位置所在行行尾）
       headingTo = mark ? doc.line(underlineLine).to : doc.lineAt(Math.max(0, node.to)).to
     }
-    const collector = new PlainTextCollector(doc, scanHeadingLinks(doc, contentFrom, contentEnd))
+    const collector = new PlainTextCollector(doc, scanHeadingLinks(doc, parsed, fm, contentFrom, contentEnd))
     collectInline(doc, node, contentFrom, contentEnd, collector, [], true)
     items.push({
       level,

@@ -142,6 +142,17 @@ describe('parseLooseLinkAt：单点解析', () => {
 })
 
 describe('scanLooseLinksInLine / looseLinkAtCol：单行扫描与定位', () => {
+  it('宽松链接和图片按起点前连续反斜杠的奇偶性判定转义，点击命中与扫描一致', () => {
+    for (const prefix of ['[', '![']) {
+      for (const n of [1, 2, 3, 4]) {
+        const line = '\\'.repeat(n) + prefix + '标签](a b.md)'
+        const hits = scanLooseLinksInLine(line)
+        expect(hits.length, line).toBe(n % 2 === 0 ? 1 : 0)
+        expect(looseLinkAtCol(line, line.indexOf('标签'))).toEqual(hits[0] ?? null)
+      }
+    }
+  })
+
   it('一行内多个出现（链接与图片混合）互不重叠、base 偏移正确', () => {
     const line = '前 [甲](one two.md) 中 ![乙](three four.png) 后'
     const hits = scanLooseLinksInLine(line)

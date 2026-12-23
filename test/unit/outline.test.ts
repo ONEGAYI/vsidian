@@ -385,6 +385,26 @@ describe('extractOutline：双链与链接（#65 纯文本降级）', () => {
     ])
   })
 
+  it('宽松链接只在可解析的标题正文中替换，不改写转义文本、HTML 属性、元素内容或注释', () => {
+    const literal = '<span title="[x](a b.md)">![例](图 1.png)</span> <!-- [y](c d.md) -->'
+    const items = extractOutline(text([
+      '# \\[x](a b.md)',
+      '# [x](a b.md)',
+      '# \\\\[x](a b.md)',
+      '# ' + literal + ' [外部](另 一篇.md)',
+      '# $[x](a b.md)$ 与 [fixed][说明](a b.md)',
+      '# \\[例](参见 [说明](a b.md))',
+    ].join('\n')))
+    expect(items.map(i => i.plainText)).toEqual([
+      '\\[x](a b.md)',
+      'x',
+      '\\\\x',
+      literal + ' 外部',
+      '$[x](a b.md)$ 与 [fixed]说明',
+      '\\[例](参见 说明)',
+    ])
+  })
+
   it('链接文字内的行内标记仍解析（与 live 呈现一致）', () => {
     const items = extractOutline(text('# [**粗链接**](https://e.com) 尾\n'))
     expect(items[0]!.plainText).toBe('粗链接 尾')

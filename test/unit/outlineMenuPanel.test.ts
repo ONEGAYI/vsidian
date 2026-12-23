@@ -255,6 +255,15 @@ describe('复制五项（经宿主剪贴板消息桥）', () => {
     expect(h.sent).toContainEqual({ kind: 'clipboard.write', text: '重点 标题' })
   })
 
+  it('复制标题区分转义的字面文本与真正的宽松链接', () => {
+    const h = makeBridge()
+    const { parent } = mountMenu(h, '# \\[x](a b.md) 与 [x](a b.md)')
+    openAndClick(parent, 0, 'copyHeading')
+    expect(h.sent.filter(m => m.kind === 'clipboard.write')).toEqual([
+      { kind: 'clipboard.write', text: '\\[x](a b.md) 与 x' },
+    ])
+  })
+
   it('复制标题、同级和子级保留字面方括号，行内链接只复制显示文字', () => {
     const h = makeBridge()
     const { parent } = mountMenu(h, '# [fixed] **问题**\n## 数据[0]\n# [TODO] [说明](目标.md)')
