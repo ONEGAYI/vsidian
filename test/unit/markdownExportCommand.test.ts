@@ -212,6 +212,22 @@ it('嵌入表格按已绑定的来源另存，保护父笔记和来源笔记，�
   expect(state.writeTable).toHaveBeenCalledWith(target, Buffer.from('body'))
 })
 
+it.each([
+  ['解绑', undefined],
+  ['改绑到另一篇笔记', Uri.file('/vault/C.md')],
+] as const)('嵌入表格等待另存为期间%s，返回保存路径后不写出旧内容', async (_, next) => {
+  let source: Uri | undefined = Uri.file('/vault/B.md')
+  const save = createTableExportPort(Uri.file('/vault/A.md'), id => id === 'port-B' ? source : undefined)
+  state.pick.mockImplementationOnce(async () => {
+    source = next
+    return Uri.file('/vault/out.csv')
+  })
+  await save('csv', 'old,table', 'port-B')
+  expect(state.pick).toHaveBeenCalledTimes(1)
+  expect(state.writeTable).not.toHaveBeenCalled()
+  expect(state.error).not.toHaveBeenCalled()
+})
+
 it('表格另存保留远端 URI 与中文，取消和源文同路径都不覆盖笔记', async () => {
   const src = new TestUri('/vault/示例.md', 'vscode-remote', 'ssh-remote+test')
   const save = createTableExportPort(src as unknown as Uri, () => undefined)

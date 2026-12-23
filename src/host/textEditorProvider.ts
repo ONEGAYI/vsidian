@@ -553,6 +553,11 @@ export function createTableExportPort(
         filters: { [format === 'md' ? 'Markdown' : format.toUpperCase()]: [format] },
       })
       if (!target) return
+      // 另存为对话框打开期间，嵌入可能已被回收或切换到另一篇笔记。
+      if (sourcePortId !== undefined) {
+        const current = resolveSource(sourcePortId)
+        if (!current || !isSameDocUri(current, uri)) return
+      }
       if (isSameDocUri(target, uri) || isSameDocUri(target, panelUri)) {
         void vscode.window.showErrorMessage(t('contextMenu.tableExportSource'))
         return
