@@ -2,6 +2,7 @@ import type { ReadingBlock } from './readingBlocks'
 import type { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { readingCaret, readingOffset, serializeReadingSelection, type ReadingVisibility } from './readingSelectionSerialize'
 import { VirtualSelection, type DomCaret } from './virtualSelection'
+import { readingBlockKey } from './readingViewport'
 
 const ACTIVE = 'vsidian-reading-logical-selection'
 
@@ -26,7 +27,37 @@ export class ReadingLogicalSelection extends VirtualSelection<Point> {
     // 表格矩形格区活跃时由 ReadingTableSelection 持有，离屏按表格契约清除，不劫持为线性逻辑选区。
     if (this.root.querySelector('.vsidian-reading-table-region-active')) return
     super.beforeRecycle(leaving)
-    if (this.active) this.root.classList.add(ACTIVE)
+  }
+
+  protected override activate(points: { anchor: Point; head: Point }): void {
+    super.activate(points)
+    this.root.classList.add(ACTIVE)
+  }
+
+  protected override ownsMenu(target: EventTarget | null): boolean {
+    return target instanceof Element && !!target.closest('[data-vsidian-body-menu="reading"]') &&
+      !this.root.closest('.vsidian-embed-card, .vsidian-hover-popup')
+  }
+
+  /** 仅捕获值坐标，不把窗口内的原生投影误作完整选区，不在打开菜单时序列化。 */
+  captureCopy() {
+    if (!this.active && this.root.ownerDocument.getSelection()?.isCollapsed) return null
+    const points = this.orderedPoints()
+    if (!points) return null
+    const blocks = this.blocks()
+    const visibility = this.visibility()
+    return () => serializeReadingSelection(blocks, points.from, points.to, visibility)
+  }
+
+  selectAll(): void {
+    const blocks = this.blocks()
+    const first = blocks[0], last = blocks.at(-1)
+    if (!first || !last) return
+    this.activate({
+      anchor: { version: this.version, srcStart: readingBlockKey(first), offset: 0 },
+      head: { version: this.version, srcStart: readingBlockKey(last), offset: Infinity },
+    })
+    this.refresh()
   }
 
   override clear(): void {

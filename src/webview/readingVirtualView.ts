@@ -20,6 +20,7 @@
 //   变化后实测回填 + 滚动锚定（视口顶块的顶部位置变化平移 scrollTop，
 //   保持源位置锚点稳定）
 import { ReadingLogicalSelection } from './readingLogicalSelection'
+import { serializeReadingSelection } from './readingSelectionSerialize'
 import { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { MERMAID_STATE_ATTR } from '../shared/mermaid'
 import { splitReadingBlocks, type ReadingBlock } from './readingBlocks'
@@ -473,6 +474,37 @@ export class VirtualReadingView {
   }
 
   selectionPaint(): { visibleRects: number } | undefined { return this.selection?.paint() }
+
+  captureSelectionCopy() { return this.selection?.captureCopy() ?? null }
+
+  selectAll(): void { this.selection?.selectAll() }
+
+  headingSection(start: number) {
+    const span = this.foldSpanByStart.get(start)
+    if (!span) return null
+    const toggle = this.onFoldToggle
+    const blocks = this.allBlocks
+    const end = span.hideTo
+    return {
+      end, folded: this.foldedKeys.has(start), toggle: toggle && (() => toggle(start)),
+      // 显式复制整节包括折叠内容，与只复制可见文字的手动选区不同；不展开也不挂载。
+      read: () => serializeReadingSelection(blocks, { srcStart: start, offset: 0 }, { srcStart: end, offset: 0 }),
+    }
+  }
+
+  /** 同一围栏可能只挂载了中间的几片。用解析模型确定完整源码和正文边界。 */
+  codeFenceAt(start: number) {
+    const fence = this.blocksByKey.get(start)?.codeContext?.fence
+    if (!fence) return null
+    const first = blockIndexForOffset(this.allBlocks, fence.from - 1)!
+    const last = blockIndexForOffset(this.allBlocks, fence.to)!
+    const tail = this.allBlocks[last + 1]
+    return {
+      start: this.allBlocks[first]!.start,
+      end: tail?.codeContext?.fence === fence ? tail.end : this.allBlocks[last]!.end,
+      fence,
+    }
+  }
 
   clearSelection(): void { this.selection?.invalidate() }
 

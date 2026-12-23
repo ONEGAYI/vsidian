@@ -159,6 +159,12 @@ export function locateImageOccurrence(doc: string, rawSrc: string): boolean {
 
 /** 导出请求序号（会话面板内自增；sessionId/docUri 由装配层补齐） */
 let exportReqSeq = 0
+
+/** 阅读正文与图片弹窗共用宿主导出通道；网络图片不经本地另存为。 */
+export function exportReadingImage(src: string): void {
+  if (!context || context.isDirectSrc(src)) return
+  context.sendExport({ reqId: ++exportReqSeq, src, fileName: suggestImageExportFileName(src) })
+}
 let workspaceImageRefreshSeq = 0
 
 interface ImagePopupState {

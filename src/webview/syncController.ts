@@ -385,6 +385,12 @@ import {
   outlineStructuralExpand,
 } from './outlineMenu'
 import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom, replaceSubmenuItems } from './contextMenuDom'
+import { avoidMenuTarget, indexActions, renderActions, type LiveMenuInput, type MenuAction, type MenuServices } from './contextActions'
+import { readingActions } from './readingContextMenu'
+import { readingMediaActions } from './readingMediaMenu'
+import { liveMenuPlan, menuDocumentLines } from './liveContextMenu'
+import { mountMenuPreview } from './contextMenuPreview'
+import { caretFromPoint } from './readingDragScrollSelection'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
 import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkResultState, registerWikilinkSuggestions } from './wikilinkSuggest'
 import { AddonSuggestionRegistry } from './addonSuggestions'
@@ -419,13 +425,12 @@ import {
   standaloneBlockIdAfterBlock,
   standaloneBlockIdOf,
 } from '../shared/blockId'
-import { parseTableDelimiter, quoteDepthOfLine, tableRowCellsForColumns } from '../shared/tableCells'
+import { containerPrefixLen, parseTableDelimiter, quoteDepthOfLine, tableRowCellsForColumns } from '../shared/tableCells'
 import { wasArbitrated } from './suggestionKeyboard'
 import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 import { hasCopyableTableRegion, runCreateTable, runTableEdit, runTableEditAt, selectedTableRegionMarkdown, tableRowsAt } from './tableEditing'
 import { planTableRegionDelete, serializeTableRegion, type TableRegion } from './tableRegion'
 import { planTableQuoteLevel } from './tableStructure'
-import { frontmatterRange } from '../shared/markdownDoc'
 import {
   outlineChangesOrdered,
   outlineCopyText,
@@ -647,14 +652,6 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
 type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean; pos: number }
-
-/** 菜单命中与块 id 查重共用正文起点，避免 YAML 多行值里的围栏吞掉正文。 */
-function menuDocumentLines(doc: Text): { lines: string[]; bodyStart: number } {
-  const text = doc.toString()
-  const fm = frontmatterRange(text)
-  // CM6 行号从 1 开始，头区末行号即下一行的 0-based 索引。
-  return { lines: text.split('\n'), bodyStart: fm ? doc.lineAt(fm.end).number : 0 }
-}
 
 type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'graphicOps' }>['command']
 const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
@@ -1040,6 +1037,9 @@ export class WebviewSyncController {
   // ---- 正文统一右键菜单状态（#183 全域接管；blockMenu 已退役并入）----
   /** 当前打开的统一菜单容器（挂 document.body，fixed 定位；undefined = 未打开） */
   private contextMenuEl: HTMLElement | undefined
+  private clearMenuPreview?: () => void
+  private menuActions = new Map<string, MenuAction>()
+  private liveMenuInput?: LiveMenuInput
   /** 菜单目标快照（块区间 + 命中行标题；块链接两项的命令分派对象） */
   private contextMenuTarget: ContextMenuBlockTarget | null = null
   /** 打开菜单时的完整判定快照（#436 执行期通道：场景命中负载——表格/链接/
@@ -1609,6 +1609,10 @@ export class WebviewSyncController {
     setLiveEmbedCards(this.embedCards)
     const tableSelection = new ReadingTableSelection(this.readingContainer, () => this.view!.state.doc.toString())
     this.readingTableSelection = tableSelection
+    this.readingContainer.addEventListener('contextmenu', event => {
+      if (event.defaultPrevented || !(event.target instanceof Element)) return
+      if (this.openReadingMenu(event.target, event.clientX, event.clientY)) event.preventDefault()
+    })
     const horizontalScroll = new ReadingHorizontalScroll(this.readingContainer)
     this.readingHorizontalScroll = horizontalScroll
     const tableLayout = new ReadingTableLayout(horizontalScroll)
@@ -2242,6 +2246,14 @@ export class WebviewSyncController {
         }
         if (!update.docChanged) {
           return
+        }
+        // 右键位置与复制内容属于打开时的文档。离开 CM 更新周期再还焦，
+        // 仅撤下当次正文菜单，不波及刚打开的新菜单或文件栏。
+        const menu = this.contextMenuEl
+        if (menu?.dataset.vsidianBodyMenu && (!this.contextMenuView || this.contextMenuView === update.view)) {
+          queueMicrotask(() => {
+            if (this.contextMenuEl === menu) this.closeContextMenu()
+          })
         }
         // 查找会话的匹配失效（#14）：文档变化后标记过期，微任务中重算并
         // 刷新（updateListener 内不可同步 dispatch；纯 effect 事务零写回）
@@ -4112,6 +4124,13 @@ export class WebviewSyncController {
         if (!view) {
           break
         }
+        if (this.viewMode === 'reading') {
+          const blocks = this.readingContainer?.querySelectorAll<HTMLElement>('.vsidian-reading-block[data-vsidian-src-start]')
+          const block = Array.from(blocks ?? []).find(el => Number(el.dataset.vsidianSrcStart) <= message.pos &&
+            message.pos < Number(el.dataset.vsidianSrcEnd))
+          if (block) this.openReadingMenu(block.querySelector('th, td') ?? block, 24, 24)
+          break
+        }
         const snapshot = this.contextSnapshotAt(view, message.pos)
         if (snapshot) {
           this.openContextMenu(snapshot, 24, 24, view)
@@ -5063,7 +5082,7 @@ export class WebviewSyncController {
 
   /** 切换入口（宿主 view.mode.set 消息驱动；#38 起由宿主标题栏三态命令
    *  与命令面板命令编排，webview 工具栏已移除） */
-  private setViewMode(target: 'live' | 'reading' | 'toggle'): void {
+  private setViewMode(target: 'live' | 'reading' | 'toggle', editPos?: number): void {
     this.keybindingRouter.cancel()
     // #238 切换模式 = 离开 Live 编辑域，选词会话结束（选项条淡出）
     this.endOccurrenceSession()
@@ -5081,19 +5100,19 @@ export class WebviewSyncController {
     // review-loops B3：命令面板切模式不经鼠标路径（无 pointercancel），
     // 拖拽会话若残留会跨模式存活（落点判定随视图重算漂移）——统一取消
     this.cancelOutlineDrag()
-    // #69/#183：右键菜单（大纲与正文统一菜单）不跨模式存活——阅读只读不接管
+    // #69/#183：右键菜单（大纲与正文统一菜单）不跨模式存活
     this.closeOutlineMenu()
     this.closeContextMenu()
     // #140 Popover 改版：属性编辑浮层仅服务 live 表格卡片，切到阅读即关
     closeFmPopover()
     if (this.view) selectTableRegion(this.view, null)
-    this.activateView(next)
+    this.activateView(next, editPos)
     // 宿主用主动回报更新模式缓存，也可能将它作为 view.state.request 后的首份新快照。
     // 等正文和锚点同步切换完再回报，避免新模式携带空的或上次挂载的阅读正文。
     if (this.sessionId) this.reportViewState()
   }
 
-  private activateView(next: ViewMode): void {
+  private activateView(next: ViewMode, editPos?: number): void {
     if (next === 'reading') {
       // 在选定内容中查找是 live 选区语义（阅读只读无选区交互）：进入即复位
       if (this.findInSelection) {
@@ -5141,7 +5160,9 @@ export class WebviewSyncController {
     }
     // reading → live：源码位置锚点 = modeAnchor（用户滚动经 scroll 监听
     // 更新；进入/定位时规范化），非滚动百分比
-    if (this.readingView && this.modeAnchor !== null) {
+    if (editPos !== undefined) {
+      this.modeAnchor = this.clampToDoc(editPos)
+    } else if (this.readingView && this.modeAnchor !== null) {
       const mapped = this.readingView.anchorStartFor(this.clampToDoc(this.modeAnchor))
       if (mapped !== null) {
         this.modeAnchor = mapped
@@ -5156,7 +5177,7 @@ export class WebviewSyncController {
       pauseHtmlMedia(this.readingContainer)
     }
     this.applyModeDom('live')
-    if (readingHadFocus) this.view?.focus()
+    if (readingHadFocus || editPos !== undefined) this.view?.focus()
     // 恢复光标到锚点并滚动到视口中部；事务不带 changes → 不产生编辑历史
     const pos = this.clampToDoc(this.modeAnchor ?? 0)
     // T04（#415）落点展开：modeAnchor 落在折叠隐藏区内时（阅读期间滚动/
@@ -8668,11 +8689,100 @@ export class WebviewSyncController {
   // ---- 正文统一右键菜单（#183 Live 全域接管；blockMenu #162 已退役并入）----
   // 内核与描述符表是纯函数（shared/contextMenu.ts）；DOM 装配在
   // contextMenuDom.ts。全域接管：空行、普通文本、选区、表格行、围栏代码
-  // 内、图形块上均弹统一菜单；frontmatter 头区与阅读态不接管（透传原生
-  // 菜单）。安全降级矩阵由注册表谓词承载（zone 判定 → 结构敏感区写操作
+  // 内、图形块上均弹统一菜单；阅读正文走只读动作集，头区透传原生菜单。
+  // 安全降级矩阵由注册表谓词承载（zone 判定 → 结构敏感区写操作
   // 置灰）；剪贴板四项：剪切/复制/粘贴经宿主剪贴板桥（clipboard.write /
   // clipboard.read 消息），全选为 CM6 纯选区事务。快捷键与命令面板入口经
   // 宿主 blockLink.copy 消息汇到同一 runBlockCopyAtCursor。
+
+  private menuServices(docUri: string, sourcePortId?: string | null): MenuServices {
+    const write = (text: string) => this.bridge.postMessage({ kind: 'clipboard.write', text })
+    return {
+      exportTable: sourcePortId === null ? undefined : (format, content) => {
+        if (this.sessionId) this.bridge.postMessage({
+          kind: 'table.export', format, content, sessionId: this.sessionId, docUri: this.docUri,
+          ...(sourcePortId !== undefined ? { sourcePortId } : {}),
+        })
+      },
+      copy: (text, html) => {
+        if (!html) return write(text)
+        // 在用户手势中同步写双格式，不能依赖菜单还焦后的浏览器选区。
+        const copy = (event: ClipboardEvent) => {
+          if (!event.clipboardData) return
+          event.clipboardData.setData('text/plain', text)
+          event.clipboardData.setData('text/html', html)
+          event.preventDefault()
+          event.stopImmediatePropagation()
+        }
+        document.addEventListener('copy', copy, true)
+        try {
+          if (!document.execCommand?.('copy')) this.toast?.show(t('contextMenu.copyFailed'), 'error')
+        } finally {
+          document.removeEventListener('copy', copy, true)
+        }
+      },
+      edit: pos => this.setViewMode('live', pos),
+      find: text => this.openFind(text),
+      heading: heading => this.copyHeadingLink(heading, docUri),
+      block: blockId => this.bridge.postMessage({ kind: 'clipboard.write', linkBlock: { docUri, blockId } }),
+      documentLink: () => {
+        const base = docUri.slice(docUri.lastIndexOf('/') + 1)
+        write('[[' + decodeURIComponent(base).replace(/\.[^.]+$/, '') + ']]')
+      },
+    }
+  }
+
+  private openReadingMenu(target: Element, x: number, y: number): boolean {
+    const root = this.readingContainer, reading = this.readingView, view = this.view
+    const tableSelection = this.readingTableSelection
+    if (this.viewMode !== 'reading' || !root || !reading || !tableSelection || !view || !root.contains(target)) return false
+    const doc = view.state.doc
+    const caret = caretFromPoint(root.ownerDocument, x, y)
+    const editPos = caret?.node instanceof window.Text && target.contains(caret.node)
+      ? reading.sourceCaret(caret.node, caret.offset) ?? undefined : undefined
+    const input = { root, target, source: doc.toString(), reading, tableSelection, editPos,
+      services: this.menuServices(this.docUri) }
+    const media = readingMediaActions(input, (command, language, code, pos) => {
+      const source = liveRendererFrame(view, () => pos)
+      if (command === 'graphicPopup') {
+        openGraphicPopup(language, code, { mode: 'reading', source })
+      } else {
+        void this.outputGraphicDirect(command, { language, code, svgExport: true }, source, 'reading')
+      }
+    }, () => this.toast?.show(t('contextMenu.copyFailed'), 'error'))
+    const set = readingActions(input, media)
+    if (!set) return false
+    this.closeContextMenu()
+    this.closeOutlineMenu()
+    const actions = indexActions([...(set.primary ? [set.primary] : []), ...set.more ?? [], ...set.groups?.flat() ?? []])
+    const menu = buildMenuDom(renderActions(set), {
+      onCommand: command => {
+        if (this.contextMenuEl !== menu) return
+        const action = actions.get(command)
+        this.closeContextMenu()
+        if (this.view?.state.doc === doc && root.contains(target) && !action?.disabled) action?.run?.()
+      },
+    })
+    menu.dataset.vsidianBodyMenu = 'reading'
+    menu.addEventListener('mousedown', event => event.preventDefault())
+    document.body.appendChild(menu)
+    this.showViewportContextMenu(menu, x, y, root, target)
+    this.clearMenuPreview = mountMenuPreview({ root, target: set.hit ?? target, menu,
+      selected: !!set.selected, scope: command => actions.get(command)?.scope })
+    window.addEventListener('resize', this.dismissBodyMenu)
+    return true
+  }
+
+  /** CM 的坐标回退可能跨过空格或折行格；按真实 grid 行、列投回源码。 */
+  private menuCellPosition(view: EditorView, target: EventTarget | null): number | undefined {
+    const cell = target instanceof Element && target.closest('.vsidian-table-grid-row > .vsidian-table-grid-cell')
+    if (!cell || !cell.parentElement || cell.closest('.cm-content') !== view.contentDOM) return undefined
+    const row = cell.parentElement
+    const cells = [...row.querySelectorAll(':scope > .vsidian-table-grid-cell')]
+    const line = view.state.doc.lineAt(view.posAtDOM(row, 0))
+    return tableRowCellsForColumns(line.text, line.from, cells.length, containerPrefixLen(line.text))
+      ?.[cells.indexOf(cell)]?.contentFrom
+  }
 
   /** contentDOM contextmenu：坐标 → posAtCoords → 区域与块目标判定；
    *  接管位（全域，头区除外）preventDefault 后弹菜单。P2-10 起嵌入内部
@@ -8683,7 +8793,8 @@ export class WebviewSyncController {
     if (!view || this.viewMode !== 'live') {
       return
     }
-    const pos = footnotePointerPosition(event) ?? liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
+    const pos = this.menuCellPosition(view, event.target) ?? footnotePointerPosition(event) ??
+      liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) {
       return
     }
@@ -8692,7 +8803,7 @@ export class WebviewSyncController {
       return // 不接管位（frontmatter 头区）：放行浏览器原生菜单
     }
     event.preventDefault()
-    this.openContextMenu(snapshot, event.clientX, event.clientY, view)
+    this.openContextMenu(snapshot, event.clientX, event.clientY, view, event.target)
   }
 
   /** P2-10（#287）嵌入内部 Live 的 contextmenu 入口（embedCard 经 context
@@ -8702,7 +8813,8 @@ export class WebviewSyncController {
     // precise=false：估计定位——嵌入编辑器在卡片限高滚动容器内，CM6 视口
     // 测量不感知外部裁剪，精确模式对可视但越其视口的行返回 null；右键
     // 菜单只需行级 zone/块目标，估计位置语义充分（主正文路径不变）
-    const pos = footnotePointerPosition(event) ?? liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+    const pos = this.menuCellPosition(view, event.target) ?? footnotePointerPosition(event) ??
+      liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
     if (pos === null) {
       return
     }
@@ -8711,7 +8823,7 @@ export class WebviewSyncController {
       return // 不接管位（成型头区）：放行浏览器原生菜单
     }
     event.preventDefault()
-    this.openContextMenu(snapshot, event.clientX, event.clientY, view)
+    this.openContextMenu(snapshot, event.clientX, event.clientY, view, event.target)
   }
 
   /** doc 偏移 → 打开菜单的判定快照（zone + 块目标 + 选区态 + 行段落结构 +
@@ -8888,7 +9000,7 @@ export class WebviewSyncController {
    *  右缘放不下装配期翻左（applySubmenuFlip）。P2-10：targetView 为菜单
    *  命令的目标（缺省主正文）；打开时捕获，执行前重验 */
   private openContextMenu(snapshot: LiveContextMenuSnapshot, clientX: number, clientY: number,
-    targetView?: EditorView): void {
+    targetView?: EditorView, target?: EventTarget | null): void {
     const view = targetView ?? this.view
     if (!view) {
       return
@@ -8896,23 +9008,37 @@ export class WebviewSyncController {
     this.closeContextMenu()
     this.closeOutlineMenu()
     const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
-    const menu = this.buildLiveMenu(view, snapshot, types)
+    const embed = this.embedCards?.liveViewEntry(view)
+    const live = this.liveMenuInput = { view, snapshot, target: target instanceof Element ? target : view.contentDOM,
+      editable: this.targetEditable(view, embed?.instance ?? null),
+      services: this.menuServices(embed?.docUri ?? this.docUri, view === this.view ? undefined : embed?.portId ?? null) }
+    const menu = this.buildLiveMenu(live, types)
+    menu.dataset.vsidianBodyMenu = 'live'
     this.contextMenuView = view
     this.contextMenuTarget = snapshot.blockTarget
     this.contextMenuSnapshot = snapshot
     this.contextMenuDoc = view.state.doc
     document.body.appendChild(menu)
     this.mountCalloutPreview(menu, view, types)
-    this.showViewportContextMenu(menu, clientX, clientY)
+    this.showViewportContextMenu(menu, clientX, clientY, undefined, live.target)
+    this.clearMenuPreview = mountMenuPreview({ menu, root: view.contentDOM, target: live.target, live,
+      selected: snapshot.hasSelection || hasCopyableTableRegion(view.state),
+      scope: command => this.menuActions.get(command)?.scope })
+    window.addEventListener('resize', this.dismissBodyMenu)
   }
 
-  private buildLiveMenu(view: EditorView, snapshot: LiveContextMenuSnapshot, types: readonly EffectiveCalloutType[]): HTMLElement {
+  private buildLiveMenu(input: LiveMenuInput, types: readonly EffectiveCalloutType[]): HTMLElement {
+    const { view, snapshot } = input
     const hints = contextMenuKeybindingHints(this.keybindingOverrides)
     const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
     const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
     const choice = calloutSourceId(this.calloutRegistry.snapshot, snapshot.callout?.currentType)
-    return buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard, types, !!choice), {
-      onCommand: command => this.runContextMenuCommand(command),
+    const plan = liveMenuPlan(input, buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard, types, !!choice))
+    this.menuActions = indexActions(plan.actions)
+    return buildMenuDom(plan.groups, {
+      onCommand: command => {
+        if (this.liveMenuInput === input) this.runContextMenuCommand(command)
+      },
     })
   }
 
@@ -8920,13 +9046,13 @@ export class WebviewSyncController {
     const menu = this.contextMenuEl
     const view = this.contextMenuView
     const snapshot = this.contextMenuSnapshot
-    if (!menu || !view || !snapshot || !this.calloutMenuPreview) return
+    if (!menu || !view || !snapshot || !this.calloutMenuPreview || !this.liveMenuInput) return
     if (this.contextMenuDoc !== view.state.doc) {
       this.closeContextMenu()
       return
     }
     const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
-    const next = this.buildLiveMenu(view, snapshot, types)
+    const next = this.buildLiveMenu(this.liveMenuInput, types)
     // 在提示块正文（非标题）命中时，来源冲突会增删整个顶级类型菜单。
     const selector = '[data-vsidian-command="calloutChangeType"]'
     if (!!menu.querySelector(selector) !== !!next.querySelector(selector)) {
@@ -8970,14 +9096,15 @@ export class WebviewSyncController {
     this.showViewportContextMenu(menu, clientX, clientY, anchor)
   }
 
-  private showViewportContextMenu(menu: HTMLElement, clientX: number, clientY: number, anchor?: HTMLElement): void {
+  private showViewportContextMenu(menu: HTMLElement, clientX: number, clientY: number, anchor?: HTMLElement,
+    avoid?: Element): void {
     this.contextMenuEl = menu
     if (menu.scrollHeight > menu.clientHeight) {
       menu.style.overflowY = 'auto'
     }
     const size = { w: menu.offsetWidth || 220, h: menu.offsetHeight || 260 }
     const pos = menuViewportPosition(
-      { x: clientX, y: clientY },
+      avoid ? avoidMenuTarget(avoid, clientX, clientY, size.w, size.h) : { x: clientX, y: clientY },
       size,
       { width: window.innerWidth || 1200, height: window.innerHeight || 800 },
     )
@@ -8999,6 +9126,8 @@ export class WebviewSyncController {
     }
     this.contextMenuDismissKey = (e) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
         this.closeContextMenu()
       }
     }
@@ -9006,8 +9135,15 @@ export class WebviewSyncController {
     document.addEventListener('keydown', this.contextMenuDismissKey, true)
   }
 
+  private readonly dismissBodyMenu = () => this.closeContextMenu()
+
   /** 关闭菜单（幂等；摘除 document 关闭监听；焦点在菜单内时还回编辑器） */
   private closeContextMenu(): void {
+    window.removeEventListener('resize', this.dismissBodyMenu)
+    this.clearMenuPreview?.()
+    this.clearMenuPreview = undefined
+    this.menuActions.clear()
+    this.liveMenuInput = undefined
     if (this.contextMenuDismissPointer) {
       document.removeEventListener('pointerdown', this.contextMenuDismissPointer, true)
       this.contextMenuDismissPointer = undefined
@@ -9061,7 +9197,7 @@ export class WebviewSyncController {
       if (previousView !== null && prev === previousView.contentDOM && domSelectionInHtmlGuard(previousView)) {
         previousView.focus()
       } else {
-        prev.focus()
+        prev.focus({ preventScroll: true })
       }
       return
     }
@@ -9105,6 +9241,12 @@ export class WebviewSyncController {
     const embed = embedTarget?.instance ?? null
     // 运行期 handler 优先（含覆写内置 id——替换内置执行体）；下面的 #742 判定只管内置执行体
     const handler = contextMenuHandlerForCommand(command)
+    const action = this.menuActions.get(command)
+    if (!handler && action?.run) {
+      this.closeContextMenu()
+      if (!action.disabled && (!action.writes || this.targetEditable(view, embed))) action.run()
+      return
+    }
     // #742：菜单打开时已选定渲染区，则不能因滚动卸载或还焦改变 DOM 选区而改用旧正文。
     // 关闭前只重验有没有本实例的渲染文字可原生复制；即使已失效，粘贴仍在入口拦下。
     const clipboardCommand =
@@ -9297,12 +9439,13 @@ export class WebviewSyncController {
 
   /** 不经弹窗的复制与导出共用当前视图的取图路径；光栅化完成前不释放来源。 */
   private async outputGraphicDirect(
-    command: Exclude<GraphicCommand, 'graphicPopup' | 'graphicCopySource'>, graphic: GraphicMenuHit, frame?: RendererFrame,
+    command: Exclude<GraphicCommand, 'graphicPopup' | 'graphicCopySource'>,
+    graphic: Pick<GraphicMenuHit, 'language' | 'code' | 'svgExport'>, frame?: RendererFrame, mode: ViewMode = 'live',
   ): Promise<void> {
     const copy = command === 'graphicCopyImage' ? 'image' : command === 'graphicCopySvg' ? 'svg' : undefined
     const failed = () => this.toast?.show(t(copy ? 'graphic.copyFailed' : 'graphic.exportFailed'), 'error', 'diagram')
-    const renderer = effectiveGraphicRendererFor(graphic.language, 'live')
-    if (!renderer || !graphic.svgExport || !effectiveGraphicSvgExport(graphic.language, 'live') ||
+    const renderer = effectiveGraphicRendererFor(graphic.language, mode)
+    if (!renderer || !graphic.svgExport || !effectiveGraphicSvgExport(graphic.language, mode) ||
         (copy && !diagramCopyCapabilities()[copy])) {
       if (copy) failed()
       return
@@ -13239,6 +13382,7 @@ export class WebviewSyncController {
         columnBackgroundColor: columnStyle?.backgroundColor ?? null,
         regionCellCount: regionCells.length,
         regionBackgroundColor: regionStyle?.backgroundColor ?? null,
+        regionBorderColor: regionBorderStyle?.borderTopColor ?? null,
         regionTopBorderWidth: regionBorderStyle?.borderTopWidth ?? null,
         regionLeftBorderWidth: regionBorderStyle?.borderLeftWidth ?? null,
         ...(readingTable && { readingColumnWidths: Array.from(readingTable.rows[0]!.cells,

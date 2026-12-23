@@ -35,6 +35,7 @@ const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner, runDirect
     cancel: undefined as (() => void) | undefined,
     onTabs: undefined as (() => void) | undefined,
     pick: vi.fn<(_?: SaveDialogOptions) => Promise<TestUri | undefined>>(),
+    writeTable: vi.fn(),
     pickFolder: vi.fn<(_?: unknown) => Promise<TestUri[] | undefined>>(),
     quickPick: vi.fn(),
     open: vi.fn(),
@@ -74,6 +75,7 @@ vi.mock('vscode', () => {
     ProgressLocation: { Notification: 15 },
     env: { get remoteName() { return state.remoteName } },
     workspace: {
+      fs: { writeFile: state.writeTable },
       get isTrusted() { return state.trusted },
       get textDocuments() { return state.documents },
       get workspaceFolders() { return folders() },
@@ -123,7 +125,7 @@ vi.mock('../../src/host/markdownExport/engine', async (importOriginal) => ({
 }))
 
 import { registerMarkdownExportCommand } from '../../src/host/markdownExport/command'
-import { createMarkdownExportPort } from '../../src/host/textEditorProvider'
+import { createMarkdownExportPort, createTableExportPort } from '../../src/host/textEditorProvider'
 import { AddonExportConverterService } from '../../src/host/addons/addonExportConverters'
 import { MarkdownExportEngineError } from '../../src/host/markdownExport/engine'
 import { MarkdownExportWorkflowError } from '../../src/host/markdownExport/workflow'
@@ -190,6 +192,63 @@ async function setup(options?: { remote?: boolean; sourceScheme?: string; folder
 }
 
 const menuContext = 'vsidianMarkdownExport.canExport'
+
+it('嵌入表格按已绑定的来源另存，保护父笔记和来源笔记，端口失效不回落', async () => {
+  const parent = Uri.file('/vault/A.md')
+  const source = Uri.file('/vault/sub/B.md')
+  const save = createTableExportPort(parent, id => id === 'port-B' ? source : undefined)
+  await save('md', 'body', 'stale')
+  expect(state.pick).not.toHaveBeenCalled()
+  for (const note of [source, parent]) {
+    state.pick.mockResolvedValueOnce(note)
+    await save('md', 'body', 'port-B')
+    expect(state.error).toHaveBeenLastCalledWith('contextMenu.tableExportSource')
+  }
+  expect(state.writeTable).not.toHaveBeenCalled()
+  expect(state.pick.mock.calls[0]![0]?.defaultUri?.path).toBe('/vault/sub/B-table.md')
+  const target = Uri.file('/vault/sub/out.md')
+  state.pick.mockResolvedValueOnce(target)
+  await save('md', 'body', 'port-B')
+  expect(state.writeTable).toHaveBeenCalledWith(target, Buffer.from('body'))
+})
+
+it.each([
+  ['解绑', undefined],
+  ['改绑到另一篇笔记', Uri.file('/vault/C.md')],
+] as const)('嵌入表格等待另存为期间%s，返回保存路径后不写出旧内容', async (_, next) => {
+  let source: Uri | undefined = Uri.file('/vault/B.md')
+  const save = createTableExportPort(Uri.file('/vault/A.md'), id => id === 'port-B' ? source : undefined)
+  state.pick.mockImplementationOnce(async () => {
+    source = next
+    return Uri.file('/vault/out.csv')
+  })
+  await save('csv', 'old,table', 'port-B')
+  expect(state.pick).toHaveBeenCalledTimes(1)
+  expect(state.writeTable).not.toHaveBeenCalled()
+  expect(state.error).not.toHaveBeenCalled()
+})
+
+it('表格另存保留远端 URI 与中文，取消和源文同路径都不覆盖笔记', async () => {
+  const src = new TestUri('/vault/示例.md', 'vscode-remote', 'ssh-remote+test')
+  const save = createTableExportPort(src as unknown as Uri, () => undefined)
+  state.pick.mockResolvedValueOnce(undefined).mockResolvedValueOnce(src)
+  await save('csv', '中文,内容')
+  expect(state.pick.mock.calls[0]![0]?.defaultUri?.toString()).toBe('vscode-remote://ssh-remote+test/vault/示例-table.csv')
+  await save('md', 'other')
+  expect(state.writeTable).not.toHaveBeenCalled()
+  expect(state.error).toHaveBeenCalledWith('contextMenu.tableExportSource')
+  for (const format of ['csv', 'tsv', 'md'] as const) {
+    const dest = new TestUri('/vault/out.' + format, src.scheme, src.authority)
+    state.pick.mockResolvedValueOnce(dest)
+    await save(format, '中文\n内容')
+    expect(state.writeTable).toHaveBeenLastCalledWith(dest,
+      Buffer.from(format === 'md' ? '中文\n内容' : '\uFEFF中文\r\n内容'))
+  }
+  state.pick.mockResolvedValueOnce(new TestUri('/failed.csv'))
+  state.writeTable.mockRejectedValueOnce(new Error('write failed'))
+  await save('csv', 'A,B')
+  expect(state.error).toHaveBeenLastCalledWith('contextMenu.tableExportFailed')
+})
 
 it('passes the panel note to note/workspace commands but no arguments to the folder command', () => {
   const note = Uri.file('/vault/Note.md')

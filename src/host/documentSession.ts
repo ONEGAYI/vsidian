@@ -201,6 +201,7 @@ export interface PanelPort {
   ): void
   /** 当前页面启动了完成后可能出站编辑的请求；返回的回调在回包之后释放保护。 */
   beginAsyncPageWrite?(): () => void
+  exportTable?(format: 'csv' | 'tsv' | 'md', content: string, sourcePortId?: string): void
   /** #111 图表导出（vscode 层注入：载荷校验 + showSaveDialog + writeFile）；
    *  report 回报取消/校验失败/写盘失败/成功 */
   exportDiagram?(
@@ -1117,6 +1118,11 @@ export class DocumentSession {
       case 'findOptions.set':
         // #236 查找选项：provider 层拦截消费（持久化与广播在 provider
         // 域）；绕过面板入口则无副作用
+        return Promise.resolve()
+      case 'table.export':
+        if (panel.ready && message.docUri === this.docUri && message.sessionId === sessionId) {
+          panel.port.exportTable?.(message.format, message.content, message.sourcePortId)
+        }
         return Promise.resolve()
       case 'diagram.export': {
         // #111 图表导出：只读交互（不写文档、不入撤销栈），暂停态同样

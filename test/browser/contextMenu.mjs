@@ -87,6 +87,13 @@ try {
   await page.locator('.cm-line').first().waitFor()
   await page.waitForTimeout(120)
   const line = (n) => page.locator('.cm-line').nth(n)
+  const menuButton = command => page.locator(`.vsidian-context-menu button[data-vsidian-command="${command}"]`)
+  const childrenOf = command => menuButton(command).evaluate(btn =>
+    [...btn.nextElementSibling.querySelectorAll('button')].map(child => child.dataset.vsidianCommand))
+  const clickChild = async (parent, command) => {
+    await menuButton(parent).hover()
+    await menuButton(command).click()
+  }
 
   // ---- 场景 A：真实右键普通段弹出统一菜单（绘制 + 三簇 + 分组线 + 取词） ----
   await line(6).click({ button: 'right', position: { x: 60, y: 6 } })
@@ -96,11 +103,13 @@ try {
   assert.notEqual(state.menuBackground, 'rgba(0, 0, 0, 0)', '菜单背景应真实绘制')
   assert.equal(state.separatorCount, 2, `三簇应恰两条分组线（实际 ${state.separatorCount}）`)
   assert.deepEqual(state.topCommands, [
-    'wikilink', 'link', 'copyBlockLink',
+    'copy', 'moreCopy', 'wikilink', 'link',
     'textFormat', 'paragraphStyle', 'insert',
-    'cut', 'copy', 'paste', 'pastePlain', 'selectAll',
+    'cut', 'paste', 'pastePlain', 'selectAll',
   ], `普通段顶级命令序列（实际 ${JSON.stringify(state.topCommands)}）`)
-  assert.ok(state.topTexts.includes('复制块链接') && state.topTexts.includes('粘贴'),
+  assert.deepEqual(await childrenOf('moreCopy'), ['copyPlain', 'copyRich', 'copyMarkdown', 'copyQuote', 'copyBlockLink'])
+  assert.ok((await menuButton('copyBlockLink').textContent()).includes('复制块链接'))
+  assert.ok(state.topTexts.includes('更多复制操作') && state.topTexts.includes('粘贴'),
     `菜单文案应取 zh 语言包（实际 ${JSON.stringify(state.topTexts)}）`)
   passed++
   console.log('[统一菜单回归][PASS] 真实右键普通段：绘制、三簇、分组线与取词')
@@ -208,6 +217,9 @@ try {
         document.body.classList.add(value)
       }, theme)
       for (const [command, key] of entries) {
+        const parent = await menuButton(command).evaluate(btn =>
+          btn.closest('.vsidian-context-menu-submenu')?.previousElementSibling.dataset.vsidianCommand)
+        if (parent) await menuButton(parent).hover()
         const mask = await page.evaluate((value) => window.readMenu().iconMaskOf(value), command)
         const prefix = theme === 'vscode-light' ? 'light' : 'dark'
         assert.ok(mask?.includes(`${prefix}-${key}.svg`), `${theme} ${command} 应接入 ${prefix}-${key}.svg（实际 ${mask}）`)
@@ -293,14 +305,14 @@ try {
   // 自身锚位独立判定右/左——锚位在屏幕中部时右侧放得下即不翻（「全部
   // 翻左」是纯两级时代的断言）。翻转的实质验收 = 每条菜单面都不溢出
   // 视口：顶级 clamp 已断言，二级（顶级宿主的 submenu）全部翻左，三级
-  // 独立判定（DOM 序前三个 = 顶级宿主的 submenu，末位 = 三级）
-  assert.ok(flipped.length >= 3 && state.submenus.slice(0, 3).every((s) => s.flipped),
+  // 独立判定（DOM 序前四个 = 顶级宿主的 submenu，末位 = 三级）
+  assert.ok(flipped.length >= 4 && state.submenus.slice(0, 4).every((s) => s.flipped),
     `视口右缘打开时顶级宿主的全部子菜单应装配期翻左（实际 ${state.submenus.map((s) => s.flipped)}）`)
   // 翻转后子菜单真实展开（hover 父项宿主）不溢出视口左缘
   await page.locator('.vsidian-context-menu button[data-vsidian-command="textFormat"]').hover()
   await page.waitForTimeout(80)
   state = await page.evaluate(() => window.readMenu())
-  const textFmtSub = state.submenus[0]
+  const textFmtSub = state.submenus[1]
   assert.ok(textFmtSub.display === 'block', '翻转态子菜单仍可 hover 展开')
   assert.ok(textFmtSub.rect.left >= -1, `翻转后子菜单不得溢出视口左缘（实际 left=${textFmtSub.rect.left}）`)
   await page.mouse.move(400, 300)
@@ -334,7 +346,7 @@ try {
   await line(3).click({ button: 'right', position: { x: 40, y: 6 } })
   state = await page.evaluate(() => window.readMenu())
   assert.ok(state.menuExists, '空行右键应接管（全域接管验收线）')
-  assert.ok(!state.topCommands.includes('copyBlockLink'), '空行无块目标：复制块链接隐藏')
+  assert.ok(!state.allCommands.includes('copyBlockLink'), '空行无块目标：复制块链接隐藏')
   await page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
   await line(1).click({ button: 'right', position: { x: 40, y: 6 } })
   state = await page.evaluate(() => window.readMenu())
@@ -365,7 +377,7 @@ try {
   passed++
   console.log('[统一菜单回归][PASS] 安全降级矩阵：表格/围栏/图形块逐区域置灰')
 
-  // ---- 场景 T1（#437）：表格簇真实右键呈现——13 项平铺、簇位与 4 条分组
+  // ---- 场景 T1（#437）：表格簇真实右键呈现——13 项分组、簇位与 3 条分组
   // 线、labelParams 序号取词（选择第 {n} 行）、默认未绑定不占位 ----
   await page.evaluate(() => window.clearSent())
   const TABLE_DOC = '正文一段\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n'
@@ -378,11 +390,20 @@ try {
     'deleteRow', 'deleteColumn', 'deleteTable', 'selectTableRow', 'selectTableColumn',
     'selectWholeTable', 'copyTableMarkdown', 'tableQuoteRemove', 'tableQuoteAdd']
   assert.deepEqual(state.topCommands, [
-    'wikilink', 'link', 'copyBlockLink',
-    ...TABLE_CLUSTER,
+    'copyCell', 'moreCopy', 'wikilink', 'link',
+    'tableInsert', 'tableDelete', 'tableSelect', 'tableQuote', 'columnAlignment', 'exportTable',
     'textFormat', 'paragraphStyle', 'insert',
-    'cut', 'copy', 'paste', 'pastePlain', 'selectAll',
-  ], `表格区顶级命令应以表格簇居第三簇（实际 ${JSON.stringify(state.topCommands)}）`)
+    'cut', 'paste', 'pastePlain', 'selectAll',
+  ], `表格区顶级命令应以表格簇居第二簇（实际 ${JSON.stringify(state.topCommands)}）`)
+  assert.deepEqual(await childrenOf('tableInsert'), TABLE_CLUSTER.slice(0, 4))
+  assert.deepEqual(await childrenOf('tableDelete'), TABLE_CLUSTER.slice(4, 7))
+  assert.deepEqual(await childrenOf('tableSelect'), TABLE_CLUSTER.slice(7, 10))
+  assert.deepEqual(await childrenOf('tableQuote'), TABLE_CLUSTER.slice(11))
+  assert.deepEqual(await childrenOf('columnAlignment'), [
+    'alignColumnLeft', 'alignColumnCenter', 'alignColumnRight', 'alignColumnDefault',
+  ])
+  assert.deepEqual(await childrenOf('exportTable'), ['exportCsv', 'exportTsv', 'exportTableMarkdown'])
+  assert.ok((await childrenOf('moreCopy')).includes('copyTableMarkdown'))
   assert.equal(state.separatorCount, 3, `四簇（链接/表格/块格式/剪贴板）应 3 条分组线（实际 ${state.separatorCount}）`)
   // labelParams 渲染：选择行/列显示 1 基序号（zh 语言包 {n} 插值——命中第 3 行）
   const rowLabel = await page.evaluate(() =>
@@ -410,14 +431,14 @@ try {
   await page.evaluate(() => window.post({ kind: 'keybindings.changed', overrides: {} }))
   await page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
   passed++
-  console.log('[统一菜单回归][PASS] 表格簇呈现：13 项平铺、簇位、序号取词、提示列绑定派生')
+  console.log('[统一菜单回归][PASS] 表格簇呈现：13 项分组、簇位、序号取词、提示列绑定派生')
 
   // ---- 场景 T2（#437）：结构项真实点击——下方插入行后表格形状正确 ----
   await page.evaluate(() => window.clearSent())
   await page.evaluate((t) => window.initContextMenu(t), TABLE_DOC)
   await page.waitForTimeout(120)
   await page.locator('.vsidian-table-grid-row').nth(2).click({ button: 'right', position: { x: 30, y: 8 } })
-  await page.locator('.vsidian-context-menu button[data-vsidian-command="insertRowBelow"]').click()
+  await clickChild('tableInsert', 'insertRowBelow')
   state = await page.evaluate(() => window.readMenu())
   assert.ok(!state.menuExists, '结构项执行后菜单关闭')
   assert.ok(state.text.includes('| 3 | 4 |\n| | |'), `下方插入行后表格形状正确（实际 ${JSON.stringify(state.text.split('\n').slice(1, 7))}）`)
@@ -437,7 +458,7 @@ try {
   state = await page.evaluate(() => window.readMenu())
   assert.ok(!state.disabledCommands.includes('tableQuoteRemove'), '单层引用表：移除引用块可用')
   await assertSceneIconPaint([['tableQuoteRemove', 'removeQuote']])
-  await page.locator('.vsidian-context-menu button[data-vsidian-command="tableQuoteAdd"]').click()
+  await clickChild('tableQuote', 'tableQuoteAdd')
   state = await page.evaluate(() => window.readMenu())
   assert.ok(!state.menuExists, '层级项执行后菜单关闭')
   const quotedLines = state.text.split('\n').slice(2, 5)
@@ -453,11 +474,18 @@ try {
   await page.evaluate(doc => window.initContextMenu(doc), TABLE_DOC)
   const tableCell = (row, column) => page.locator('.vsidian-table-grid-row').nth(row)
     .locator('.vsidian-table-grid-cell').nth(column)
-  const topMenuButton = command => page.locator(`.vsidian-context-menu button[data-vsidian-command="${command}"]`)
-  const copyItem = topMenuButton('copy')
-  await tableCell(1, 1).click({ button: 'right', position: { x: 14, y: 8 } })
+  const copyItem = menuButton('copy')
+  await line(0).click({ button: 'right' })
+  assert.ok(await copyItem.isDisabled())
   const disabledOpacity = Number(await copyItem.evaluate(button => getComputedStyle(button).opacity))
-  await topMenuButton('selectTableColumn').click()
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.clearSent())
+  await tableCell(1, 1).click({ button: 'right', position: { x: 14, y: 8 } })
+  await menuButton('copyCell').click()
+  assert.deepEqual(await page.evaluate(() => window.sent().filter(m => m.kind === 'clipboard.write')),
+    [{ kind: 'clipboard.write', text: '2' }])
+  await tableCell(1, 1).click({ button: 'right', position: { x: 14, y: 8 } })
+  await clickChild('tableSelect', 'selectTableColumn')
   await page.waitForFunction(() => document.querySelectorAll('.vsidian-table-region-cell').length === 3)
   await tableCell(0, 0).click({ button: 'right', position: { x: 14, y: 8 } })
   await copyItem.scrollIntoViewIfNeeded()
@@ -467,7 +495,7 @@ try {
     return { opacity: Number(style.opacity), visible: style.visibility === 'visible' && !!hit && button.contains(hit) }
   })
   assert.ok(copyPaint.visible && copyPaint.opacity > disabledOpacity, '格区在场时「复制」应可见且不再发灰')
-  assert.ok(await topMenuButton('cut').isDisabled(), '格区不改变菜单剪切的可用条件')
+  assert.ok(await menuButton('cut').isDisabled(), '格区不改变菜单剪切的可用条件')
   await page.evaluate(() => window.clearSent())
   await copyItem.click()
   const regionSent = await page.evaluate(() => window.sent())
@@ -493,10 +521,12 @@ try {
   await page.locator('.vsidian-mermaid').first().click({ button: 'right', position: { x: 40, y: 40 } })
   state = await page.evaluate(() => window.readMenu())
   // 本页为非安全上下文，不具备 Web 剪贴板；保留既有四项并隐藏两种图形复制。
-  assert.ok(!state.topCommands.includes('graphicCopyImage') && !state.topCommands.includes('graphicCopySvg'))
-  assert.deepEqual(state.topCommands.slice(0, 7), [
-    'wikilink', 'link', 'copyBlockLink',
-    'graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource',
+  assert.ok(!state.allCommands.includes('graphicCopyImage') && !state.allCommands.includes('graphicCopySvg'))
+  assert.deepEqual(await childrenOf('moreCopy'), ['graphicCopySource', 'copyBlockLink'])
+  assert.deepEqual(await childrenOf('graphicExport'), ['graphicExportSvg', 'graphicExportPng'])
+  assert.deepEqual(state.topCommands.slice(0, 6), [
+    'copy', 'moreCopy', 'wikilink', 'link',
+    'graphicPopup', 'graphicExport',
   ], `图形块顶级命令序列（实际 ${JSON.stringify(state.topCommands)}）`)
   for (const command of ['graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource']) {
     assert.ok(!state.disabledCommands.includes(command), `${command} 渲染成功态应可用`)
@@ -519,7 +549,7 @@ try {
   // 复制源码：真实点击 → 桥写围栏源码（零写回）
   await page.evaluate(() => window.clearSent())
   await page.locator('.vsidian-mermaid').first().click({ button: 'right', position: { x: 40, y: 40 } })
-  await page.locator('.vsidian-context-menu button[data-vsidian-command="graphicCopySource"]').click()
+  await clickChild('moreCopy', 'graphicCopySource')
   let graphicSent = await page.evaluate(() => window.sent())
   assert.ok(graphicSent.some((m) => m.kind === 'clipboard.write' && m.text === 'graph TD; A-->B;'),
     `复制源码应经桥写围栏源码（实际 ${JSON.stringify(graphicSent.filter((m) => m.kind === 'clipboard.write'))}）`)
@@ -615,8 +645,8 @@ try {
   // 标题行：复制标题链接 → linkHeading 出站、零写回
   await line(4).click({ button: 'right', position: { x: 40, y: 6 } })
   state = await page.evaluate(() => window.readMenu())
-  assert.ok(state.topCommands.includes('copyHeadingLink'), '标题行：复制标题链接在场')
-  await page.locator('.vsidian-context-menu button[data-vsidian-command="copyHeadingLink"]').click()
+  assert.ok((await childrenOf('moreCopy')).includes('copyHeadingLink'), '标题行：复制标题链接在场')
+  await clickChild('moreCopy', 'copyHeadingLink')
   state = await page.evaluate(() => window.readMenu())
   assert.ok(!state.menuExists, '命令执行后菜单应关闭')
   assert.equal(state.text, DOC, '复制标题链接零写回')
@@ -627,7 +657,7 @@ try {
     `linkHeading 应携标题字面文本（实际 ${JSON.stringify(headingMsg)}）`)
   // 无 id 段：自动补写独立行 ^id + linkBlock
   await line(6).click({ button: 'right', position: { x: 60, y: 6 } })
-  await page.locator('.vsidian-context-menu button[data-vsidian-command="copyBlockLink"]').click()
+  await clickChild('moreCopy', 'copyBlockLink')
   state = await page.evaluate(() => window.readMenu())
   assert.match(state.text, /普通段落一行\n\n\^[a-z0-9]{6}\n/,
     `块尾行后应空一行写独立行 id（实际片段 ${JSON.stringify(state.text.split('\n').slice(6, 9))}）`)
@@ -660,7 +690,7 @@ try {
     // 打开即聚焦菜单容器（focusMenuDom，tabindex=-1 不进 Tab 序列）——
     // 方向键导航的事件起点；键盘可达的本质仍是 button 元素（Tab/Enter/Space）
     const menu = document.querySelector('.vsidian-context-menu')
-    const btn = document.querySelector('.vsidian-context-menu button')
+    const btn = document.querySelector('.vsidian-context-menu button:not(:disabled)')
     if (!menu || !btn) return { containerFocused: false, tabindex: null, btnFocusable: false }
     const containerFocused = document.activeElement === menu
     const tabindex = menu.getAttribute('tabindex')
@@ -798,7 +828,12 @@ try {
   await line(6).click({ button: 'right', position: { x: 60, y: 6 } })
   // Up/Down 在顶级面移动（真实键盘，事件经焦点元素冒泡到菜单容器）
   await page.keyboard.press('ArrowDown')
-  assert.equal(await focusedCommand(), 'wikilink', 'ArrowDown 从容器聚焦首项')
+  assert.equal(await focusedCommand(), 'moreCopy', 'ArrowDown 从容器聚焦首个可用项')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await focusedCommand(), 'copyPlain')
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(await focusedCommand(), 'moreCopy')
+  assert.ok(await menuButton('copyPlain').isHidden(), '退出复制子菜单时应收起面板')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
@@ -807,7 +842,7 @@ try {
   await page.keyboard.press('ArrowRight')
   assert.equal(await focusedCommand(), 'bold', 'ArrowRight 应聚焦子菜单首项')
   let navState = await page.evaluate(() => window.readMenu())
-  const navSub = navState.submenus[0]
+  const navSub = navState.submenus[1]
   assert.equal(navSub.display, 'block', 'ArrowRight 进子级后子菜单应真实可见')
   assert.equal(navSub.parentExpanded, 'true', '父项 aria-expanded 应镜像展开')
   // 子菜单面内 Down 移动；Left 退回父项
@@ -816,7 +851,7 @@ try {
   await page.keyboard.press('ArrowLeft')
   assert.equal(await focusedCommand(), 'textFormat', 'ArrowLeft 应退回父项')
   await page.keyboard.press('ArrowUp')
-  assert.equal(await focusedCommand(), 'copyBlockLink', 'ArrowUp 反向移动')
+  assert.equal(await focusedCommand(), 'link', 'ArrowUp 反向移动')
   // Esc 关整个菜单 + 焦点还回编辑器（打开聚焦容器的对称收尾）
   await page.keyboard.press('Escape')
   navState = await page.evaluate(() => window.readMenu())
@@ -844,7 +879,7 @@ try {
   await page.waitForTimeout(80)
   // 经统一菜单真实链路补写独立行 id（DOC 自带行尾 ^keep1——补写后双形态在场）
   await line(6).click({ button: 'right', position: { x: 60, y: 6 } })
-  await page.locator('.vsidian-context-menu button[data-vsidian-command="copyBlockLink"]').click()
+  await clickChild('moreCopy', 'copyBlockLink')
   state = await page.evaluate(() => window.readMenu())
   assert.ok(!state.menuExists, '前置：copyBlockLink 执行后菜单关闭')
   const paints = await page.evaluate(() => window.readBlockIdPaint())
@@ -960,8 +995,8 @@ try {
     await renderedLink(page, c.line, c.attr).click({ button: 'right', position: { x: 4, y: 4 } })
     state = await page.evaluate(() => window.readMenu())
     assert.ok(state.menuExists, `第 ${c.line} 行右键应打开菜单`)
-    assert.deepEqual(state.topCommands.slice(0, 3), ['openLink', 'copyLinkAddress', 'copyLinkText'],
-      `链接文字上三项应在簇 1 顶部（实际 ${JSON.stringify(state.topCommands.slice(0, 6))}）`)
+    assert.deepEqual(state.topCommands.slice(0, 3), ['openLink', 'copy', 'moreCopy'])
+    assert.deepEqual((await childrenOf('moreCopy')).slice(0, 2), ['copyLinkAddress', 'copyLinkText'])
     await assertSceneIconPaint([
       ['openLink', 'externalLink'], ['copyLinkAddress', 'link'], ['copyLinkText', 'copy'],
     ])
@@ -989,12 +1024,12 @@ try {
     // 4) 复制链接地址 / 复制显示文字：经宿主剪贴板桥的载荷
     await page.evaluate(() => window.clearSent())
     await renderedLink(page, c.line, c.attr).click({ button: 'right', position: { x: 4, y: 4 } })
-    await page.locator('.vsidian-context-menu button[data-vsidian-command="copyLinkAddress"]').click()
+    await clickChild('moreCopy', 'copyLinkAddress')
     sent = await page.evaluate(() => window.sent())
     assert.ok(sent.some((m) => m.kind === 'clipboard.write' && m.text === c.address),
       `复制链接地址应为 target/href 原样（实际 ${JSON.stringify(sent.filter((m) => m.kind === 'clipboard.write'))}）`)
     await renderedLink(page, c.line, c.attr).click({ button: 'right', position: { x: 4, y: 4 } })
-    await page.locator('.vsidian-context-menu button[data-vsidian-command="copyLinkText"]').click()
+    await clickChild('moreCopy', 'copyLinkText')
     sent = await page.evaluate(() => window.sent())
     assert.ok(sent.some((m) => m.kind === 'clipboard.write' && m.text === c.text),
       `复制显示文字应为 display 口径（实际 ${JSON.stringify(sent.filter((m) => m.kind === 'clipboard.write'))}）`)
@@ -1026,6 +1061,63 @@ try {
   await page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
   passed++
   console.log('[统一菜单回归][PASS] 链接场景：源码态命中与无命中隐藏')
+
+  await page.evaluate(doc => window.initContextMenu(doc), TABLE_DOC)
+  await tableCell(2, 1).click({ button: 'right', position: { x: 14, y: 8 } })
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowDown']) await page.keyboard.press(key)
+  assert.equal(await focusedCommand(), 'copyColumn')
+  await menuButton('copyRow').hover()
+  await page.locator('.vsidian-menu-preview[data-scope="row"]').waitFor({ state: 'visible' })
+  assert.equal(await focusedCommand(), 'copyRow')
+  await page.evaluate(() => window.clearSent())
+  await page.keyboard.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.sent().filter(m => m.kind === 'clipboard.write')),
+    [{ kind: 'clipboard.write', text: '3\t4' }])
+  passed++
+  console.log('[统一菜单回归][PASS] 键盘选列后鼠标预览行，Enter 复制对应行')
+
+  await tableCell(2, 1).click({ button: 'right', position: { x: 14, y: 8 } })
+  await menuButton('columnAlignment').hover()
+  await menuButton('alignColumnCenter').hover()
+  await page.locator('.vsidian-menu-preview[data-scope="column"]').waitFor({ state: 'visible' })
+  await page.evaluate(() => { window.clearSent(); window.holdNextEditAck() })
+  await menuButton('alignColumnCenter').click()
+  await page.waitForFunction(() => window.sent().some(m => m.kind === 'edit.request'))
+  await page.evaluate(() => window.finishHeldEditAck())
+  assert.match((await page.evaluate(() => window.readMenu())).text, /\n\|---\|:-+:\|\n/)
+  passed++
+  console.log('[统一菜单回归][PASS] 列对齐预览与命中列单独居中')
+
+  // 窄分栏：父面左右均不足一张子面时，命令仍在视口内且能点击。
+  await page.setViewportSize({ width: 360, height: 320 })
+  await page.evaluate(() => {
+    window.initContextMenu('**Bold** [link](https://example.com)')
+    window.copyData = {}
+    const set = DataTransfer.prototype.setData
+    DataTransfer.prototype.setData = function (type, value) {
+      window.copyData[type] = value
+      return set.call(this, type, value)
+    }
+  })
+  await line(0).click({ button: 'right', position: { x: 50, y: 6 } })
+  await menuButton('moreCopy').hover()
+  const narrow = await menuButton('copyRich').evaluate(btn => {
+    const face = btn.closest('[role="menu"]')
+    const { left, top, bottom, right } = face.getBoundingClientRect()
+    const trigger = face.previousElementSibling.getBoundingClientRect()
+    const rect = btn.getBoundingClientRect()
+    return { fits: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight,
+      clear: left >= trigger.right || right <= trigger.left || top >= trigger.bottom || bottom <= trigger.top,
+      hit: btn.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)) }
+  })
+  assert.deepEqual(narrow, { fits: true, clear: true, hit: true })
+  await menuButton('copyRich').click()
+  const rich = await page.evaluate(() => window.copyData)
+  assert.equal(rich['text/plain'], 'Bold link')
+  assert.match(rich['text/html'], /<strong>Bold<\/strong> <a href="https:\/\/example.com">link<\/a>/)
+  assert.deepEqual(errors, [])
+  passed++
+  console.log('[统一菜单回归][PASS] 窄窗子面在视口内可命中，富文本复制写入纯文本与 HTML')
 } finally {
   await browser.close()
 }

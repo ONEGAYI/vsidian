@@ -15,7 +15,7 @@
 //    类型页）改为相邻可见项之间各一条（同色类型也有清晰边界），首尾无孤线，
 //    分隔线 role=presentation 不进键盘焦点序列（导航只取 button）。
 //
-// 3. 子菜单显隐唯一开关是 CSS :hover/:focus-within（无 JS 展开状态机）；
+// 3. 子菜单显隐由 CSS :hover/:focus-within 驱动；多路径冲突时以最近输入为准；
 //    父项点击展开是兜底通道（宿主挂 open 类 + aria-expanded 派生）；父项
 //    点击不执行命令（无叶命令）。
 //
@@ -108,7 +108,44 @@ export function buildMenuDom(
   menu.setAttribute('role', 'menu')
   // 键盘导航起点：容器可编程聚焦（打开时 focusMenuDom），-1 不进 Tab 序列
   menu.tabIndex = -1
-  menu.addEventListener('keydown', (event) => handleMenuKeydown(event, menu, names))
+  let keyboard = false
+  let pointer: PointerEvent | undefined
+  menu.addEventListener('keydown', event => {
+    if (event.key.startsWith('Arrow')) keyboard = true
+    handleMenuKeydown(event, menu, names)
+  })
+  menu.addEventListener('focusin', event => {
+    if (event.target instanceof Element) syncSubmenus(menu, names, event.target)
+  })
+  const syncPointer = (event: PointerEvent) => {
+    if (!(event.target instanceof Element)) return
+    // 键盘收起子面、滚动焦点会在静止指针下触发原生边界事件；它不是鼠标
+    // 接管，既不能挪焦点，也不能让下游 hover 预览替换当前键盘目标。
+    // 子面也可能展开在从未进入过菜单的指针下，首次 pointerover 同样
+    // 不算移动。真实移入紧随 pointermove，此时再同步按钮焦点和预览。
+    if (keyboard && (event.type === 'pointerover' ||
+        (event.type === 'pointerleave' && pointer?.clientX === event.clientX && pointer.clientY === event.clientY))) {
+      pointer = event
+      event.stopImmediatePropagation()
+      return
+    }
+    pointer = event
+    if (event.type === 'pointermove' && !keyboard) return
+    keyboard = false
+    const target = event.type === 'pointerleave' ? menu : event.target
+    const button = target.closest<HTMLButtonElement>('button[data-vsidian-command]')
+    const active = menu.ownerDocument.activeElement
+    // 菜单容器是初始键盘起点。已有可激活按钮时，Enter 必须与最新预览
+    // 一致；离开菜单、移到置灰项/分隔线则解除旧目标，不能误执行删除。
+    if (active instanceof HTMLButtonElement && menu.contains(active) && active !== button) {
+      const next = button && !button.disabled ? button : menu
+      next.focus({ preventScroll: true })
+    }
+    syncSubmenus(menu, names, target)
+  }
+  menu.addEventListener('pointerover', syncPointer)
+  menu.addEventListener('pointermove', syncPointer)
+  menu.addEventListener('pointerleave', syncPointer)
 
   const appendItem = (host: HTMLElement, def: RenderedMenuItem): void => {
     const itemHost = document.createElement('div')
@@ -174,14 +211,14 @@ export function buildMenuDom(
       btn.appendChild(cue)
       btn.setAttribute('aria-haspopup', 'true')
       btn.setAttribute('aria-expanded', 'false')
-      // 父项点击展开兜底（显隐主通道仍是 CSS :hover/:focus-within——无 JS
-      // 展开状态机）；父项无叶命令，点击不进 onCommand
+      // 父项点击展开兜底；父项无叶命令，点击不进 onCommand
       btn.addEventListener('click', () => {
         if (btn.disabled) {
           return
         }
         const open = itemHost.classList.toggle(names.open)
         btn.setAttribute('aria-expanded', String(open))
+        submenu.style.display = open ? '' : 'none'
       })
       const submenu = document.createElement('div')
       submenu.className = names.submenu
@@ -280,15 +317,18 @@ function menuFaceItems(face: Element, names: MenuDomClassNames): HTMLButtonEleme
   )
 }
 
-/** 父项 aria-expanded 镜像 CSS 显隐：宿主 open 类（点击兜底）或焦点仍在
- *  宿主内（:focus-within）即视为展开 */
-function syncAriaExpanded(menu: HTMLElement, names: MenuDomClassNames): void {
-  const active = menu.ownerDocument.activeElement
+/** 在键鼠交替、点击固定父项后只保留当前路径，避免多个兄弟面板叠在一起。
+ *  沿用 :hover / :focus-within，只有竞争路径或显式退出时才抑制默认展开。 */
+function syncSubmenus(menu: HTMLElement, names: MenuDomClassNames, active: Element | null): void {
   for (const btn of Array.from(
     menu.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="true"]'),
   )) {
-    const host = btn.closest(`.${names.itemHost}`)
-    const expanded = host !== null && (host.classList.contains(names.open) || host.contains(active))
+    const host = btn.parentElement!
+    const submenu = btn.nextElementSibling as HTMLElement
+    const expanded = host.contains(active)
+    if (!expanded) host.classList.remove(names.open)
+    submenu.style.display = !expanded && (host.matches(':hover') || host.contains(menu.ownerDocument.activeElement))
+      ? 'none' : ''
     btn.setAttribute('aria-expanded', String(expanded))
   }
 }
@@ -327,8 +367,6 @@ function handleMenuKeydown(event: KeyboardEvent, menu: HTMLElement, names: MenuD
           : items[items.length - 1]!
         : items[(idx + delta + items.length) % items.length]!
     next.focus()
-    // 焦点移出父项宿主 → 子菜单随 :focus-within 收起，aria 同步回落
-    syncAriaExpanded(menu, names)
     return
   }
 
@@ -348,20 +386,21 @@ function handleMenuKeydown(event: KeyboardEvent, menu: HTMLElement, names: MenuD
       return // 子项全置灰：无可聚焦项，保持不动
     }
     event.preventDefault()
+    submenu.style.display = ''
     first.focus()
-    syncAriaExpanded(menu, names)
     return
   }
 
-  // ArrowLeft：仅在子菜单面内退出（退回父项 button，宿主因父项聚焦仍
-  // :focus-within、子菜单保持可见）；顶级面无操作
+  // ArrowLeft：退回父项并显式收起子面，下一次右键或移入可重新展开。
   if (face !== menu) {
     const parentHost = face.parentElement // 子菜单嵌父项宿主内（装配契约）
     const parentBtn = parentHost?.querySelector<HTMLElement>(`:scope > button.${names.item}`)
     if (parentBtn) {
       event.preventDefault()
       parentBtn.focus()
-      syncAriaExpanded(menu, names)
+      parentHost!.classList.remove(names.open)
+      parentBtn.setAttribute('aria-expanded', 'false')
+      ;(face as HTMLElement).style.display = 'none'
     }
   }
 }
@@ -380,6 +419,7 @@ export function applySubmenuFlip(
 ): void {
   const names: MenuDomClassNames = { ...CONTEXT_MENU_CLASS_NAMES, ...classNames }
   const placements: Array<() => void> = []
+  const childWidths = new Map<HTMLElement, number>()
   for (const submenu of Array.from(menu.querySelectorAll<HTMLElement>(`.${names.submenu}`))) {
     const host = submenu.parentElement
     if (!host) {
@@ -406,6 +446,7 @@ export function applySubmenuFlip(
     if (width > 0) {
       const height = submenu.scrollHeight + submenu.offsetHeight - submenu.clientHeight
       const face = host.closest<HTMLElement>('[role="menu"]')!
+      childWidths.set(face, Math.max(childWidths.get(face) ?? 0, width))
       const place = (): void => {
         const hostRect = host.getBoundingClientRect()
         if (hostRect.width === 0) {
@@ -421,18 +462,30 @@ export function applySubmenuFlip(
           }
           return
         }
+        width = submenu.offsetWidth || width
+        // 给下一级预留空间；三级若能继续向左就不折回一级上方。极窄分栏
+        // 不足以平铺三面时，让当前子面绘制在祖先按钮上方，保持可命中。
+        const chainWidth = width + (childWidths.get(submenu) ?? 0)
+        const flip = (face.classList.contains(names.submenuFlip) && hostRect.left >= width) ||
+          submenuSide(hostRect, chainWidth, viewportWidth) === 'left'
+        submenu.classList.toggle(names.submenuFlip, flip)
+        const sideLeft = flip ? hostRect.left - width : hostRect.right
+        const left = Math.max(0, Math.min(sideLeft, viewportWidth - width))
+        const overlap = left !== sideLeft
+        const fixed = face.style.overflowY === 'auto' || overlap
+        // 两侧都不够时靠视口边缘，错开触发项向下/上展开；其余情况优先
+        // 上移让出整张子面所需高度，不让本来放得下的短菜单也要滚动。
+        const above = overlap && viewportHeight - hostRect.bottom < Math.min(height + 8, hostRect.top)
         const anchorTop = hostRect.top - 5
-        const top = Math.max(8, Math.min(anchorTop, viewportHeight - Math.min(120, height) - 8))
-        const maxHeight = Math.floor(viewportHeight - top - 8)
+        const limit = above ? hostRect.top : viewportHeight - 8
+        const top = overlap && !above ? hostRect.bottom : Math.max(8, Math.min(anchorTop, limit - height))
+        const maxHeight = Math.max(0, Math.floor(limit - top))
         const scroll = height > maxHeight
         submenu.style.maxHeight = scroll ? `${maxHeight}px` : ''
         submenu.style.overflowY = scroll ? 'auto' : ''
-        const fixed = face.style.overflowY === 'auto'
-        width = submenu.offsetWidth || width
-        const flip = submenuSide(hostRect, width, viewportWidth) === 'left'
-        submenu.classList.toggle(names.submenuFlip, flip)
         submenu.style.position = fixed ? 'fixed' : ''
-        submenu.style.left = fixed ? `${flip ? hostRect.left - width : hostRect.right}px` : ''
+        submenu.style.zIndex = '1'
+        submenu.style.left = fixed ? `${left}px` : ''
         submenu.style.right = fixed ? 'auto' : ''
         submenu.style.top = fixed ? `${top}px` : top === anchorTop ? '' : `${top - hostRect.top}px`
       }

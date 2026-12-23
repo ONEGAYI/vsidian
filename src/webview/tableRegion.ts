@@ -1,4 +1,4 @@
-import { cellWithSpacing, escapeCellText, isEscapedAt, parseTableDelimiter, scanCodeSpans, tableRowCellsForColumns, type TableCellRange } from '../shared/tableCells'
+import { cellWithSpacing, escapeCellText, isEscapedAt, parseTableDelimiter, scanCodeSpans, tableRowCellsForColumns, type TableAlign, type TableCellRange } from '../shared/tableCells'
 import { boundedTableRow, planTableHeaderPromotion, prefixLenOf, type PlannedTableEdit, type TableRowInfo } from './tableStructure'
 
 /** 表头和数据行使用连续索引；分隔行不计入矩形。端点始终规范化为升序。 */
@@ -139,16 +139,21 @@ function encodeCopiedCell(text: string, reading: boolean): string {
   return slashes === 0 ? result : result + ' '
 }
 
+function delimiterCell(align?: TableAlign | null): string {
+  return align === 'center' ? ' :---: ' : align === 'right' ? ' ---: ' : align === 'left' ? ' :--- ' : ' --- '
+}
+
 /** 选区第一行成为表头，格值取源码。Live 沿用通用 GFM 转义；Vsidian
  * 阅读解析会先遮蔽代码内的管道，所以阅读复制必须原样保留代码字面量。 */
 export function serializeTableRegionCells(
   rows: readonly (readonly string[])[],
   format: 'gfm' | 'reading' = 'gfm',
+  alignments?: readonly (TableAlign | null)[],
 ): string {
   const lines: string[] = []
   for (const [index, cells] of rows.entries()) {
     lines.push('|' + cells.map(cell => encodeCopiedCell(cell, format === 'reading')).join('|') + '|')
-    if (index === 0) lines.push('|' + cells.map(() => ' --- ').join('|') + '|')
+    if (index === 0) lines.push('|' + cells.map((_, i) => delimiterCell(alignments?.[i])).join('|') + '|')
   }
   return lines.join('\n')
 }
@@ -321,10 +326,8 @@ export function planTableRegionPaste(doc: string, rows: TableRowInfo[], selected
       // 扩列时独立重建对齐声明，保留旧列对齐和原有容器前缀。
       const row = rows[1]!
       const aligns = parseTableDelimiter(doc.slice(row.lineFrom, row.lineTo), prefixLenOf(row))!
-      const delimiter = prefixOf(row) + '|' + Array.from({ length: totalCols }, (_unused, col) => {
-        const align = aligns[col]
-        return align === 'center' ? ' :---: ' : align === 'right' ? ' ---: ' : align === 'left' ? ' :--- ' : ' --- '
-      }).join('|') + '|'
+      const delimiter = prefixOf(row) + '|' + Array.from({ length: totalCols }, (_, col) =>
+        delimiterCell(aligns[col])).join('|') + '|'
       changes.push({ from: row.lineFrom, to: row.lineTo, insert: delimiter })
       delta += delimiter.length - (row.lineTo - row.lineFrom)
     }

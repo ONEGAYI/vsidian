@@ -8,6 +8,8 @@ const browser = await chromium.launch({ headless: true, channel: process.env.VSI
 const rows = Array.from({ length: 300 }, (_, i) => 'Paragraph ' + String(i + 1).padStart(3, '0') + ' reading alpha beta gamma.')
 const doc = rows.map(row => row.replace('alpha', '**alpha**')).join('\n\n')
 const root = '.vsidian-view-reading[tabindex="0"]'
+const menu = '[data-vsidian-body-menu="reading"]'
+const command = name => menu + ' [data-vsidian-command="' + name + '"]'
 const settle = page => page.evaluate(() => new Promise(resolve =>
   requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))))
 async function scenario(name, run, source = doc) {
@@ -128,7 +130,17 @@ try {
     assert.equal((await readCopy(page)).text, copied.text)
     const selectedPoint = await point(page.locator(root + ' p').nth(2), 6)
     await page.mouse.click(selectedPoint.x, selectedPoint.y, { button: 'right' })
+    assert.ok(await page.locator(command('copy')).isVisible())
     assert.equal((await readCopy(page)).text, copied.text, '右键按在投影内不丢失原选区')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator(menu).count(), 0)
+    assert((await state(page)).paint.visibleRects > 0, '第一次 Esc 只关闭菜单')
+    await page.mouse.click(selectedPoint.x, selectedPoint.y, { button: 'right' })
+    await page.evaluate(() => navigator.clipboard.writeText('sentinel'))
+    await page.locator(command('copy')).click()
+    assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n?/g, '\n'), copied.text)
+    assert((await state(page)).paint.visibleRects > 0, '点击菜单复制不能清选')
+    assert.equal((await readCopy(page)).text, copied.text)
     const rect = await page.locator(root + ' p').nth(1).boundingBox()
     const selectionClip = { ...rect, width: 155 }
     const ink = await page.screenshot({ clip: selectionClip })
@@ -137,6 +149,28 @@ try {
     assert.equal((await state(page)).paint, undefined)
     const clear = await page.screenshot({ clip: selectionClip })
     assert(!ink.equals(clear), '选区必须改变实际文字像素')
+  })
+  await scenario('短选右键：用二级菜单复制 Markdown 后仍可原生复制，菜单全选覆盖屏外段落', async page => {
+    const p = page.locator(root + ' p').nth(1)
+    const start = await point(p, 4)
+    const end = await point(p.locator('strong'), 4)
+    await down(page, start)
+    await page.mouse.move(end.x, end.y, { steps: 5 })
+    await page.mouse.up()
+    const before = await readCopy(page, false)
+    assert.equal(before.text, 'graph 002 reading alph')
+    const inside = await point(p, 7)
+    await page.mouse.click(inside.x, inside.y, { button: 'right' })
+    await page.locator(command('moreCopy')).hover()
+    await page.locator(command('copyMarkdown')).click()
+    assert.equal(await page.evaluate(() => window.readHostMessages().findLast(m => m.kind === 'clipboard.write').text),
+      'graph 002 reading **alph**')
+    assert.equal((await readCopy(page, false)).text, before.text)
+    await page.mouse.click(inside.x, inside.y, { button: 'right' })
+    await page.locator(command('selectAll')).click()
+    assert.equal((await readCopy(page)).text, rows.join('\n\n'))
+    const selected = await state(page)
+    assert(selected.paint.visibleRects > 0 && selected.blocks < 65 && selected.nodes < 200)
   })
   await scenario('首次大跳直接交接；反向越过原锚点，移动鼠标继续延伸', async page => {
     await scroll(page, 4900)
@@ -264,17 +298,22 @@ try {
   }, table)
   async function openRowMenu(page) {
     const end = await selectRow(page)
-    await page.evaluate(() => {
+    await page.evaluate(({ x, y }) => {
+      // 正文右键改用自绘菜单。控件仍走原生回退，在同一命中位置保留原宿主失焦回归。
+      const control = document.elementFromPoint(x, y).appendChild(document.createElement('button'))
+      control.style.cssText = 'position:fixed;left:' + (x - 5) + 'px;top:' + (y - 5) + 'px;width:12px;height:12px'
+      control.addEventListener('mousedown', e => e.preventDefault())
       document.getElementById('app').style.setProperty('--vscode-focusBorder', 'rgb(40, 98, 181)')
       window.addEventListener('contextmenu', e => {
-        if (e.defaultPrevented) return
+        if (e.defaultPrevented || e.target !== control) return
         e.preventDefault()
         window.menuOpened = true
+        control.remove()
         document.dispatchEvent(new PointerEvent('pointercancel'))
         document.activeElement.blur()
         window.dispatchEvent(new Event('blur'))
       }, { once: true })
-    })
+    }, end)
     await page.mouse.click(end.x, end.y, { button: 'right' })
     await settle(page)
     assert.ok(await page.evaluate(() => window.menuOpened))
@@ -285,6 +324,21 @@ try {
     }), ['2px', 'rgb(40, 98, 181)', '2px'], '菜单移焦期间仍绘制主题色外框')
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   }
+  await scenario('自绘菜单打开、Esc、点击复制后格区继续高亮并可复制', async page => {
+    const end = await selectRow(page)
+    await page.mouse.click(end.x, end.y, { button: 'right' })
+    assert.ok(await page.locator(command('copy')).isVisible())
+    assert.equal((await readCopy(page, true, null)).text, selectedRow)
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator(menu).count(), 0)
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 2)
+    await page.mouse.click(end.x, end.y, { button: 'right' })
+    await page.locator(command('copy')).click()
+    assert.equal(await page.evaluate(() => window.readHostMessages().findLast(m => m.kind === 'clipboard.write').text), selectedRow)
+    assert.equal((await readCopy(page)).text, selectedRow)
+    await page.keyboard.press('Escape')
+    assert.equal((await page.evaluate(() => window.readReading())).regionCellCount, 0)
+  }, table)
   await scenario('右键菜单暂时移走 Webview 焦点，返回的复制命令仍只复制高亮格', async page => {
     await openRowMenu(page)
     assert.equal((await readCopy(page, true, null)).text, selectedRow)
