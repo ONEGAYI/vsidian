@@ -3496,7 +3496,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await openWithEditor('mode.md')
     await waitSessionReady('mode.md')
     const live = await waitViewState('mode.md', (v) => v.viewMode === 'live' && (v.headingFontPx ?? 0) > 0)
-    await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
+    // 会话和字号按 URI 查询，但切换命令按活动标签路由；两者可能先后就绪。
+    await waitActiveCustomTab('mode.md')
+    const switched = await vscode.commands.executeCommand<boolean>('onegayi.vsidian.toggleViewMode')
+    assert(switched === true, 'mode.md 活动后应接受切换到阅读模式的命令')
     const reading = await waitViewState('mode.md', (v) => v.viewMode === 'reading' && (v.headingFontPx ?? 0) > 0)
     const ratio = reading.headingFontPx! / live.headingFontPx!
     assert(ratio >= 0.85 && ratio <= 1.15,
