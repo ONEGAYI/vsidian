@@ -61,6 +61,7 @@ import { hubResourcePort } from './htmlResourceHub'
 import { docScopeKeyOf } from '../shared/docStyle'
 import { mountNativeEmbedStyleBoundary } from './docStyleLoader'
 import { ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
+import { openImagePopup } from './imagePopup'
 import type { SettingsPayload } from '../shared/settings'
 import { EditorView, keymap } from '@codemirror/view'
 import { Annotation, EditorState, Prec, type ChangeSet, type Extension, type Text, type Transaction } from '@codemirror/state'
@@ -961,6 +962,7 @@ export class EmbedCardManager {
       pdfView: null,
       content: entry.content.mount({
         contentEl, scrollEl, strategy: 'virtual',
+        openImagePopup,
         session: () => this.context.session(),
         send: (message) => this.context.send(message),
         codeHighlight: () => this.context.codeHighlight?.() ?? true,

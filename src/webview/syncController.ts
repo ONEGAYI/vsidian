@@ -259,7 +259,7 @@ import {
   releaseReadingSources,
 } from './graphicRenderers'
 import { addonRenderersBridge, type AddonRenderersTableChange } from './addonRenderers'
-import { GRAPHIC_CHROME_CLASS_NAMES, buildFrameChrome, markImageFrameSized } from './graphicBlockChrome'
+import { GRAPHIC_CHROME_CLASS_NAMES, decorateReadingImage } from './graphicBlockChrome'
 import { liveRendererFrame, rendererSources, type RendererFrame, type SourceLease } from './rendererSources'
 import {
   closeImagePopup,
@@ -693,35 +693,6 @@ interface PersistedState {
 /** #238「选下一处相同词」命令事务标记：会话簿记的 updateListener 见到
  *  它即跳过（命令自身改选区不算「选区被外部改变」，不算会话结束信号） */
 const occurrenceCmd = Annotation.define<{ occurrence: true }>()
-
-/** 阅读侧独行图判定（#212）：img 所在父元素内它是唯一元素子节点，且
- *  前后兄弟文本节点均为纯空白——等价 live 侧 soloImageLine 的「行内除
- *  图片外全是空白」语义。:only-child 伪类只统计元素子节点（文本节点不
- *  参与），「文字+图」混排段会误命中，故在 JS 完成（P1 评审实证）。
- *  强调包裹（*![图]* / **![图]** / ~~![](i)~~）判非独行——live 侧行内
- *  星号/波浪线是非空白文本、同判非独行，两侧口径一致。 */
-const EMPHASIS_TAGS = new Set(['EM', 'STRONG', 'DEL'])
-
-function isSoloImageInParent(img: HTMLImageElement): boolean {
-  for (let el: HTMLElement | null = img.parentElement; el; el = el.parentElement) {
-    if (EMPHASIS_TAGS.has(el.tagName)) {
-      return false
-    }
-  }
-  const parent = img.parentElement
-  if (!parent) {
-    return false
-  }
-  let elementCount = 0
-  for (const child of parent.childNodes) {
-    if (child.nodeType === Node.ELEMENT_NODE) {
-      elementCount += 1
-    } else if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim() !== '') {
-      return false
-    }
-  }
-  return elementCount === 1
-}
 
 export class WebviewSyncController {
   private readonly diagnostics = new TestDiagnostics()
@@ -13942,56 +13913,12 @@ export class WebviewSyncController {
     }
   }
 
-  /** #212 阅读视图图片按钮组（仅 popup，无 edit——阅读无编辑语义）：
-   *  挂载钩子把非链接内嵌、非表格内的图片槽位包进 inline frame 并挂
-   *  popup 按钮（幂等；img 是 void 元素不能有子元素，chrome 经 frame
-   *  挂为其兄弟——与 live 槽位内 chrome/img 兄弟结构同构，CSS 兄弟选择
-   *  器共用）。链接内嵌图片不接（点击保留链接跳转语义）、表格网格内
-   *  暂不接（规格明确排除）。
-   *  独行图（段落内唯一元素子节点且前后无非空白文本）挂既有
-   *  vsidian-image-block 修饰类取块级布局——:only-child 伪类只统计元素
-   *  子节点，「文字+图」混排段的 frame 也会命中（文本节点不参与），
-   *  误将混排图独占一行，故独行判定在 JS 完成（与 live 侧 soloImageLine
-   *  同语义）。 */
   private decorateImageChromeBlock(el: HTMLElement): void {
-    if (!(el instanceof HTMLElement)) {
-      return
-    }
-    const images = Array.from(el.querySelectorAll<HTMLImageElement>(`img.${IMAGE_CLASS_NAMES.image}`))
-    if (el instanceof HTMLImageElement && el.classList.contains(IMAGE_CLASS_NAMES.image)) {
-      images.unshift(el)
-    }
-    for (const img of images) {
-      if (img.closest('a') || img.closest('table')) {
-        continue // 链接内嵌 / 表格网格内：行为现状钉住（规格排除项）
-      }
-      if (img.parentElement?.classList.contains(GRAPHIC_CHROME_CLASS_NAMES.frame)) {
-        continue // 幂等：已包 frame
-      }
-      const rawSrc = img.dataset['vsidianImgSrc'] ?? ''
-      if (!rawSrc) {
-        continue
-      }
-      const frame = document.createElement('span')
-      frame.className = `${GRAPHIC_CHROME_CLASS_NAMES.frame} ${IMAGE_CLASS_NAMES.image}`
-      if (isSoloImageInParent(img)) {
-        frame.classList.add(IMAGE_CLASS_NAMES.block)
-      }
-      img.replaceWith(frame)
-      frame.append(
-        img,
-        buildFrameChrome(frame, {
-          onPopup: () => {
-            openImagePopup(rawSrc, img.alt)
-          },
-        }),
-      )
-      // 贴图收缩标记：虚拟化主路径本钩子在块离屏构建期执行（append 在
-      // 其后 reorder），首算经 markImageFrameSized 内部 ResizeObserver
-      // 兜底；仅独行块级形态挂载（行内混排无按钮贴图诉求，不挂类）
-      if (frame.classList.contains(IMAGE_CLASS_NAMES.block)) {
-        markImageFrameSized(frame, img)
-      }
+    if (!(el instanceof HTMLElement)) return
+    const selector = `img.${IMAGE_CLASS_NAMES.image}`
+    if (el instanceof HTMLImageElement && el.matches(selector)) decorateReadingImage(el, openImagePopup)
+    for (const img of el.querySelectorAll<HTMLImageElement>(selector)) {
+      decorateReadingImage(img, openImagePopup)
     }
   }
 
