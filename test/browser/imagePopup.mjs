@@ -466,6 +466,9 @@ try {
       { [PIC]: picData })
     const image = doc.locator(`.vsidian-view-${mode} .vsidian-graphic-frame.vsidian-image`)
     await image.locator('img').waitFor()
+    // 阅读窗口在 scroll 的下一次布局才重挂标题，重挂前顶部占位和实测高度相差 10px。
+    // 比较整篇高度时，先让起点、吸顶点和反滚终点处于相同的标题挂载状态。
+    const heading = doc.locator('.vsidian-view-reading .vsidian-reading-heading-1')
     const toolbarOpacity = () => image.locator('.vsidian-graphic-chrome').evaluate(async bar => {
       await Promise.all(bar.getAnimations().map(animation => animation.finished))
       return getComputedStyle(bar).opacity
@@ -527,7 +530,9 @@ try {
     const tail = await measure(-1395)
     check(`${mode} 图尾推出按钮，不压手柄或正文`, tail.top < 10 && tail.bottomGap >= 0 && tail.bottomGap < 16,
       JSON.stringify(tail))
-    const back = await measure(16)
+    await measure(16)
+    if (mode === 'reading') await heading.waitFor({ state: 'attached' })
+    const back = await measure()
     check(`${mode} 反滚至图顶恢复不透明`, await toolbarOpacity() === '1', '')
     check(`${mode} 反滚复位且不改变排版`, back.hit && Math.abs(back.top - back.frameTop - 12) < 1 &&
       start.height === back.height && start.height === pinned.height, JSON.stringify({ start, back }))
@@ -577,17 +582,32 @@ try {
     await bar.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
     await doc.mouse.move(2, 2)
     await bar.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
+    // 缩窄时 CM6 可能先回收旧图片。滚动口不换，图框则须在新布局中重新查找。
+    const port = doc.locator(mode === 'live' ? '.vsidian-view-live .cm-scroller' : '.vsidian-view-reading')
+    const previousWidth = await port.evaluate(view => view.clientWidth)
     await doc.setViewportSize({ width: 340, height: 420 })
-    const extra = await image.evaluate(async frame => {
-      const view = frame.closest('.cm-scroller, .vsidian-view-reading')
+    await port.evaluate(async (view, oldWidth) => {
+      await new Promise(resolve => {
+        const observer = new ResizeObserver(() => {
+          if (view.clientWidth >= oldWidth) return
+          observer.disconnect()
+          resolve()
+        })
+        observer.observe(view)
+      })
       view.scrollTop = 0
-      await new Promise(requestAnimationFrame)
-      const toolbar = frame.querySelector('.vsidian-graphic-chrome')
+    }, previousWidth)
+    const extra = await doc.waitForFunction(mode => {
+      const view = document.querySelector(mode === 'live' ? '.vsidian-view-live .cm-scroller' : '.vsidian-view-reading')
+      const img = view.querySelector('.vsidian-graphic-frame img')
+      if (!img?.naturalWidth || !img.clientWidth || img.clientWidth > view.clientWidth || view.scrollTop !== 0) return
+      const toolbar = img.parentElement.querySelector('.vsidian-graphic-chrome')
       const height = view.scrollHeight
       toolbar.style.display = 'none'
-      return height - view.scrollHeight
-    })
-    check(`${mode} 缩窄后隐藏工具栏不撑高文末`, extra === 0, `额外高度=${extra}`)
+      return { extra: height - view.scrollHeight }
+    }, mode)
+    const delta = (await extra.jsonValue()).extra
+    check(`${mode} 缩窄后隐藏工具栏不撑高文末`, delta === 0, `额外高度=${delta}`)
     await doc.close()
   }
 
