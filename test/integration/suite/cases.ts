@@ -1017,6 +1017,7 @@ interface ViewState {
       frames: number
       editButtons: number
       popupButtons: number
+      focusedToolbar?: { frameTop: number; top: number; popupHit: boolean }
       overlay: boolean
       overlayVisible: boolean
       overlayImgLoaded: boolean
@@ -4721,6 +4722,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await rm(wsUri(b).fsPath, { force: true })
       await rm(dir, { recursive: true, force: true })
     }
+  }],
+  ['长图工具栏：滚至图中段后键盘聚焦，按钮贴顶且可命中', async () => {
+    const name = 'sticky-image.md'
+    const uri = wsUri(name).toString()
+    const source = '# 长图\n\n![长图|240x4000](assets/图片%20一.png)\n\n图后正文'
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    await waitViewState(name, v => v.paint?.imageChrome?.frames === 1)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri,
+      { kind: 'viewport.test.position', scrollNearLine: 3 })
+    await vscode.commands.executeCommand(CMD.postToPanel, uri,
+      { kind: 'region.test.focus', control: 'imagePopup' })
+    const state = await waitViewState(name, v => v.paint?.imageChrome?.focusedToolbar?.popupHit === true)
+    const bar = state.paint!.imageChrome!.focusedToolbar!
+    assert(bar.frameTop < -100 && Math.abs(bar.top - 12) < 1, `长图滚离视口后工具栏应吸顶：${JSON.stringify(bar)}`)
+    assert(state.text === source, '吸顶不得改写图片源文')
   }],
   ['图片弹窗与防误触：loaded 图挂按钮组、弹窗浮层绘制可见、导出消息经宿主日志，零写回（#212）', async () => {
     await openWithEditor('images.md')

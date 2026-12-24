@@ -145,7 +145,10 @@ export const wikilinkBlockCases: Array<[string, () => Promise<void>]> = [
       await vscode.commands.executeCommand(hold, uri)
       await pressKey('down')
       await pressKey('enter')
-      await poll('登记前目标已真实补写', () => bDoc.getText() !== B0 ? true : undefined)
+      // VS Code 1.82.3 可先推送补写后的正文，再以同一版本、空 contentChanges
+      // 通知 dirty。登记仍被 hold 挡住，等两者同时可见再核验磁盘并取消。
+      await poll('登记前目标已补写且未保存', () =>
+        bDoc.getText() !== B0 && bDoc.isDirty ? true : undefined)
       assert(bDoc.isDirty && await readDisk(bFile) === B0, '补写只在目标缓冲区')
       assert(aDoc.getText() === originalInput, '收到回包前不能写入来源链接')
       await pressKey('escape')

@@ -24,6 +24,8 @@ import { hubResourcePort, subscribeHtmlResource, type HtmlResourceSubscribe } fr
 import { promoteEmbedSlotsInBlock, promotedHostsOf } from './embedSlots'
 import { TextRefView } from './textRefView'
 import type { ImageResourceManager } from './imageResource'
+import type { ImagePopupSource } from './imagePopup'
+import { decorateReadingImage } from './graphicBlockChrome'
 import { DocumentStyleBinding } from './docStyleLoader'
 import { docScopeKeyOf } from '../shared/docStyle'
 import { onLocaleChanged } from '../shared/i18n'
@@ -398,6 +400,7 @@ export interface RefContentSurface {
   session(): { sessionId: string | undefined; docUri: string | undefined }
   send(message: WebviewToHost): void
   codeHighlight(): boolean
+  openImagePopup?(src: string, alt: string, source: ImagePopupSource): void
   onEmbedBlockMounted?(el: HTMLElement, target: RefLoadedContent): void
   onEmbedBlockUnmounted?(el: HTMLElement): void
   /**
@@ -1042,6 +1045,23 @@ export class RefContentMount {
     // img 不参与正文图片资源绑定；sourceDocUri = B 文档（宿主按已授权来源
     // 解析相对路径）；纯 Reading 回退路径与虚拟化路径共用本挂载点。
     if (mdTarget !== null) {
+      const { openImagePopup } = this.options
+      const images = this.images
+      if (openImagePopup && images) {
+        // 卡片内的图片按目标文档解析，重挂后不允许旧弹窗借用新目标的权限。
+        const open = (src: string, alt: string) => openImagePopup(src, alt, {
+          images,
+          docSource: () => this.images === images ? mdTarget.text : null,
+          sendExport: req => {
+            const { sessionId, docUri } = this.options.session()
+            if (this.images !== images || !sessionId || !docUri) return
+            this.options.send({ kind: 'image.export', sessionId, docUri, ...req, sourceDocUri: mdTarget.fsPath })
+          },
+        })
+        for (const img of el.querySelectorAll<HTMLImageElement>('img[data-vsidian-markdown-image]')) {
+          decorateReadingImage(img, open)
+        }
+      }
       const linkIconContext: LinkIconRequestContext = {
         session: () => this.options.session(),
         send: (message) => this.options.send(message),

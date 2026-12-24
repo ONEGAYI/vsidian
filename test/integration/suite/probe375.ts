@@ -110,19 +110,22 @@ async function sessionInfo(file: string): Promise<SessionInfo> {
 }
 
 async function waitSessionReady(file: string): Promise<SessionInfo> {
+  let last: SessionInfo | undefined
   return poll(`会话就绪 ${file}`, async () => {
-    const info = await sessionInfo(file)
-    return info.found && info.panels.some((p) => p.ready) ? info : undefined
-  })
+    last = await sessionInfo(file)
+    return last.found && last.panels.some((p) => p.ready) ? last : undefined
+  }, POLL_TIMEOUT_MS, async () => JSON.stringify({
+    found: last?.found, panels: last?.panels, active: isActiveCustomTab(file),
+  }))
+}
+
+function isActiveCustomTab(file: string): boolean {
+  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input
+  return input instanceof vscode.TabInputCustom && norm(input.uri.toString()) === norm(wsUri(file).toString())
 }
 
 async function waitActiveCustomTab(file: string): Promise<void> {
-  const target = norm(wsUri(file).toString())
-  await poll(`活动 tab 为 ${file} 的 custom editor`, () => {
-    const tab = vscode.window.tabGroups.activeTabGroup.activeTab
-    if (!tab || !(tab.input instanceof vscode.TabInputCustom)) return undefined
-    return norm(tab.input.uri.toString()) === target ? true : undefined
-  })
+  await poll(`活动 tab 为 ${file} 的 custom editor`, () => isActiveCustomTab(file) ? true : undefined)
 }
 
 /** 标签激活早于 webview 的 ready。先让请求方完成握手，再打开旁观栏；

@@ -14,6 +14,7 @@ export const GRAPHIC_CHROME_CLASS_NAMES = {
   /** 按钮组根（absolute 右上；仅在渲染成功态显示，CSS 兄弟选择器驱动） */
   chrome: 'vsidian-graphic-chrome',
   compact: 'vsidian-graphic-chrome-compact',
+  stuck: 'vsidian-graphic-chrome-stuck',
   edit: 'vsidian-graphic-chrome-edit',
   popup: 'vsidian-graphic-chrome-popup',
 } as const
@@ -94,45 +95,176 @@ export function buildGraphicChrome(actions: GraphicChromeActions): HTMLElement {
   return chrome
 }
 
-/** 图片够大时工具栏贴右上角；放不下时，紧凑工具栏贴到图外，不盖住拖动热区。 */
-export function buildImageChrome(frame: HTMLElement, actions: GraphicChromeActions): HTMLElement {
-  // Live 重取复用 frame。pointerover 也能捕获指针下换成新图的情况。
-  frame.addEventListener('pointerover', placeImageChrome)
-  frame.addEventListener('focusin', placeImageChrome)
-  return buildGraphicChrome(actions)
+const scrollPorts = '.cm-scroller, .vsidian-view-reading, .vsidian-hover-popup-scroll, .vsidian-embed-card-scroll'
+const releaseChrome = new WeakMap<HTMLElement, () => void>()
+
+/** 浏览器先滚动再派发 focusin，故进入视口就定位，不能等悬停或 Tab 已聚焦。
+ *  显隐仍由 CSS 控制；离开视口即解除跟踪，避免监听器持有虚拟化回收的图块。 */
+export function buildFrameChrome(frame: HTMLElement, actions: GraphicChromeActions): HTMLElement {
+  // Live 资源重取会复用 frame，换掉其内部的图和按钮。
+  releaseChrome.get(frame)?.()
+  const chrome = buildGraphicChrome(actions)
+  if (!chrome.childElementCount || typeof IntersectionObserver === 'undefined') return chrome
+  let stop: (() => void) | undefined
+  const observer = new IntersectionObserver(entries => {
+    if (entries.at(-1)?.isIntersecting && chrome.isConnected) {
+      stop ??= trackFrameChrome(frame, chrome)
+    } else {
+      stop?.()
+      stop = undefined
+    }
+  })
+  observer.observe(frame)
+  releaseChrome.set(frame, () => {
+    observer.disconnect()
+    stop?.()
+    releaseChrome.delete(frame)
+  })
+  return chrome
 }
 
-function placeImageChrome(event: Event): void {
-  const frame = event.currentTarget as HTMLElement
-  const chrome = frame.querySelector<HTMLElement>(`:scope > .${GRAPHIC_CHROME_CLASS_NAMES.chrome}`)!
-  // 没有加载成功时 CSS 不显示按钮，无需定位。
-  if (chrome.offsetWidth === 0) return
-  chrome.classList.remove(GRAPHIC_CHROME_CLASS_NAMES.compact)
-  chrome.style.left = ''
-  chrome.style.top = ''
+/** 原地平移保留兄弟选择器、点击目标和正文高度。 */
+function trackFrameChrome(frame: HTMLElement, chrome: HTMLElement): (() => void) | undefined {
+  const ports: HTMLElement[] = []
+  // 嵌入卡片与悬浮预览可能由阅读容器的外层负责滚动。
+  for (let port = frame.closest<HTMLElement>(scrollPorts); port; port = port.parentElement?.closest(scrollPorts) ?? null) {
+    ports.push(port)
+  }
+  if (!ports.length) return
+  const handle = frame.querySelector<HTMLElement>(`:scope > .${IMAGE_RESIZE_CLASS_NAMES.handle}`)
+  const isImage = frame.classList.contains(IMAGE_CLASS_NAMES.image)
+  // 卡片/浮窗的内层阅读区随内容增高，overflow:visible 的盒子不是裁剪口。
+  const clips = ports.filter(port => getComputedStyle(port).overflowY !== 'visible')
+  let compact = false
+  let fitsHeight = false
+  let offset = 0
+  const move = (next: number) => {
+    if (next === offset) return
+    chrome.style.translate = next ? `0 ${next}px` : ''
+    chrome.classList.toggle(GRAPHIC_CHROME_CLASS_NAMES.stuck, next > 0)
+    offset = next
+  }
+  const update = () => {
+    if (!chrome.offsetWidth) return move(0)
+    const rect = frame.getBoundingClientRect()
+    let top = 0
+    let bottom = window.innerHeight
+    for (const port of clips) {
+      const y = port.getBoundingClientRect().top + port.clientTop
+      top = Math.max(top, y)
+      bottom = Math.min(bottom, y + port.clientHeight)
+    }
+    if (bottom <= top || rect.top >= bottom || rect.bottom <= top) return move(0)
+    const handleTop = handle?.getBoundingClientRect().top ?? rect.bottom
+    if (compact && !placeCompactChrome(chrome, rect, clips, handleTop, bottom, fitsHeight && rect.height > bottom - top)) {
+      return move(0)
+    }
+    const limit = handleTop - rect.top - chrome.offsetHeight - chrome.offsetTop * 2
+    move(Math.max(0, Math.min(top - rect.top, limit)))
+  }
+  const layout = () => {
+    if (!chrome.offsetWidth) return move(0)
+    if (isImage) {
+      chrome.classList.remove(GRAPHIC_CHROME_CLASS_NAMES.compact)
+      chrome.style.left = ''
+      chrome.style.top = ''
+      const image = frame.getBoundingClientRect()
+      const toolbar = chrome.getBoundingClientRect()
+      const handleTop = handle?.getBoundingClientRect().top ?? image.bottom
+      // offsetTop 不含吸顶位移；重排测量无需先把正在显示的按钮移回原位。
+      fitsHeight = image.top + chrome.offsetTop + toolbar.height <= handleTop
+      compact = toolbar.left < image.left || !fitsHeight
+      chrome.classList.toggle(GRAPHIC_CHROME_CLASS_NAMES.compact, compact)
+    }
+    update()
+  }
+  const resize = new ResizeObserver(layout)
+  resize.observe(frame)
+  resize.observe(chrome)
+  // 同段前图加载或 Live 上方内容改变会推移当前图，但图本身不一定变高。
+  const content = frame.closest('.vsidian-reading-block, .cm-content')
+  if (content) resize.observe(content)
+  for (const port of ports) {
+    port.addEventListener('scroll', update, { passive: true })
+    resize.observe(port)
+  }
+  layout()
+  return () => {
+    resize.disconnect()
+    for (const port of ports) port.removeEventListener('scroll', update)
+    move(0)
+  }
+}
 
-  const image = frame.getBoundingClientRect()
-  const toolbar = chrome.getBoundingClientRect()
-  const handleTop = frame.querySelector(`:scope > .${IMAGE_RESIZE_CLASS_NAMES.handle}`)
-    ?.getBoundingClientRect().top ?? image.bottom
-  if (toolbar.left >= image.left && toolbar.bottom <= handleTop) return
-
-  chrome.classList.add(GRAPHIC_CHROME_CLASS_NAMES.compact)
-  const scroller = frame.closest<HTMLElement>('.cm-scroller, .vsidian-view-reading, .vsidian-hover-popup-scroll')
-    ?? document.documentElement
-  const bounds = scroller.getBoundingClientRect()
-  const scrollLeft = bounds.left + scroller.clientLeft
-  const gutter = scroller.querySelector(':scope > .cm-gutters')?.getBoundingClientRect().right ?? scrollLeft
+/** 细长图侧边吸顶；矮图仍在图外选边，避免遮住拖动手柄。 */
+function placeCompactChrome(
+  chrome: HTMLElement, image: DOMRect, clips: HTMLElement[], handleTop: number, bottom: number, side: boolean,
+): boolean {
+  let left = 0
+  let right = window.innerWidth
+  for (const port of clips) {
+    const x = port.getBoundingClientRect().left + port.clientLeft
+    const gutter = port.querySelector(':scope > .cm-gutters')?.getBoundingClientRect().right ?? x
+    left = Math.max(left, gutter)
+    right = Math.min(right, x + port.clientWidth)
+  }
   const width = chrome.offsetWidth
-  const preferredLeft = image.width < width ? image.left + (image.width - width) / 2 : image.right - width
-  const left = Math.max(gutter, Math.min(preferredLeft, scrollLeft + scroller.clientWidth - width))
-  const bottom = Math.min(bounds.top + scroller.clientTop + scroller.clientHeight, window.innerHeight)
-  // 默认与图片底边相接；视口下沿放不下时翻到上侧，仍避开极矮图的热区。
+  const preferred = side
+    ? (image.right + width <= right ? image.right : image.left - width)
+    : (image.width < width ? image.left + (image.width - width) / 2 : image.right - width)
+  chrome.style.left = `${Math.max(left, Math.min(preferred, right - width)) - image.left}px`
+  if (side) {
+    chrome.style.top = ''
+    return true
+  }
   const top = image.bottom + chrome.offsetHeight <= bottom
     ? image.bottom
     : Math.min(image.top, handleTop) - chrome.offsetHeight
-  chrome.style.left = `${left - image.left}px`
   chrome.style.top = `${top - image.top}px`
+  return false
+}
+
+/** 阅读侧独行图判定（#212）：img 所在父元素内它是唯一元素子节点，且
+ *  前后兄弟文本节点均为纯空白——等价 live 侧 soloImageLine 的「行内除
+ *  图片外全是空白」语义。:only-child 伪类只统计元素子节点（文本节点不
+ *  参与），「文字+图」混排段会误命中，故在 JS 完成（P1 评审实证）。
+ *  强调包裹（*![图]* / **![图]** / ~~![](i)~~）判非独行——live 侧行内
+ *  星号/波浪线是非空白文本、同判非独行，两侧口径一致。 */
+const EMPHASIS_TAGS = new Set(['EM', 'STRONG', 'DEL'])
+
+function isSoloImageInParent(img: HTMLImageElement): boolean {
+  for (let el: HTMLElement | null = img.parentElement; el; el = el.parentElement) {
+    if (EMPHASIS_TAGS.has(el.tagName)) {
+      return false
+    }
+  }
+  const parent = img.parentElement
+  if (!parent) {
+    return false
+  }
+  let elementCount = 0
+  for (const child of parent.childNodes) {
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      elementCount += 1
+    } else if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim() !== '') {
+      return false
+    }
+  }
+  return elementCount === 1
+}
+
+/** 主阅读区与引用卡片共用相框；由调用方决定弹窗的图源身份。 */
+export function decorateReadingImage(img: HTMLImageElement, open: (src: string, alt: string) => void): void {
+  if (img.closest('a, table') || img.parentElement?.classList.contains(GRAPHIC_CHROME_CLASS_NAMES.frame)) return
+  const src = img.dataset['vsidianImgSrc']
+  if (!src) return
+  const frame = document.createElement('span')
+  frame.className = `${GRAPHIC_CHROME_CLASS_NAMES.frame} ${IMAGE_CLASS_NAMES.image}`
+  const block = isSoloImageInParent(img)
+  if (block) frame.classList.add(IMAGE_CLASS_NAMES.block)
+  img.replaceWith(frame)
+  frame.append(img, buildFrameChrome(frame, { onPopup: () => open(src, img.alt) }))
+  if (block) markImageFrameSized(frame, img)
 }
 
 /** 把既有渲染容器包进定位 frame 并挂按钮组（阅读挂载钩子用；幂等——
@@ -146,7 +278,7 @@ export function wrapGraphicFrame(inner: HTMLElement, actions: GraphicChromeActio
   const frame = document.createElement('div')
   frame.className = GRAPHIC_CHROME_CLASS_NAMES.frame
   inner.replaceWith(frame)
-  frame.append(inner, buildGraphicChrome(actions))
+  frame.append(inner, buildFrameChrome(frame, actions))
   return frame
 }
 

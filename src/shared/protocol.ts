@@ -628,7 +628,7 @@ export type HostToWebview =
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
   | { kind: 'workspaceFiles.test.scm'; action: 'stage' | 'unstage' | 'draft' | 'commit' | 'publish' | 'pull' | 'pickRepo' | 'pickBranch' | 'preview' | 'details'; repo: string }
   | { kind: 'workspaceFiles.test.scm'; action: 'diff'; repo: string; name: string; beside: boolean }
-  | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' }
+  | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' | 'imagePopup' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
   /** 测试钩子（#183）：点击菜单中 command 对应的真实按钮（与用户点击同一
    *  处理器；command 取菜单项描述符的 command——含运行期注册项，通道为
@@ -3518,6 +3518,8 @@ export interface PaintProbe {
    *  （规格语义「loaded 态才有按钮」；loading/error 的 frame 类在场但
    *  不计）。无图片时缺省。 */
   imageChrome?: {
+    /** 聚焦时工具栏与图片相对滚动口顶边的距离，以及预览按钮中心是否可点。 */
+    focusedToolbar?: { frameTop: number; top: number; popupHit: boolean }
     /** 当前激活视图内 loaded 图片的按钮组宿主数 */
     frames: number
     /** edit 按钮数（仅 live 视图发射；阅读恒 0） */
@@ -4711,6 +4713,12 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isNonNegativeInt(v.imageChrome.frames) &&
       isNonNegativeInt(v.imageChrome.editButtons) &&
       isNonNegativeInt(v.imageChrome.popupButtons) &&
+      (v.imageChrome.focusedToolbar === undefined || (
+        isObject(v.imageChrome.focusedToolbar) &&
+        typeof v.imageChrome.focusedToolbar.frameTop === 'number' && Number.isFinite(v.imageChrome.focusedToolbar.frameTop) &&
+        typeof v.imageChrome.focusedToolbar.top === 'number' && Number.isFinite(v.imageChrome.focusedToolbar.top) &&
+        typeof v.imageChrome.focusedToolbar.popupHit === 'boolean'
+      )) &&
       typeof v.imageChrome.overlay === 'boolean' &&
       typeof v.imageChrome.overlayVisible === 'boolean' &&
       typeof v.imageChrome.overlayImgLoaded === 'boolean'
@@ -6151,7 +6159,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         v.action === 'pickRepo' || v.action === 'pickBranch' || v.action === 'preview' || v.action === 'details' ||
         (v.action === 'diff' && isString(v.name) && typeof v.beside === 'boolean'))
     case 'region.test.focus':
-      return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar'
+      return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar' ||
+        v.control === 'imagePopup'
     case 'workspaceFiles.test.tab':
       return typeof v.id === 'string' && v.id.length > 0 && (v.action === 'activate' || v.action === 'close')
     case 'addonDocNav.result':

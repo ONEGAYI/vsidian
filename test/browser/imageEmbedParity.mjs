@@ -172,7 +172,7 @@ try {
   await page.waitForFunction(() => window.sent336().some((m) => m.kind === 'hover.request'), null, { timeout: 4000, polling: 50 })
   const bReq = (await hoverRequests()).at(-1)
   assert.equal(bReq.target, 'B笔记')
-  const B_TEXT = '# B 笔记\n\n内嵌图片 ![[b-assets/b图.png|B 内图片|110]]。\n'
+  const B_TEXT = '# B 笔记\n\n内嵌图片 ![[b-assets/b图.png|B 内图片|110]]。\n\n![细长图|35x1800](b-assets/b图.png)\n'
   await page.evaluate(({ reqId, instanceId, text }) => window.respondHost({
     kind: 'hover.result', reqId, instanceId, ok: true, contentKind: 'markdown',
     target: { fsPath: 'D:\\notes\\sub\\B笔记.md', relPath: 'sub/B笔记.md' },
@@ -195,6 +195,32 @@ try {
   })
   assert.ok(Math.abs(bWidth - 110) <= 2,
     `嵌入卡内图片尺寸后缀生效（|110，实际 ${bWidth.toFixed(1)}）`)
+
+  // 内层阅读区随内容增高；裁剪口是外层卡片。从中段移入，不能靠 locator 自动滚回图顶。
+  const card = page.locator('.vsidian-embed-card-scroll:visible').filter({ has: page.locator('img[alt="细长图"]') })
+  const strip = card.locator('img[alt="细长图"]')
+  await strip.evaluate(img => img.decode())
+  const entry = await card.evaluate(async port => {
+    port.scrollTop = 650
+    await new Promise(requestAnimationFrame)
+    const img = port.querySelector('img[alt="细长图"]').getBoundingClientRect()
+    const top = port.getBoundingClientRect().top + port.clientTop
+    return { x: img.left + img.width / 2, top, above: top - img.top, below: img.bottom - top - port.clientHeight }
+  })
+  assert.ok(entry.above > 0 && entry.below > 0, `细长图两端均应在卡片外：${JSON.stringify(entry)}`)
+  await page.mouse.move(entry.x, entry.top + 24)
+  const control = strip.locator('..').locator('.vsidian-graphic-chrome-popup')
+  assert.equal(await control.count(), 1, '卡片内细长图应提供预览按钮')
+  const box = await control.boundingBox()
+  assert.ok(Math.abs(box.y - entry.top - 14) < 1, `紧凑工具栏距卡片顶 12px，按钮内缩 2px：${box.y - entry.top}`)
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await page.waitForFunction(() => window.imagePopupOpen())
+  await page.locator('.vsidian-diagram-media img').evaluate(img => img.decode())
+  await page.locator('.vsidian-diagram-export-image').click()
+  const exported = (await sent()).findLast(m => m.kind === 'image.export')
+  assert.equal(exported?.sourceDocUri, bImgReq.sourceDocUri, '预览中另存图片仍按 B 的目录解析')
+  await page.keyboard.press('Escape')
 
   // ---- 场景 4b：悬停浮层 markdown 内图片尺寸后缀生效（#635 悬停渲染面） ----
   const hoverBluePng = await page.evaluate(() => window.makeDataPng(60, 60, 220, 200, 100))

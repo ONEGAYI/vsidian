@@ -30,7 +30,7 @@ import {
   releaseGraphicBlocks, retainGraphicSource,
 } from './graphicRenderers'
 import { liveRendererFrame } from './rendererSources'
-import { buildGraphicChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
+import { buildFrameChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { openGraphicPopup } from './diagramPopup'
 import {
   MERMAID_CLASS_NAMES,
@@ -120,7 +120,7 @@ export class LiveMermaidWidget extends WidgetType {
       cache ? () => cache.position(this, frame) : undefined)
     frame.appendChild(inner)
     frame.appendChild(
-      buildGraphicChrome({
+      buildFrameChrome(frame, {
         // 编辑源码：findFromDOM 只认携带 cmTile 的节点（本版本 CM6 的
         // Tile.get 语义），从 frame 根查找；posAtDOM 即挂点位置 = 围栏
         // 起始 offset。派发非空选区覆盖整个围栏区间（与块级 HTML 的

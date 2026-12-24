@@ -185,20 +185,26 @@ describe('P2-11 图片解析：经端口信封以 B 为来源', () => {
 
   it('image.result 经信封定向路由应用；A 面板广播（撞 reqId）不投递实例管理器', async () => {
     const h = harness()
-    const { portId } = await bindLiveCard(h)
+    const { portId, el } = await bindLiveCard(h)
     const req = envelopesOf(h.sent, 'image.request')[0]!
     const reqId = (req.message as Extract<WebviewToHost, { kind: 'image.request' }>).reqId
+    // 同一张卡片同时保留阅读区的 img 槽位和 Live 的 span 槽位。
+    const reading = el.querySelector<HTMLImageElement>('.vsidian-view-reading .vsidian-graphic-frame > img.vsidian-image')
+    expect(reading).not.toBeNull()
+    expect(embedImages(editorRootOf(el))).toHaveLength(0)
 
-    // A 面板广播的直发回包（reqId 撞号）：不得应用——这是「资源结果关联
-    // 实例」的防错插契约（主面板管理器与实例管理器 reqId 空间独立从 0 自增）
+    // 模拟 A 面板直发回包与 Live 请求撞号：只有阅读区原本的 img，Live 不得生成图片。
     h.manager.notifyImageResult({ reqId, ok: true, src: 'a-panel-wrong-uri' })
     await settle()
-    expect(embedImages(document.body).length).toBe(0) // 未应用（无 img 子元素）
+    expect(embedImages(editorRootOf(el))).toHaveLength(0)
+    const readingSrc = reading!.getAttribute('src')
+    expect(embedImages(el)).toEqual([reading])
 
     // 信封回包：定向应用到 B 管理器
     h.manager.notifyPush({ kind: 'refEdit.push', portId, fsPath: B_FS, message: { kind: 'image.result', reqId, ok: true, src: 'https://cdn.test/b/res.png' } })
     await settle()
-    const imgs = embedImages(document.body)
+    expect(reading!.getAttribute('src')).toBe(readingSrc)
+    const imgs = embedImages(editorRootOf(el))
     expect(imgs.length).toBe(1)
     expect(imgs[0]!.src).toBe('https://cdn.test/b/res.png')
   })

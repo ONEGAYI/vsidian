@@ -39,13 +39,43 @@ vi.mock('vscode', () => {
   }
 })
 
+import { probe278Cases } from '../integration/suite/probe278'
 import { probe375Cases } from '../integration/suite/probe375'
 
+const handoff = probe278Cases.find(([name]) => name.startsWith('P2-01 探针：A 关闭后'))![1]
 const cross = probe375Cases.find(([name]) => name.startsWith('V01 跨文档'))![1]
+const rejected = probe375Cases.find(([name]) => name.startsWith('V01 来源接受失败'))![1]
 
 afterEach(() => {
   vi.useRealTimers()
   vi.resetAllMocks()
+})
+
+it('P2-01 交接用例不能在自定义标签只有外壳时编辑 B 并关闭 A', async () => {
+  vi.useFakeTimers()
+  const events: string[] = []
+  const stop = new Error('STOP_AT_WRITE')
+  host.session.mockImplementation(() => {
+    const ready = events.length > 0
+    events.push(ready ? 'ready' : 'cold')
+    return { found: true, panels: [{ sessionId: 'source', ready }] }
+  })
+  host.write.mockImplementation(async () => { events.push('edit'); throw stop })
+  await Promise.all([expect(handoff()).rejects.toBe(stop), vi.runAllTimersAsync()])
+  expect(events).toEqual(['cold', 'ready', 'edit'])
+})
+
+it('V01 单面板未握手仍按原预算失败，并记录会话和活动标签', async () => {
+  vi.useFakeTimers()
+  const start = Date.now()
+  host.session.mockResolvedValue({ found: true, panels: [{ sessionId: 'p1', ready: false, readyCount: 0 }] })
+  const result = expect(rejected()).rejects.toThrow(
+    /等待超时：会话就绪 v01-fail-a\.md.*"found":true.*"sessionId":"p1".*"ready":false.*"readyCount":0.*"active":true/,
+  )
+  await Promise.all([result, vi.runAllTimersAsync()])
+  expect(Date.now() - start).toBeGreaterThanOrEqual(20000)
+  expect(Date.now() - start).toBeLessThanOrEqual(20150)
+  expect(host.write).not.toHaveBeenCalled()
 })
 
 it('V01 标签已激活但首栏还未 ready 时不能分栏，旁观栏 ready 后才能补 ID', async () => {
