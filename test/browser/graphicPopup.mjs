@@ -452,7 +452,42 @@ try {
     await canvasPage.close()
   }
 
-  console.log('[图形化代码块交互] 悬停显隐、禁点击、edit 迁移、弹窗缩放/平移/键盘/Esc、点图不关、SVG/PNG 导出（CSP 复刻页）通过')
+  for (const mode of ['live', 'reading']) {
+    const tall = await browser.newPage({ viewport: { width: 720, height: 440 } })
+    await tall.goto(pageBase + '/')
+    await tall.evaluate(mode => {
+      const edges = Array.from({ length: 16 }, (_, i) => `N${i} --> N${i + 1}`)
+      window.initQuick(['# 长图表', '', '```mermaid', 'flowchart TD', ...edges, '```', '', '图后'].join('\n'))
+      window.controller.handleHostMessage({ kind: 'view.mode.set', mode })
+    }, mode)
+    const diagram = tall.locator(`.vsidian-view-${mode} .vsidian-graphic-frame`)
+    await diagram.locator('[data-vsidian-mermaid-state="rendered"]').waitFor()
+    const bounds = await diagram.boundingBox()
+    await tall.mouse.move(bounds.x + 40, bounds.y + 40)
+    await tall.waitForFunction(mode =>
+      getComputedStyle(document.querySelector(`.vsidian-view-${mode} .vsidian-graphic-chrome-popup`)).opacity === '1', mode)
+    await tall.mouse.wheel(0, 400)
+    await tall.waitForFunction(mode =>
+      document.querySelector(`.vsidian-view-${mode} .vsidian-graphic-frame`).getBoundingClientRect().top < -100, mode)
+    const pinned = await diagram.evaluate(frame => {
+      const port = frame.closest('.cm-scroller, .vsidian-view-reading')
+      const bar = frame.querySelector('.vsidian-graphic-chrome').getBoundingClientRect()
+      return { top: bar.top - port.getBoundingClientRect().top - port.clientTop,
+        right: frame.getBoundingClientRect().right - bar.right }
+    })
+    assert.ok(Math.abs(pinned.top - 6) < 1 && pinned.right === 6, `${mode} 图表吸顶：${JSON.stringify(pinned)}`)
+    const opacity = await diagram.locator('.vsidian-graphic-chrome').evaluate(async bar => {
+      await Promise.all(bar.getAnimations().map(animation => animation.finished))
+      return getComputedStyle(bar).opacity
+    })
+    assert.equal(opacity, '0.86', `${mode} 图表工具栏吸顶后略微透明`)
+    const btn = await diagram.locator('.vsidian-graphic-chrome-popup').boundingBox()
+    await tall.mouse.click(btn.x + btn.width / 2, btn.y + btn.height / 2)
+    await tall.locator('.vsidian-diagram-media svg').waitFor()
+    await tall.close()
+  }
+
+  console.log('[图形化代码块交互] 悬停显隐、禁点击、edit 迁移、弹窗缩放/平移/键盘/Esc、点图不关、SVG/PNG 导出（CSP 复刻页）、长图吸顶通过')
 } finally {
   server.close()
   await browser.close()

@@ -6457,9 +6457,30 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   transition: opacity 0.12s ease;
 }
 
+/* 图块内只淡入淡出，位置与滚动同步。透明时不拦点击，保留键盘入口。
+   HTML 编辑按钮没有 graphic-frame，维持原有显隐规则。 */
+#app .vsidian-graphic-frame > .vsidian-graphic-chrome {
+  transition: opacity var(--_vsidian-region-fade), background-color var(--_vsidian-region-fade),
+    box-shadow var(--_vsidian-region-fade);
+}
+
+/* 吸顶时减轻遮挡，操作时恢复实色。低优先级让用户片段仍可覆写。 */
+@media (forced-colors: none) {
+  :where(body:not(.vscode-high-contrast, .vscode-high-contrast-light)) .vsidian-graphic-chrome-stuck:where(:not(:hover, :focus-within)) {
+    opacity: 0.86;
+  }
+}
+
+#app .vsidian-graphic-frame > .vsidian-graphic-chrome button {
+  visibility: visible;
+  pointer-events: none;
+  transition: opacity var(--_vsidian-region-fade);
+}
+
+#app .vsidian-graphic-frame > .vsidian-graphic-chrome:focus-within button,
 #app .vsidian-graphic-frame:hover .vsidian-graphic-chrome button {
   opacity: 1;
-  visibility: visible;
+  pointer-events: auto;
 }
 
 #app .vsidian-graphic-chrome button:focus-visible {

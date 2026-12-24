@@ -259,7 +259,7 @@ import {
   releaseReadingSources,
 } from './graphicRenderers'
 import { addonRenderersBridge, type AddonRenderersTableChange } from './addonRenderers'
-import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome, markImageFrameSized } from './graphicBlockChrome'
+import { GRAPHIC_CHROME_CLASS_NAMES, buildFrameChrome, markImageFrameSized } from './graphicBlockChrome'
 import { liveRendererFrame, rendererSources, type RendererFrame, type SourceLease } from './rendererSources'
 import {
   closeImagePopup,
@@ -4140,6 +4140,8 @@ export class WebviewSyncController {
       case 'region.test.focus': {
         const control = message.control === 'treeAction' ? this.workspaceFilesView?.treeActions[0] :
           message.control === 'readingScrollbar' ? this.readingHorizontalScroll?.activeRails[0]?.scrollbar :
+          message.control === 'imagePopup' ? (this.viewMode === 'reading' ? this.readingContainer : this.view?.contentDOM)
+            ?.querySelector<HTMLElement>(`.${IMAGE_CLASS_NAMES.image} .${GRAPHIC_CHROME_CLASS_NAMES.popup}`) :
           this.mainEl?.querySelector<HTMLElement>('.vsidian-minimap-scrollbar')
         control?.focus({ preventScroll: true })
         break
@@ -12678,8 +12680,17 @@ export class WebviewSyncController {
         popupImg instanceof HTMLImageElement &&
         popupImg.dataset['vsidianImgState'] === 'loaded'
     }
+    const focusedImage = imageFrameEls.find(f => f.contains(document.activeElement))
+    const toolbar = focusedImage?.querySelector<HTMLElement>(`.${GRAPHIC_CHROME_CLASS_NAMES.chrome}:focus-within`)
+    const port = this.viewMode === 'reading' ? this.readingContainer : view.scrollDOM
+    const portTop = toolbar && port ? port.getBoundingClientRect().top + port.clientTop : 0
     const imageChrome = imageFrames > 0 || imageOverlayOpen
       ? {
+          focusedToolbar: focusedImage && toolbar ? {
+            frameTop: focusedImage.getBoundingClientRect().top - portTop,
+            top: toolbar.getBoundingClientRect().top - portTop,
+            popupHit: hitPaintedElement(toolbar.querySelector(`.${GRAPHIC_CHROME_CLASS_NAMES.popup}`)),
+          } : undefined,
           frames: imageFrames,
           editButtons: imageFrameEls.reduce(
             (n, f) => n + f.querySelectorAll(`.${GRAPHIC_CHROME_CLASS_NAMES.edit}`).length, 0),
@@ -13969,7 +13980,7 @@ export class WebviewSyncController {
       img.replaceWith(frame)
       frame.append(
         img,
-        buildImageChrome(frame, {
+        buildFrameChrome(frame, {
           onPopup: () => {
             openImagePopup(rawSrc, img.alt)
           },

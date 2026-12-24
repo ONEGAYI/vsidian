@@ -2626,8 +2626,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "live",
       "reading"
     ],
-    "states": "渲染成功后才允许显示，按钮默认隐藏，悬停相框或按钮键盘聚焦时显现。图片只在 loaded 态显示，由 data-vsidian-img-state 的兄弟或子代选择器驱动；相框布局保持行内混排与独行两种形态。",
-    "dom": "live：围栏 widget 外层 frame；阅读：mermaid/图形容器外层 frame。图片形态：live 槽位 span 兼任 frame（vsidian-image 叠加）；阅读 img 经 inline frame span 包裹。按钮组挂在 frame 内绝对定位；通常贴右上角，图片空间不足时紧凑底座贴到图外，避免盖住拖动手柄。",
+    "states": "渲染成功后才允许显示，按钮默认隐藏，悬停相框或按钮键盘聚焦时显现。图片和图形围栏的按钮组吸顶后以 86% 不透明度显示；指针移到按钮上、键盘聚焦或高对比度模式下保持不透明。图片只在 loaded 态显示，由 data-vsidian-img-state 的兄弟或子代选择器驱动；相框布局保持行内混排与独行两种形态。",
+    "dom": "live：围栏 widget 外层 frame；阅读：mermaid/图形容器外层 frame。图片形态：live 槽位 span 兼任 frame（vsidian-image 叠加）；阅读 img 经 inline frame span 包裹。按钮组在 frame 内绝对定位。图顶滚出时，原按钮组用 translate 在图内吸顶，不覆盖后文或拖动手柄。图片空间不足时紧凑底座贴在图外。",
     "example": ".vsidian-graphic-chrome {\n  opacity: 1;\n}",
     "obsidian": {
       "counterpart": "无（Obsidian 图表块无公开按钮组结构）",
@@ -2635,7 +2635,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     },
     "verification": [
       "集成「图形化代码块按钮组与图表弹窗」（#111）：paint.graphic.frames/editButtons/popupButtons",
-      "浏览器 graphicPopup：悬停显隐（透明度两态）",
+      "浏览器 graphicPopup / imagePopup：双视图悬停显隐、吸顶与点击；集成 paint.imageChrome.focusedToolbar：长图键盘聚焦与命中",
       "集成「界面域样式契约」（#133）：chromeSelectors[\"graphic-chrome\"] 探针命中",
       "单元/浏览器 imagePopup（#212）：图片按钮组构成、悬停显隐与排除项；双模式聚合底座、悬停按钮不透出图片色（计算样式）"
     ],
@@ -7202,8 +7202,8 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
   },
   "graphic-chrome": {
     "purpose": "The graphic code block wrapper and its top-right button group: edit opens source editing (Live only), and popup opens the diagram preview. Block-level native HTML in Live reuses the button family (edit only, with its own positioning host, .vsidian-live-html). Images reuse the controls and interactions (#212): edit and popup in Live, popup only in Reading. Images inside links or table cells do not get a button group. Image buttons share an opaque rounded shadowed plate, with a separate face only on hover; graphic blocks and block-level HTML retain separate button faces. Hover uses the existing theme color over the editor background, so translucent theme colors do not let the image bleed through.",
-    "states": "Successful rendering enables the controls. They are hidden by default and shown on frame hover or keyboard focus. For images, the loaded state is selected through data-vsidian-img-state using sibling or child selectors. The frame preserves inline and standalone image layout.",
-    "dom": "Live: the frame around the fence widget; Reading: the frame around the mermaid/graphic container. Image form: the Live slot span doubles as the frame; Reading images are wrapped by an inline frame span. The group is positioned absolutely inside the frame, normally at the top right. When the image has too little room, a compact group sits outside the image, clear of the resize handle.",
+    "states": "Successful rendering enables the controls. They are hidden by default and shown on frame hover or keyboard focus. Pinned controls on images and graphic blocks use 86% opacity, returning to full opacity on button hover, keyboard focus or in high contrast mode. For images, the loaded state is selected through data-vsidian-img-state using sibling or child selectors. The frame preserves inline and standalone image layout.",
+    "dom": "Live: the frame around the fence widget; Reading: the frame around the mermaid/graphic container. Image form: the Live slot span doubles as the frame; Reading images are wrapped by an inline frame span. The group is positioned absolutely inside the frame. When the top scrolls out of view, translate keeps the same controls near the viewport top, clear of the resize handle and following text. When space is tight, a compact group sits outside the image.",
     "obsidian": {
       "counterpart": "None (Obsidian diagram blocks have no public button-group structure)"
     }

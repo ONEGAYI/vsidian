@@ -55,7 +55,7 @@
 // mount 注入、dispose 清空）。
 import type { ImageResultPayload } from './imageResource'
 import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
-import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome } from './graphicBlockChrome'
+import { GRAPHIC_CHROME_CLASS_NAMES, buildFrameChrome } from './graphicBlockChrome'
 import { openImagePopup } from './imagePopup'
 import { isImageFileExtension } from '../shared/imageRefresh'
 import { classifyLocalRefContentKind, refEmbedTargetIsImage, type LocalRefContentKind } from '../shared/refContent'
@@ -1917,7 +1917,7 @@ function applyHoverImageContent(
   img.alt = ''
   frame.appendChild(img)
   const popupSrc = loaded.src
-  frame.appendChild(buildImageChrome(frame, {
+  frame.appendChild(buildFrameChrome(frame, {
     onPopup: () => {
       const file = state.spec.workspaceFile
       openImagePopup(popupSrc, '', undefined, file ? { id: file.id, name: state.target } : undefined)

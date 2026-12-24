@@ -14,6 +14,7 @@ export const GRAPHIC_CHROME_CLASS_NAMES = {
   /** 按钮组根（absolute 右上；仅在渲染成功态显示，CSS 兄弟选择器驱动） */
   chrome: 'vsidian-graphic-chrome',
   compact: 'vsidian-graphic-chrome-compact',
+  stuck: 'vsidian-graphic-chrome-stuck',
   edit: 'vsidian-graphic-chrome-edit',
   popup: 'vsidian-graphic-chrome-popup',
 } as const
@@ -94,36 +95,103 @@ export function buildGraphicChrome(actions: GraphicChromeActions): HTMLElement {
   return chrome
 }
 
-/** 图片够大时工具栏贴右上角；放不下时，紧凑工具栏贴到图外，不盖住拖动热区。 */
-export function buildImageChrome(frame: HTMLElement, actions: GraphicChromeActions): HTMLElement {
+/** 图片和图形围栏共用；原生 HTML 只调用 buildGraphicChrome，不参与吸顶。 */
+export function buildFrameChrome(frame: HTMLElement, actions: GraphicChromeActions): HTMLElement {
   // Live 重取复用 frame。pointerover 也能捕获指针下换成新图的情况。
-  frame.addEventListener('pointerover', placeImageChrome)
-  frame.addEventListener('focusin', placeImageChrome)
+  frame.addEventListener('pointerover', trackFrameChrome)
+  frame.addEventListener('focusin', trackFrameChrome)
   return buildGraphicChrome(actions)
 }
 
-function placeImageChrome(event: Event): void {
+const tracking = new WeakSet<HTMLElement>()
+const scrollPorts = '.cm-scroller, .vsidian-view-reading, .vsidian-hover-popup-scroll, .vsidian-embed-card-scroll'
+
+/** 只跟踪悬停或聚焦的原按钮组。原地平移保留兄弟选择器、点击目标和正文高度。 */
+function trackFrameChrome(event: Event): void {
   const frame = event.currentTarget as HTMLElement
-  const chrome = frame.querySelector<HTMLElement>(`:scope > .${GRAPHIC_CHROME_CLASS_NAMES.chrome}`)!
-  // 没有加载成功时 CSS 不显示按钮，无需定位。
-  if (chrome.offsetWidth === 0) return
+  const chrome = frame.querySelector<HTMLElement>(`:scope > .${GRAPHIC_CHROME_CLASS_NAMES.chrome}`)
+  if (!chrome || tracking.has(chrome) || !chrome.childElementCount) return
+  if (event.type === 'focusin' && !chrome.contains(event.target as Node)) return
+  const ports: HTMLElement[] = []
+  // 嵌入卡片与悬浮预览可能由阅读容器的外层负责滚动。
+  for (let port = frame.closest<HTMLElement>(scrollPorts); port; port = port.parentElement?.closest(scrollPorts) ?? null) {
+    ports.push(port)
+  }
+  if (!ports.length) return
+  tracking.add(chrome)
+  const handle = frame.querySelector<HTMLElement>(`:scope > .${IMAGE_RESIZE_CLASS_NAMES.handle}`)
+  const isImage = frame.classList.contains(IMAGE_CLASS_NAMES.image)
+  let sticky = true
+  const update = () => {
+    if (!sticky || !chrome.offsetWidth) return
+    const rect = frame.getBoundingClientRect()
+    const top = Math.max(...ports.map(port => port.getBoundingClientRect().top + port.clientTop))
+    const bottom = handle?.getBoundingClientRect().top ?? rect.bottom
+    const inset = chrome.offsetTop
+    const limit = bottom - rect.top - chrome.offsetHeight - inset * 2
+    const offset = Math.max(0, Math.min(top - rect.top, limit))
+    chrome.style.translate = offset ? `0 ${offset}px` : ''
+    chrome.classList.toggle(GRAPHIC_CHROME_CLASS_NAMES.stuck, offset > 0)
+  }
+  const stop = () => {
+    tracking.delete(chrome)
+    observer?.disconnect()
+    for (const port of ports) port.removeEventListener('scroll', update)
+    frame.removeEventListener('pointerleave', leave)
+    frame.removeEventListener('focusout', leave)
+  }
+  const leave = (event: Event) => {
+    if (event.type === 'pointerleave' ? chrome.matches(':focus-within') : frame.matches(':hover')) return
+    // 大步滚动可先触发 pointerleave 再派发 scroll，淡出也应从新位置开始。
+    update()
+    stop()
+  }
+  const layout = () => {
+    // 虚拟化退场、切换源码或重取图片均可能不派发 pointerleave。
+    // pointerover 回调执行时浏览器还可能没有更新 :hover，不能靠它判断是否已离开。
+    if (!chrome.isConnected || !frame.getClientRects().length) return stop()
+    if (!chrome.offsetWidth) return
+    if (isImage) sticky = placeImageChrome(frame, chrome, handle, ports[0]!)
+    update()
+  }
+  const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(layout)
+  observer?.observe(frame)
+  observer?.observe(chrome)
+  for (const port of ports) {
+    port.addEventListener('scroll', update, { passive: true })
+    observer?.observe(port)
+  }
+  frame.addEventListener('pointerleave', leave)
+  frame.addEventListener('focusout', leave)
+  layout()
+}
+
+/** 矮图的紧凑工具栏仍贴在图外，不参与纵向平移。 */
+function placeImageChrome(
+  frame: HTMLElement, chrome: HTMLElement, handle: HTMLElement | null, scroller: HTMLElement,
+): boolean {
   chrome.classList.remove(GRAPHIC_CHROME_CLASS_NAMES.compact)
   chrome.style.left = ''
   chrome.style.top = ''
+  chrome.style.translate = ''
 
   const image = frame.getBoundingClientRect()
   const toolbar = chrome.getBoundingClientRect()
-  const handleTop = frame.querySelector(`:scope > .${IMAGE_RESIZE_CLASS_NAMES.handle}`)
-    ?.getBoundingClientRect().top ?? image.bottom
-  if (toolbar.left >= image.left && toolbar.bottom <= handleTop) return
+  const handleTop = handle?.getBoundingClientRect().top ?? image.bottom
+  if (toolbar.left >= image.left && toolbar.bottom <= handleTop) return true
 
   chrome.classList.add(GRAPHIC_CHROME_CLASS_NAMES.compact)
-  const scroller = frame.closest<HTMLElement>('.cm-scroller, .vsidian-view-reading, .vsidian-hover-popup-scroll')
-    ?? document.documentElement
   const bounds = scroller.getBoundingClientRect()
   const scrollLeft = bounds.left + scroller.clientLeft
   const gutter = scroller.querySelector(':scope > .cm-gutters')?.getBoundingClientRect().right ?? scrollLeft
   const width = chrome.offsetWidth
+  // 细长图的上下两端可能同时离屏。紧贴侧边，指针可从图面连续移入。
+  if (toolbar.bottom <= handleTop && image.height > scroller.clientHeight) {
+    const right = scrollLeft + scroller.clientWidth
+    const side = image.right + width <= right ? image.right : image.left - width
+    chrome.style.left = `${Math.max(gutter, Math.min(side, right - width)) - image.left}px`
+    return true
+  }
   const preferredLeft = image.width < width ? image.left + (image.width - width) / 2 : image.right - width
   const left = Math.max(gutter, Math.min(preferredLeft, scrollLeft + scroller.clientWidth - width))
   const bottom = Math.min(bounds.top + scroller.clientTop + scroller.clientHeight, window.innerHeight)
@@ -133,6 +201,8 @@ function placeImageChrome(event: Event): void {
     : Math.min(image.top, handleTop) - chrome.offsetHeight
   chrome.style.left = `${left - image.left}px`
   chrome.style.top = `${top - image.top}px`
+  chrome.classList.remove(GRAPHIC_CHROME_CLASS_NAMES.stuck)
+  return false
 }
 
 /** 把既有渲染容器包进定位 frame 并挂按钮组（阅读挂载钩子用；幂等——
@@ -146,7 +216,7 @@ export function wrapGraphicFrame(inner: HTMLElement, actions: GraphicChromeActio
   const frame = document.createElement('div')
   frame.className = GRAPHIC_CHROME_CLASS_NAMES.frame
   inner.replaceWith(frame)
-  frame.append(inner, buildGraphicChrome(actions))
+  frame.append(inner, buildFrameChrome(frame, actions))
   return frame
 }
 
