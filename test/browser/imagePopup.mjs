@@ -45,6 +45,19 @@ const DOC = [
   '',
 ].join('\n')
 
+async function imagePage(mode, text, images, viewport = { width: 720, height: 480 }) {
+  const doc = await browser.newPage({ viewport })
+  await doc.setContent('<!DOCTYPE html><div id="app"></div>')
+  await doc.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  await doc.addScriptTag({ path: output })
+  await doc.evaluate(({ mode, text, images }) => {
+    for (const [src, data] of Object.entries(images)) window.serveImg(src, data)
+    window.initImgDoc(text)
+    window.setImgMode(mode)
+  }, { mode, text, images })
+  return doc
+}
+
 try {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } })
   const errors = []
@@ -449,15 +462,8 @@ try {
 
   // 用真实长图滚过临界点；直接在屏幕坐标点击，不能让 locator 自动滚回图顶。
   for (const mode of ['live', 'reading']) {
-    const doc = await browser.newPage({ viewport: { width: 720, height: 480 } })
-    await doc.setContent('<!DOCTYPE html><div id="app"></div>')
-    await doc.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await doc.addScriptTag({ path: output })
-    await doc.evaluate(([src, data, mode]) => {
-      window.serveImg(src, data)
-      window.initImgDoc(['# 长图', '', `![长图|320x1440](${src})`, '', '图后正文\n\n'.repeat(24)].join('\n'))
-      window.setImgMode(mode)
-    }, [PIC, picData, mode])
+    const doc = await imagePage(mode, ['# 长图', '', `![长图|320x1440](${PIC})`, '', '图后正文\n\n'.repeat(24)].join('\n'),
+      { [PIC]: picData })
     const image = doc.locator(`.vsidian-view-${mode} .vsidian-graphic-frame.vsidian-image`)
     await image.locator('img').waitFor()
     const toolbarOpacity = () => image.locator('.vsidian-graphic-chrome').evaluate(async bar => {
@@ -537,6 +543,84 @@ try {
       narrow.gap < 0 && (await measure()).hit, JSON.stringify(narrow))
     await doc.close()
   }
+
+  // 文末等比长图：从图中段按真实 Tab，随后离开并缩窄分栏。
+  for (const mode of ['live', 'reading']) {
+    const svg = '<svg width="100%" viewBox="0 0 400 2400" xmlns="http://www.w3.org/2000/svg"></svg>'
+    const doc = await imagePage(mode, '# 长图\n\n![长图](tall.svg)\n',
+      { 'tall.svg': 'data:image/svg+xml,' + encodeURIComponent(svg) }, { width: 1000, height: 420 })
+    const image = doc.locator(`.vsidian-view-${mode} .vsidian-graphic-frame`)
+    await image.locator('img').waitFor()
+    const middle = () => image.evaluate(async frame => {
+      frame.closest('.cm-scroller, .vsidian-view-reading').scrollTop = 3200
+      await new Promise(requestAnimationFrame)
+      return frame.getBoundingClientRect().left
+    })
+    await middle()
+    // 只设 Tab 的起点，不能调用目标按钮的 focus({preventScroll:true}) 掩盖浏览器回卷。
+    await image.evaluate(frame => { frame.tabIndex = -1; frame.focus({ preventScroll: true }) })
+    await doc.keyboard.press('Tab')
+    const focused = await image.evaluate(async frame => {
+      const bar = frame.querySelector('.vsidian-graphic-chrome')
+      await Promise.all(bar.getAnimations({ subtree: true }).map(a => a.finished))
+      const btn = bar.querySelector('button')
+      const view = frame.closest('.cm-scroller, .vsidian-view-reading')
+      return { focus: btn.matches(':focus-visible'), opacity: getComputedStyle(btn).opacity,
+        scrolled: view.scrollTop, top: bar.getBoundingClientRect().top - view.getBoundingClientRect().top }
+    })
+    check(`${mode} 未悬停时 Tab 聚焦吸顶按钮且不回卷`, focused.focus && focused.opacity === '1' &&
+      focused.scrolled > 3000 && Math.abs(focused.top - 12) < 1, JSON.stringify(focused))
+    await doc.evaluate(() => document.activeElement.blur())
+    const left = await middle()
+    await doc.mouse.move(left + 80, 140)
+    const bar = image.locator('.vsidian-graphic-chrome')
+    await bar.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
+    await doc.mouse.move(2, 2)
+    await bar.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
+    await doc.setViewportSize({ width: 340, height: 420 })
+    const extra = await image.evaluate(async frame => {
+      const view = frame.closest('.cm-scroller, .vsidian-view-reading')
+      view.scrollTop = 0
+      await new Promise(requestAnimationFrame)
+      const toolbar = frame.querySelector('.vsidian-graphic-chrome')
+      const height = view.scrollHeight
+      toolbar.style.display = 'none'
+      return height - view.scrollHeight
+    })
+    check(`${mode} 缩窄后隐藏工具栏不撑高文末`, extra === 0, `额外高度=${extra}`)
+    await doc.close()
+  }
+
+  // 同段前图迟到，长图本身尺寸和视口滚动值不变，只有图顶位置发生变化。
+  const delayed = await imagePage('reading', '# 长图\n\n![迟到](slow.svg)  \n![长图|320x1800](tall.svg)\n',
+    { 'tall.svg': picData })
+  const last = delayed.locator('.vsidian-view-reading .vsidian-graphic-frame').last()
+  await last.locator('img').waitFor()
+  const shift = await last.evaluate(frame => {
+    const view = frame.closest('.vsidian-view-reading')
+    view.scrollTop = 820
+    return { x: frame.getBoundingClientRect().left + 80, top: frame.getBoundingClientRect().top }
+  })
+  await delayed.mouse.move(shift.x, 150)
+  await delayed.waitForFunction(() => getComputedStyle(document.querySelector(
+    '.vsidian-view-reading img[alt="长图"] ~ .vsidian-graphic-chrome button')).opacity === '1')
+  await delayed.evaluate(data => {
+    const req = window.imgSent().findLast(m => m.kind === 'image.request' && m.src === 'slow.svg')
+    window.controller.handleHostMessage({ kind: 'image.result', reqId: req.reqId, ok: true, src: data })
+  }, picData)
+  await delayed.locator('.vsidian-view-reading img[alt="迟到"]').evaluate(img => img.decode())
+  const moved = await last.evaluate(async frame => {
+    // 首次 rAF 早于布局和 ResizeObserver，等同段布局提交再读取这一帧的绘制位置。
+    await new Promise(resolve => {
+      const observer = new ResizeObserver(() => { observer.disconnect(); resolve() })
+      observer.observe(frame.closest('.vsidian-reading-block'))
+    })
+    const top = frame.closest('.vsidian-view-reading').getBoundingClientRect().top
+    return { y: frame.getBoundingClientRect().top, bar: frame.querySelector('.vsidian-graphic-chrome').getBoundingClientRect().top - top }
+  })
+  check('前图迟到时同段长图工具栏仍然吸顶', moved.y > shift.top + 60 && Math.abs(moved.bar - 12) < 1,
+    JSON.stringify({ shift, moved }))
+  await delayed.close()
 
   if (failures.length > 0) {
     console.error(`imagePopup: ${failures.length} 条断言红`)

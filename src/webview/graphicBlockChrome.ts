@@ -95,75 +95,91 @@ export function buildGraphicChrome(actions: GraphicChromeActions): HTMLElement {
   return chrome
 }
 
-/** 图片和图形围栏共用；原生 HTML 只调用 buildGraphicChrome，不参与吸顶。 */
+const scrollPorts = '.cm-scroller, .vsidian-view-reading, .vsidian-hover-popup-scroll, .vsidian-embed-card-scroll'
+const releaseChrome = new WeakMap<HTMLElement, () => void>()
+
+/** 浏览器先滚动再派发 focusin，故进入视口就定位，不能等悬停或 Tab 已聚焦。
+ *  显隐仍由 CSS 控制；离开视口即解除跟踪，避免监听器持有虚拟化回收的图块。 */
 export function buildFrameChrome(frame: HTMLElement, actions: GraphicChromeActions): HTMLElement {
-  // Live 重取复用 frame。pointerover 也能捕获指针下换成新图的情况。
-  frame.addEventListener('pointerover', trackFrameChrome)
-  frame.addEventListener('focusin', trackFrameChrome)
-  return buildGraphicChrome(actions)
+  // Live 资源重取会复用 frame，换掉其内部的图和按钮。
+  releaseChrome.get(frame)?.()
+  const chrome = buildGraphicChrome(actions)
+  if (!chrome.childElementCount || typeof IntersectionObserver === 'undefined') return chrome
+  let stop: (() => void) | undefined
+  const observer = new IntersectionObserver(entries => {
+    if (entries.at(-1)?.isIntersecting && chrome.isConnected) {
+      stop ??= trackFrameChrome(frame, chrome)
+    } else {
+      stop?.()
+      stop = undefined
+    }
+  })
+  observer.observe(frame)
+  releaseChrome.set(frame, () => {
+    observer.disconnect()
+    stop?.()
+    releaseChrome.delete(frame)
+  })
+  return chrome
 }
 
-const tracking = new WeakSet<HTMLElement>()
-const scrollPorts = '.cm-scroller, .vsidian-view-reading, .vsidian-hover-popup-scroll, .vsidian-embed-card-scroll'
-
-/** 只跟踪悬停或聚焦的原按钮组。原地平移保留兄弟选择器、点击目标和正文高度。 */
-function trackFrameChrome(event: Event): void {
-  const frame = event.currentTarget as HTMLElement
-  const chrome = frame.querySelector<HTMLElement>(`:scope > .${GRAPHIC_CHROME_CLASS_NAMES.chrome}`)
-  if (!chrome || tracking.has(chrome) || !chrome.childElementCount) return
-  if (event.type === 'focusin' && !chrome.contains(event.target as Node)) return
+/** 原地平移保留兄弟选择器、点击目标和正文高度。 */
+function trackFrameChrome(frame: HTMLElement, chrome: HTMLElement): (() => void) | undefined {
   const ports: HTMLElement[] = []
   // 嵌入卡片与悬浮预览可能由阅读容器的外层负责滚动。
   for (let port = frame.closest<HTMLElement>(scrollPorts); port; port = port.parentElement?.closest(scrollPorts) ?? null) {
     ports.push(port)
   }
   if (!ports.length) return
-  tracking.add(chrome)
   const handle = frame.querySelector<HTMLElement>(`:scope > .${IMAGE_RESIZE_CLASS_NAMES.handle}`)
   const isImage = frame.classList.contains(IMAGE_CLASS_NAMES.image)
   let sticky = true
+  let offset = 0
+  const move = (next: number) => {
+    if (next === offset) return
+    chrome.style.translate = next ? `0 ${next}px` : ''
+    chrome.classList.toggle(GRAPHIC_CHROME_CLASS_NAMES.stuck, next > 0)
+    offset = next
+  }
   const update = () => {
     if (!sticky || !chrome.offsetWidth) return
     const rect = frame.getBoundingClientRect()
     const top = Math.max(...ports.map(port => port.getBoundingClientRect().top + port.clientTop))
+    if (rect.top >= top || rect.bottom <= top) return move(0)
     const bottom = handle?.getBoundingClientRect().top ?? rect.bottom
-    const inset = chrome.offsetTop
-    const limit = bottom - rect.top - chrome.offsetHeight - inset * 2
-    const offset = Math.max(0, Math.min(top - rect.top, limit))
-    chrome.style.translate = offset ? `0 ${offset}px` : ''
-    chrome.classList.toggle(GRAPHIC_CHROME_CLASS_NAMES.stuck, offset > 0)
-  }
-  const stop = () => {
-    tracking.delete(chrome)
-    observer?.disconnect()
-    for (const port of ports) port.removeEventListener('scroll', update)
-    frame.removeEventListener('pointerleave', leave)
-    frame.removeEventListener('focusout', leave)
-  }
-  const leave = (event: Event) => {
-    if (event.type === 'pointerleave' ? chrome.matches(':focus-within') : frame.matches(':hover')) return
-    // 大步滚动可先触发 pointerleave 再派发 scroll，淡出也应从新位置开始。
-    update()
-    stop()
+    const limit = bottom - rect.top - chrome.offsetHeight - chrome.offsetTop * 2
+    move(Math.max(0, Math.min(top - rect.top, limit)))
   }
   const layout = () => {
-    // 虚拟化退场、切换源码或重取图片均可能不派发 pointerleave。
-    // pointerover 回调执行时浏览器还可能没有更新 :hover，不能靠它判断是否已离开。
-    if (!chrome.isConnected || !frame.getClientRects().length) return stop()
-    if (!chrome.offsetWidth) return
-    if (isImage) sticky = placeImageChrome(frame, chrome, handle, ports[0]!)
+    if (!chrome.offsetWidth) return move(0)
+    if (isImage) {
+      sticky = placeImageChrome(frame, chrome, handle, ports[0]!)
+      if (!sticky) return move(0)
+    }
     update()
   }
-  const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(layout)
-  observer?.observe(frame)
-  observer?.observe(chrome)
+  // 只在小图需要翻转到图外时，进入图面再按当前可见空间选边。
+  const enter = () => { if (!sticky) layout() }
+  const resize = new ResizeObserver(layout)
+  resize.observe(frame)
+  resize.observe(chrome)
+  // 同段前图加载或 Live 上方内容改变会推移当前图，但图本身不一定变高。
+  const content = frame.closest('.vsidian-reading-block, .cm-content')
+  if (content) resize.observe(content)
   for (const port of ports) {
     port.addEventListener('scroll', update, { passive: true })
-    observer?.observe(port)
+    resize.observe(port)
   }
-  frame.addEventListener('pointerleave', leave)
-  frame.addEventListener('focusout', leave)
+  frame.addEventListener('pointerenter', enter)
+  frame.addEventListener('focusin', enter)
   layout()
+  return () => {
+    resize.disconnect()
+    for (const port of ports) port.removeEventListener('scroll', update)
+    frame.removeEventListener('pointerenter', enter)
+    frame.removeEventListener('focusin', enter)
+    move(0)
+  }
 }
 
 /** 矮图的紧凑工具栏仍贴在图外，不参与纵向平移。 */
@@ -173,12 +189,13 @@ function placeImageChrome(
   chrome.classList.remove(GRAPHIC_CHROME_CLASS_NAMES.compact)
   chrome.style.left = ''
   chrome.style.top = ''
-  chrome.style.translate = ''
 
   const image = frame.getBoundingClientRect()
   const toolbar = chrome.getBoundingClientRect()
   const handleTop = handle?.getBoundingClientRect().top ?? image.bottom
-  if (toolbar.left >= image.left && toolbar.bottom <= handleTop) return true
+  // offsetTop 不含吸顶位移；重排测量无需先把正在显示的按钮移回原位。
+  const fitsHeight = image.top + chrome.offsetTop + toolbar.height <= handleTop
+  if (toolbar.left >= image.left && fitsHeight) return true
 
   chrome.classList.add(GRAPHIC_CHROME_CLASS_NAMES.compact)
   const bounds = scroller.getBoundingClientRect()
@@ -186,7 +203,7 @@ function placeImageChrome(
   const gutter = scroller.querySelector(':scope > .cm-gutters')?.getBoundingClientRect().right ?? scrollLeft
   const width = chrome.offsetWidth
   // 细长图的上下两端可能同时离屏。紧贴侧边，指针可从图面连续移入。
-  if (toolbar.bottom <= handleTop && image.height > scroller.clientHeight) {
+  if (fitsHeight && image.height > scroller.clientHeight) {
     const right = scrollLeft + scroller.clientWidth
     const side = image.right + width <= right ? image.right : image.left - width
     chrome.style.left = `${Math.max(gutter, Math.min(side, right - width)) - image.left}px`
@@ -201,7 +218,6 @@ function placeImageChrome(
     : Math.min(image.top, handleTop) - chrome.offsetHeight
   chrome.style.left = `${left - image.left}px`
   chrome.style.top = `${top - image.top}px`
-  chrome.classList.remove(GRAPHIC_CHROME_CLASS_NAMES.stuck)
   return false
 }
 
