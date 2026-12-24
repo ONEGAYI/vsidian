@@ -495,6 +495,14 @@ try {
   console.log('[悬停预览][PASS] 浮层内链接可点击：双链/普通链接经 open 通道（sourceDocUri）+ 零写回')
 
   // ---- 场景 P：笔记属性区——默认折叠 + 标题行热区显示按钮 + 点击展开 ----
+  const fmToggle = page.locator('.vsidian-hover-popup .vsidian-hover-fm-toggle')
+  // 墙钟等待不代表 Chromium 已绘完过渡；没有过渡时直接读当前态。
+  const readSettledFm = () => fmToggle.evaluate(async button => {
+    await Promise.all(button.getAnimations()
+      .filter(animation => animation.transitionProperty === 'opacity')
+      .map(animation => animation.finished))
+    return window.readHoverFm()
+  })
   await hoverNthWikilink(0)
   await respondB(await lastRequest())
   await page.waitForTimeout(120)
@@ -510,13 +518,12 @@ try {
   assert.ok(popup.codeTokenSpans > 0, `代码块应有 token span（实际 ${popup.codeTokenSpans}）`)
   // 标题整行是悬停热区：hover 标题行 → 按钮显示并接指针（不是悬停自动展开）
   await page.locator('.vsidian-hover-popup .vsidian-hover-fm .vsidian-fm-header').hover()
-  await page.waitForTimeout(220) // 按钮透明度有 0.12s 过渡——等过渡完成再断言
-  fm = await page.evaluate(() => window.readHoverFm())
+  fm = await readSettledFm()
   assert.equal(fm.collapsed, true, '悬停标题行不自动展开')
   assert.equal(fm.btnOpacity, '1', '悬停标题行应显示切换按钮')
   assert.equal(fm.btnPointerEvents, 'auto', '显示后按钮应可点击')
   // 点击按钮展开：属性行回到可见
-  await page.locator('.vsidian-hover-fm-toggle').click()
+  await fmToggle.click()
   fm = await page.evaluate(() => window.readHoverFm())
   assert.equal(fm.collapsed, false, '点击按钮应展开')
   assert.notEqual(fm.rowDisplay, 'none', '展开后属性行可见')
@@ -542,13 +549,11 @@ try {
       active.blur()
     }
   })
-  await page.waitForTimeout(220) // 透明度过渡回落完成后再断言（非热区且无聚焦 = 隐藏）
-  fm = await page.evaluate(() => window.readHoverFm())
+  fm = await readSettledFm()
   assert.equal(fm.btnOpacity, '0', '指针在正文（非热区）且无键盘聚焦时按钮应保持隐藏')
   await page.keyboard.press('Tab') // 建立键盘模态（此后聚焦按 :focus-visible 呈现）
-  await page.locator('.vsidian-hover-fm-toggle').focus()
-  await page.waitForTimeout(220) // 透明度过渡完成后再断言
-  fm = await page.evaluate(() => window.readHoverFm())
+  await fmToggle.focus()
+  fm = await readSettledFm()
   assert.equal(fm.btnOpacity, '1', '键盘聚焦应显示按钮（focus-visible）')
   assert.equal(fm.btnPointerEvents, 'auto', '键盘聚焦后按钮可操作')
   const focusState = await page.evaluate(() => {
