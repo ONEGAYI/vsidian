@@ -13,7 +13,7 @@
 // - 本模块不做 DOM/CM6 装饰（纯区间计算），node 单测直驱
 import { classHighlighter, highlightTree, tagHighlighter, tags } from '@lezer/highlight'
 import type { Parser } from '@lezer/common'
-import { StreamLanguage, type StreamParser } from '@codemirror/language'
+import { StreamLanguage, type StreamParser, type StringStream } from '@codemirror/language'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { jsonc, json5 } from './jsonDialects'
@@ -72,6 +72,214 @@ export interface CodeHighlighting {
   tokens: readonly CodeTokenRange[]
   quoteLineStarts: readonly number[]
   diffLines?: readonly { from: number; kind: 'inserted' | 'deleted' }[]
+}
+
+// legacy-modes 6.5.4 的 Shell 只按内置词表识别命令，且 builtin 和 def
+// 都落在默认前景色。只在顶层判断命令位置，引号和展开交给原词法栈。
+// 词法栈和待处理的 heredoc 都是顶层数组，StreamLanguage 快照会复制它们。
+type ShellPosition = 'command' | 'operand' | 'prefix' | 'argument'
+interface ShellState {
+  tokens: unknown[]
+  // operand 等待重定向目标或选项值，prefix 正在读这个词或前置赋值。
+  position: ShellPosition
+  valueOptions?: RegExp
+  parentheses?: { array: boolean; resume: ShellPosition; outer: ShellState['parentheses'] }
+  heredocs: { delimiter: string; stripTabs: boolean }[]
+  expectsIn?: 'loop' | 'case-word' | 'case'
+  caseDepth: number
+  patternDepth?: number // 仅在 case 模式头中计数嵌套的扩展 glob
+  arithmeticDepth: number
+  continued: boolean
+}
+
+// 只对命令前缀解析带值选项，普通程序的参数不会开启新的命令位置。
+const shellValueOptions = new Map([
+  ['sudo', /^(?:-[ugChpRTDrtU]|--(?:user|group|close-from|host|prompt|chroot|command-timeout|chdir|role|type|other-user))$/],
+  ['env', /^(?:-[uCS]|--(?:unset|chdir|split-string))$/],
+  ['exec', /^-a$/],
+])
+
+function shellCommand(stream: StringStream, state: ShellState, tag: string | null): string | null {
+  // 先读完整路径，避免把 if.sh 等文件名的一部分识别为关键字。
+  const bare = /^[\w./~]/.test(stream.current())
+  const extended = bare && stream.eatWhile(/[\w./~+-]/)
+  const word = stream.current()
+  state.expectsIn = word === 'case' ? 'case-word' : /^(?:for|select)$/.test(word) ? 'loop' : undefined
+  if (/^(?:if|elif|then|else|while|until|do|function|!|\{)$/.test(word)) return 'keyword'
+  state.position = 'argument'
+  if (/^(?:case|select|local|declare|readonly|return|break|continue|\})$/.test(word)) return 'keyword'
+  if (!bare || (!extended && tag && tag !== 'builtin')) return shellStyle(tag)
+  state.valueOptions = shellValueOptions.get(word)
+  if (state.valueOptions || word === 'command' || word === 'time') state.position = 'command'
+  return 'variableName.function'
+}
+
+function shellStyle(tag: string | null): string | null {
+  if (tag === 'builtin') return null
+  if (tag === 'def') return 'variableName variableName.special'
+  if (tag === 'quote') return 'string.special'
+  return tag
+}
+
+function shellArithmetic(stream: StringStream, state: ShellState): string | null {
+  // 算术中的分号、位移和括号不分隔命令，也不启动 heredoc。
+  if (stream.match(/^[a-zA-Z_]\w*/)) return 'variableName.special'
+  if (stream.match(/^\d+/)) return 'number'
+  if (stream.eat('(')) state.arithmeticDepth++
+  else if (stream.eat(')')) state.arithmeticDepth--
+  else if (!stream.eat(/[^$"'\\`]/)) return shellStyle(shell.token(stream, state))
+  return 'operator'
+}
+
+// heredoc 的结束词可拼接裸词、引号片段和转义字符。只去引号，不展开变量。
+function shellHeredoc(stream: StringStream, state: ShellState): string {
+  const stripTabs = !!stream.eat('-')
+  stream.eatWhile(/[ \t]/)
+  const start = stream.pos
+  let quote = ''
+  let delimiter = ''
+  while (!stream.eol()) {
+    if (!quote && /[\s<>();&|]/.test(stream.peek()!)) break
+    const ch = stream.next()!
+    if (ch === quote) quote = ''
+    else if (!quote && (ch === '"' || ch === "'")) quote = ch
+    else if (ch === '\\' && quote !== "'") {
+      if (stream.eol()) return 'operator'
+      if (quote && !/["$`\\]/.test(stream.peek()!)) delimiter += ch
+      delimiter += stream.next()!
+    } else delimiter += ch
+  }
+  if (quote || stream.pos === start) return 'operator'
+  state.heredocs.push({ delimiter, stripTabs })
+  return 'string.special'
+}
+
+// case 的模式头里 | 是候选分隔符，) 只结束模式，不能弹出外层进程替换。
+function shellCasePattern(stream: StringStream, state: ShellState, depth: number): string | null {
+  state.position = 'argument'
+  if (stream.match(/^[?*+@!]\(/)) {
+    state.patternDepth = depth + 1
+    return 'operator'
+  }
+  if (stream.eat(')')) {
+    if (depth === 0) {
+      state.patternDepth = undefined
+      state.position = 'command'
+    } else state.patternDepth = depth - 1
+    return 'operator'
+  }
+  if (stream.eat(/[|(]/)) return 'operator'
+  const tag = shell.token(stream, state)
+  return tag === 'keyword' ? null : shellStyle(tag)
+}
+
+const shellWithCommands: StreamParser<ShellState> = {
+  name: 'shell',
+  languageData: shell.languageData,
+  startState(indentUnit) {
+    const inner = shell.startState!(indentUnit) as Pick<ShellState, 'tokens'>
+    return { ...inner, position: 'command', heredocs: [], caseDepth: 0, arithmeticDepth: 0, continued: false }
+  },
+  blankLine(state) {
+    if (!state.continued && !state.tokens.length && state.heredocs[0]?.delimiter === '') state.heredocs.shift()
+    state.continued = false
+  },
+  token(stream, state) {
+    if (state.tokens.length) return shellStyle(shell.token(stream, state))
+    if (stream.sol() && state.heredocs.length && !state.continued) {
+      const { delimiter, stripTabs } = state.heredocs[0]!
+      if ((stripTabs ? stream.string.replace(/^\t+/, '') : stream.string) === delimiter) state.heredocs.shift()
+      stream.skipToEnd()
+      return 'string.special'
+    }
+    if (stream.sol() && !state.continued && !state.arithmeticDepth) {
+      state.position = state.parentheses?.array ? 'argument' : 'command'
+      state.valueOptions = undefined
+    }
+    state.continued = false
+    if (stream.eatSpace()) {
+      if (state.position === 'prefix') state.position = 'command'
+      return null
+    }
+    if (stream.match(/^\\$/)) {
+      state.continued = true
+      return null
+    }
+    if (state.arithmeticDepth) return shellArithmetic(stream, state)
+    if (state.expectsIn === 'case-word') state.expectsIn = 'case'
+    else if (state.expectsIn && (stream.sol() || /\s/.test(stream.string[stream.start - 1]!))
+      && stream.match(/^in(?=$|[\s();&|<>])/)) {
+      if (state.expectsIn === 'case') {
+        state.caseDepth++
+        state.patternDepth = 0
+      }
+      state.position = state.expectsIn === 'case' ? 'command' : 'argument'
+      state.expectsIn = undefined
+      return 'keyword'
+    }
+    if (state.caseDepth && state.position === 'command'
+      && stream.match(/^esac(?=$|[\s();&|<>])/)) {
+      state.caseDepth--
+      state.patternDepth = undefined
+      state.position = 'argument'
+      return 'keyword'
+    }
+    if (state.patternDepth !== undefined) return shellCasePattern(stream, state, state.patternDepth)
+    if (state.caseDepth && stream.match(/^(?:;;&?|;&)/)) {
+      state.patternDepth = 0
+      state.position = 'command'
+      state.valueOptions = undefined
+      return 'operator'
+    }
+    if (stream.match('((')) {
+      state.arithmeticDepth = 2
+      state.position = 'argument'
+      return 'operator'
+    }
+    if (stream.match(/^[<>]?\(/)) {
+      // 数组元素是数据，进程替换则在一个外层词里开启独立命令。
+      const group = stream.current() === '('
+      const array = group && stream.string[stream.start - 1] === '='
+      const word = state.position === 'prefix' || state.position === 'operand' ? 'prefix' : 'argument'
+      state.parentheses = { array, resume: group && !array ? 'command' : word, outer: state.parentheses }
+      state.position = array ? 'argument' : 'command'
+      state.valueOptions = undefined
+      return 'operator'
+    }
+    if (stream.match(/^(?:&&|\|[|&]|;;|[;|&)])/)) {
+      const closing = stream.current() === ')'
+      state.position = closing ? state.parentheses?.resume ?? 'command' : 'command'
+      if (closing) state.parentheses = state.parentheses?.outer
+      state.valueOptions = undefined
+      return 'operator'
+    }
+    // 原模式会把声明行剩余的管道也吞进 heredoc。正文要从下一行开始。
+    if (stream.match(/^<<(?!<)/)) return shellHeredoc(stream, state)
+    if (stream.match(/^(?:&>>?|\d*(?:>>?|<(?!<))&?)/)) {
+      if (state.position !== 'argument') state.position = 'operand'
+      return 'operator'
+    }
+    if (state.position === 'operand') state.position = 'prefix'
+    if (state.position === 'command' && stream.match(/^\$(?=\s)/)) return 'meta'
+    if (stream.peek() === '#' && !stream.sol() && !/[\s;|&()<>]/.test(stream.string[stream.pos - 1]!)) {
+      stream.next()
+      return null
+    }
+    if (stream.match(/^[A-Za-z_]\w*(?=\+?=)/)) {
+      if (state.position === 'command') state.position = 'prefix'
+      return 'variableName.definition variableName.special'
+    }
+    if (stream.match(/^--?[\w-]+/)) {
+      if (state.position === 'command' && state.valueOptions?.test(stream.current())) {
+        state.position = stream.peek() === '=' ? 'prefix' : 'operand'
+      }
+      return 'macroName'
+    }
+
+    const tag = shell.token(stream, state)
+    if (state.position === 'command') return shellCommand(stream, state, tag)
+    return tag === 'keyword' ? null : shellStyle(tag)
+  },
 }
 
 // legacy-modes 6.5.4 Tcl tokenBase labels ordinary double-quoted text as
@@ -136,7 +344,7 @@ const PARSERS: Readonly<Record<string, Parser>> = {
   // quote form. Keep its actual SQLite vocabulary and all other options.
   sqlite: sql({ dialect: SQLDialect.define({ ...SQLite.spec, identifierQuotes: '`"[' }) }).language.parser,
   markdown: markdownCodeParser,
-  shell: StreamLanguage.define(shell).parser,
+  shell: StreamLanguage.define(shellWithCommands).parser,
   powershell: StreamLanguage.define(powerShell).parser,
   yaml: StreamLanguage.define(yaml).parser,
   verilog: StreamLanguage.define(verilog).parser,

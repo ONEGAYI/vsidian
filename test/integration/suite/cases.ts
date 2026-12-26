@@ -10301,6 +10301,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const uri = wsUri(file).toString()
     const diskBefore = await readDisk(file)
     const samples = [
+      { text: 'pnpm', kind: 'function', label: 'Shell',
+        light: 'rgb(128, 96, 0)', dark: 'rgb(220, 220, 170)' },
+      { text: '$PAINT_DIR', kind: 'variableName2', label: 'Shell',
+        light: 'rgb(5, 80, 174)', dark: 'rgb(121, 192, 255)' },
       { text: '.param', kind: 'keyword', label: 'SPICE',
         light: 'rgb(175, 0, 219)', dark: 'rgb(197, 134, 192)' },
       { text: 'make recipe paint', kind: 'string', label: 'Makefile',

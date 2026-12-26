@@ -246,6 +246,7 @@ const CODE_CARD_DOC = [
 // #389 新语言绘制样例：独立文件避免既有代码卡片数量/行号断言漂移。
 const CODE_LANGUAGE_PAINT_DOC = [
   'Language paint.', '',
+  '```Shell title=paint', 'pnpm run build --filter "$PAINT_DIR"', '```', '',
   '```TCL title=paint', 'set message "quoted Tcl paint"', '```', '',
   '```VHD', 'entity PaintChip is', 'end entity;', '```', '',
   '```properties', '[paint_section]', 'color=blue', '```', '',

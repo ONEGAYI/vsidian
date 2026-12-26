@@ -7,6 +7,133 @@ function classesAt(id: string, code: string, word: string): string[] {
   return highlightCodeRanges(id, code).filter((r) => r.from <= from && r.to >= from + word.length).flatMap((r) => r.cls.split(' '))
 }
 
+describe('Shell lexical boundaries', () => {
+  it.each([
+    ['sudo -u alice ./deploy.sh', 'alice', './deploy.sh'],
+    ['sudo --user=root -n pnpm install', 'root', 'pnpm'],
+    ['env -u ROOT git status', 'ROOT', 'git'],
+    ['exec -a alias-name my-cli', 'alias-name', 'my-cli'],
+    ['command -p ls -l', '-p', 'ls'],
+    ['sudo -n env MODE=dev if.sh', 'dev', 'if.sh'],
+  ])('distinguishes wrapper arguments from the command in %s', (code, argument, command) => {
+    expect(classesAt('shell', code, argument)).not.toContain('tok-function')
+    expect(classesAt('shell', code, command)).toContain('tok-function')
+  })
+
+  it('recognizes append assignments before a command', () => {
+    const code = 'PATH+=:/opt/bin ./run.sh'
+    expect(classesAt('shell', code, 'PATH')).toContain('tok-definition')
+    expect(classesAt('shell', code, '+=')).toContain('tok-operator')
+    expect(classesAt('shell', code, './run.sh')).toContain('tok-function')
+  })
+
+  it('suspends command detection in arithmetic and resumes in the loop body', () => {
+    const code = 'for ((i=0; i<(n+1); i++)); do echo "$i"; done'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['echo'])
+  })
+
+  it('keeps Bash array elements out of command positions across lines', () => {
+    const code = 'tools=(git\n  pnpm ./run.sh)\ntools+=(ls)\nprintf "%s" "${tools[@]}"'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['printf'])
+  })
+
+  it('restores the surrounding word after nested process substitutions', () => {
+    const code = 'tee >(grep x <(cat source) pattern) logfile | gzip'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['tee', 'grep', 'cat', 'gzip'])
+  })
+
+  it('distinguishes case patterns from pipelines in the branch body', () => {
+    const code = 'case "$1" in\n  start|stop) ./run.sh | tee log ;;\n  (status|info) show ;;\nesac\nafter'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['./run.sh', 'tee', 'show', 'after'])
+    for (const word of ['case', 'in', 'esac']) expect(classesAt('shell', code, word)).toContain('tok-keyword')
+  })
+
+  it('keeps nested globs and parenthesized keyword patterns inside the pattern list', () => {
+    const code = 'case "$1" in @(up|down)|other) move ;; (esac|done|quit) finish ;; esac'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['move', 'finish'])
+  })
+
+  it('restores enclosing case and process substitution after nested branches', () => {
+    const code = [
+      'tee >(case in in',
+      '  a|b) case "$2" in "c)"|d) inner ;; esac ;;&',
+      '  x|y) outer ;&',
+      '  *) fallback',
+      'esac) logfile | gzip',
+    ].join('\n')
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['tee', 'inner', 'outer', 'fallback', 'gzip'])
+  })
+
+  it('uses the command position for an expansion and treats in as contextual', () => {
+    const code = '$RUN arg1; $(which tool) arg2; echo in\nfor x in files; do echo "$x"; done'
+    for (const word of ['arg1', 'arg2', 'in']) expect(classesAt('shell', code, word)).toEqual([])
+    const keywords = highlightCodeRanges('shell', code).filter(t => t.cls === 'tok-keyword')
+    expect(keywords.map(t => code.slice(t.from, t.to))).toEqual(['for', 'in', 'do', 'done'])
+  })
+
+  it.each([
+    ['EOF', 'EOF'],
+    ["'EOF'", 'EOF'],
+    ['E"OF"', 'EOF'],
+    ['"E"\'O\'F', 'EOF'],
+    ['E\\OF', 'EOF'],
+    ['"E O"F', 'E OF'],
+    ['"E\\O"F', 'E\\OF'],
+    ["''", ''],
+  ])('reads the whole heredoc delimiter %s before resuming command highlighting', (word, end) => {
+    const code = ['cat <<' + word, 'body', end, 'echo "$HOME" # note'].join('\n')
+    expect(classesAt('shell', code, 'body')).toContain('tok-string2')
+    expect(classesAt('shell', code, 'echo')).toContain('tok-function')
+    expect(classesAt('shell', code, '$HOME')).toContain('tok-variableName2')
+    expect(classesAt('shell', code, '# note')).toContain('tok-comment')
+  })
+
+  it('starts heredoc bodies on the following line and respects tab-stripped terminators', () => {
+    const code = "cat <<-'END' | grep item\n\techo $var\n\tEND\ngit status"
+    for (const word of ['grep', 'git']) expect(classesAt('shell', code, word)).toContain('tok-function')
+    expect(classesAt('shell', code, 'echo $var')).toContain('tok-string2')
+  })
+
+  it('highlights command positions without treating arguments or assignment values as commands', () => {
+    const code = 'MODE=debug ./run.sh git && my-tool --dry-run|python3 -V; printf "%s" "$MODE"'
+    for (const word of ['./run.sh', 'my-tool', 'python3', 'printf']) {
+      expect(classesAt('shell', code, word), word).toContain('tok-function')
+    }
+    for (const word of ['debug', 'git', 'dry-run']) expect(classesAt('shell', code, word)).not.toContain('tok-function')
+    expect(classesAt('shell', code, 'MODE')).toContain('tok-variableName2')
+    expect(classesAt('shell', code, '&&')).toContain('tok-operator')
+  })
+
+  it('respects quoting, expansions and comment boundaries', () => {
+    const code = 'echo \'$literal # text\' "${name:-guest}" foo#bar \\#escaped # comment\nresult=$(pwd)'
+    expect(classesAt('shell', code, '$literal # text')).toContain('tok-string')
+    expect(classesAt('shell', code, '${name:-guest}')).toContain('tok-variableName2')
+    for (const word of ['#bar', '#escaped']) expect(classesAt('shell', code, word)).not.toContain('tok-comment')
+    expect(classesAt('shell', code, '# comment')).toContain('tok-comment')
+    expect(classesAt('shell', code, '$(pwd)')).toContain('tok-string2')
+  })
+
+  it('skips a prompt and leading redirection targets, and keeps keywords in arguments literal', () => {
+    const code = '$ 2> errors.log FORMAT=text my-cli echo if || >"out.log" fallback'
+    expect(classesAt('shell', code, '$')).toContain('tok-meta')
+    for (const word of ['my-cli', 'fallback']) expect(classesAt('shell', code, word)).toContain('tok-function')
+    for (const word of ['errors.log', 'echo', 'if']) expect(classesAt('shell', code, word)).toEqual([])
+  })
+
+  it('keeps continued arguments and heredoc contents out of command detection', () => {
+    const code = ['git add \\', '  path', 'cat <<EOF', 'echo "$literal" | grep', 'EOF', 'custom-command'].join('\n')
+    expect(classesAt('shell', code, 'path')).not.toContain('tok-function')
+    expect(classesAt('shell', code, 'echo "$literal" | grep')).toContain('tok-string2')
+    expect(classesAt('shell', code, 'custom-command')).toContain('tok-function')
+  })
+})
+
 describe('SPICE lexical boundaries (#390)', () => {
   it('keeps control variables, netlist comments and quoted paths distinct', () => {
     const code = '.CONTROL\nwrite $inputdir/out.raw v(out)\nlet x = $&gain * 2\n.endc\nR2 in out 10k $ resistor\n.include "models;//$.lib"\n; semicolon\n// double slash'

@@ -12,6 +12,14 @@ export interface ReadyCodeLanguageFixture {
 
 export const READY_CODE_LANGUAGE_FIXTURES: ReadyCodeLanguageFixture[] = [
   {
+    id: 'shell', label: 'Shell', aliases: ['shell', 'sh', 'bash', 'zsh', 'shellscript'], extensions: ['shell', 'sh', 'bash', 'zsh'], badge: 'SH',
+    code: '#!/bin/bash\nexport ROOT="/tmp"\nif test -d "$ROOT"; then\n  pnpm --frozen-lockfile | grep \'ok\' # check\nfi',
+    tokens: [['#!/bin/bash', 'tok-meta'], ['export', 'tok-keyword'], ['ROOT', 'tok-definition'], ['"/tmp"', 'tok-string'],
+      ['if', 'tok-keyword'], ['test', 'tok-function'], ['-d', 'tok-macroName'], ['$ROOT', 'tok-variableName2'],
+      ['pnpm', 'tok-function'], ['--frozen-lockfile', 'tok-macroName'], ['|', 'tok-operator'], ['grep', 'tok-function'],
+      ["'ok'", 'tok-string'], ['# check', 'tok-comment'], ['fi', 'tok-keyword']],
+  },
+  {
     id: 'tcl', label: 'Tcl', aliases: ['tcl'], extensions: ['tcl', 'tk'], badge: 'Tcl',
     code: 'set period 10\nputs $period\n# clock',
     tokens: [['set', 'tok-keyword'], ['puts', 'tok-keyword'], ['$period', 'tok-variableName'], ['10', 'tok-number'], ['# clock', 'tok-comment']],

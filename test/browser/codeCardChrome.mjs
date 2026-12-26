@@ -604,9 +604,11 @@ try {
   // ---- #389：语言扩展的真实文字绘制（生产色板，无测试 CSS 改写） ----
   const paintColors = {
     light: { string: 'rgb(10, 48, 105)', string2: 'rgb(129, 31, 63)', number: 'rgb(9, 134, 88)', keyword: 'rgb(175, 0, 219)',
+      function: 'rgb(128, 96, 0)', variableName2: 'rgb(5, 80, 174)', macroName: 'rgb(130, 80, 223)',
       comment: 'rgb(110, 119, 129)', meta: 'rgb(5, 80, 174)',
       inserted: 'rgb(34, 134, 58)', deleted: 'rgb(179, 29, 40)' },
     dark: { string: 'rgb(165, 214, 255)', string2: 'rgb(209, 105, 105)', number: 'rgb(181, 206, 168)', keyword: 'rgb(197, 134, 192)',
+      function: 'rgb(220, 220, 170)', variableName2: 'rgb(121, 192, 255)', macroName: 'rgb(210, 168, 255)',
       comment: 'rgb(139, 148, 158)', meta: 'rgb(121, 192, 255)',
       inserted: 'rgb(133, 232, 157)', deleted: 'rgb(249, 117, 131)' },
   }
@@ -622,6 +624,8 @@ try {
     return paint
   }
   const languageCases = [
+    { info: 'bash', id: 'shell', label: 'Shell', badge: 'SH', badgeColor: 'rgb(137, 224, 81)',
+      code: 'git -C "$ROOT" status --short', text: 'git', kind: 'function' },
     { info: 'ngspice title=paint', id: 'spice', label: 'SPICE', badge: 'SP', badgeColor: 'rgb(45, 140, 140)',
       code: '.param gain=2', text: '.param', kind: 'keyword' },
     { info: 'mk', id: 'makefile', label: 'Makefile', badge: 'MK', badgeColor: 'rgb(109, 128, 134)',
@@ -669,6 +673,10 @@ try {
         const scope = `#app .vsidian-view-${mode}`
         const label = `#389/#391 ${theme}/${mode}/${language.id}`
         await assertTokenPaint(scope, `tok-${language.kind}`, language.text, paintColors[theme][language.kind], label)
+        if (language.id === 'shell') {
+          await assertTokenPaint(scope, 'tok-variableName2', '$ROOT', paintColors[theme].variableName2, label)
+          await assertTokenPaint(scope, 'tok-macroName', '--short', paintColors[theme].macroName, label)
+        }
         const header = `${scope} .vsidian-code-card-header[data-vsidian-code-lang="${language.id}"]`
         await page.locator(header).scrollIntoViewIfNeeded()
         const badge = await page.evaluate(({ header, badge }) =>
