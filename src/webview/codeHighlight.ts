@@ -85,7 +85,9 @@ interface ShellState {
   valueOptions?: RegExp
   parentheses?: { array: boolean; resume: ShellPosition; outer: ShellState['parentheses'] }
   heredocs: { delimiter: string; stripTabs: boolean }[]
-  expectsIn: boolean
+  expectsIn?: 'loop' | 'case-word' | 'case'
+  caseDepth: number
+  patternDepth?: number // 仅在 case 模式头中计数嵌套的扩展 glob
   arithmeticDepth: number
   continued: boolean
 }
@@ -102,7 +104,7 @@ function shellCommand(stream: StringStream, state: ShellState, tag: string | nul
   const bare = /^[\w./~]/.test(stream.current())
   const extended = bare && stream.eatWhile(/[\w./~+-]/)
   const word = stream.current()
-  state.expectsIn = /^(?:for|case|select)$/.test(word)
+  state.expectsIn = word === 'case' ? 'case-word' : /^(?:for|select)$/.test(word) ? 'loop' : undefined
   if (/^(?:if|elif|then|else|while|until|do|function|!|\{)$/.test(word)) return 'keyword'
   state.position = 'argument'
   if (/^(?:case|select|local|declare|readonly|return|break|continue|\})$/.test(word)) return 'keyword'
@@ -152,12 +154,31 @@ function shellHeredoc(stream: StringStream, state: ShellState): string {
   return 'string.special'
 }
 
+// case 的模式头里 | 是候选分隔符，) 只结束模式，不能弹出外层进程替换。
+function shellCasePattern(stream: StringStream, state: ShellState, depth: number): string | null {
+  state.position = 'argument'
+  if (stream.match(/^[?*+@!]\(/)) {
+    state.patternDepth = depth + 1
+    return 'operator'
+  }
+  if (stream.eat(')')) {
+    if (depth === 0) {
+      state.patternDepth = undefined
+      state.position = 'command'
+    } else state.patternDepth = depth - 1
+    return 'operator'
+  }
+  if (stream.eat(/[|(]/)) return 'operator'
+  const tag = shell.token(stream, state)
+  return tag === 'keyword' ? null : shellStyle(tag)
+}
+
 const shellWithCommands: StreamParser<ShellState> = {
   name: 'shell',
   languageData: shell.languageData,
   startState(indentUnit) {
     const inner = shell.startState!(indentUnit) as Pick<ShellState, 'tokens'>
-    return { ...inner, position: 'command', heredocs: [], expectsIn: false, arithmeticDepth: 0, continued: false }
+    return { ...inner, position: 'command', heredocs: [], caseDepth: 0, arithmeticDepth: 0, continued: false }
   },
   blankLine(state) {
     if (!state.continued && !state.tokens.length && state.heredocs[0]?.delimiter === '') state.heredocs.shift()
@@ -185,6 +206,31 @@ const shellWithCommands: StreamParser<ShellState> = {
       return null
     }
     if (state.arithmeticDepth) return shellArithmetic(stream, state)
+    if (state.expectsIn === 'case-word') state.expectsIn = 'case'
+    else if (state.expectsIn && (stream.sol() || /\s/.test(stream.string[stream.start - 1]!))
+      && stream.match(/^in(?=$|[\s();&|<>])/)) {
+      if (state.expectsIn === 'case') {
+        state.caseDepth++
+        state.patternDepth = 0
+      }
+      state.position = state.expectsIn === 'case' ? 'command' : 'argument'
+      state.expectsIn = undefined
+      return 'keyword'
+    }
+    if (state.caseDepth && state.position === 'command'
+      && stream.match(/^esac(?=$|[\s();&|<>])/)) {
+      state.caseDepth--
+      state.patternDepth = undefined
+      state.position = 'argument'
+      return 'keyword'
+    }
+    if (state.patternDepth !== undefined) return shellCasePattern(stream, state, state.patternDepth)
+    if (state.caseDepth && stream.match(/^(?:;;&?|;&)/)) {
+      state.patternDepth = 0
+      state.position = 'command'
+      state.valueOptions = undefined
+      return 'operator'
+    }
     if (stream.match('((')) {
       state.arithmeticDepth = 2
       state.position = 'argument'
@@ -232,11 +278,7 @@ const shellWithCommands: StreamParser<ShellState> = {
 
     const tag = shell.token(stream, state)
     if (state.position === 'command') return shellCommand(stream, state, tag)
-    if (tag === 'keyword') {
-      if (!state.expectsIn || stream.current() !== 'in') return null
-      state.expectsIn = false
-    }
-    return shellStyle(tag)
+    return tag === 'keyword' ? null : shellStyle(tag)
   },
 }
 

@@ -45,6 +45,31 @@ describe('Shell lexical boundaries', () => {
     expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['tee', 'grep', 'cat', 'gzip'])
   })
 
+  it('distinguishes case patterns from pipelines in the branch body', () => {
+    const code = 'case "$1" in\n  start|stop) ./run.sh | tee log ;;\n  (status|info) show ;;\nesac\nafter'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['./run.sh', 'tee', 'show', 'after'])
+    for (const word of ['case', 'in', 'esac']) expect(classesAt('shell', code, word)).toContain('tok-keyword')
+  })
+
+  it('keeps nested globs and parenthesized keyword patterns inside the pattern list', () => {
+    const code = 'case "$1" in @(up|down)|other) move ;; (esac|done|quit) finish ;; esac'
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['move', 'finish'])
+  })
+
+  it('restores enclosing case and process substitution after nested branches', () => {
+    const code = [
+      'tee >(case in in',
+      '  a|b) case "$2" in "c)"|d) inner ;; esac ;;&',
+      '  x|y) outer ;&',
+      '  *) fallback',
+      'esac) logfile | gzip',
+    ].join('\n')
+    const commands = highlightCodeRanges('shell', code).filter(t => t.cls.includes('tok-function'))
+    expect(commands.map(t => code.slice(t.from, t.to))).toEqual(['tee', 'inner', 'outer', 'fallback', 'gzip'])
+  })
+
   it('uses the command position for an expansion and treats in as contextual', () => {
     const code = '$RUN arg1; $(which tool) arg2; echo in\nfor x in files; do echo "$x"; done'
     for (const word of ['arg1', 'arg2', 'in']) expect(classesAt('shell', code, word)).toEqual([])
