@@ -584,11 +584,40 @@ it.each(['lost', 'rejected'])('#621 路径持续异常（%s）时不得放行或
   expect(warnings.mock.calls.flat().join(' ')).not.toContain('recovered')
 })
 
+it.runIf(process.platform === 'linux')('字体下载超时只续传一次，失败时不能安装或放行', () => {
+  const { steps } = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs['integration-sensitive']
+  const fonts = steps.find((s: { run?: string }) => s.run?.includes('fonts-noto-cjk'))
+  const simulate = (first: number, second: number) => execFileSync('bash', ['-ec', `
+    attempts=0
+    apt-cache() { return 0; }
+    sudo() {
+      if [[ $1 == timeout ]]; then
+        echo download
+        attempts=$((attempts + 1))
+        if (( attempts == 1 )); then return ${first}; else return ${second}; fi
+      fi
+      echo install
+    }
+    ${fonts.run.replaceAll('/etc/apt/sources.list.d/ubuntu.sources', 'package.json')}
+  `], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  expect(simulate(0, 0)).toBe('download\ninstall')
+  expect(simulate(124, 0)).toMatch(/^download\n::warning::[^\n]+\ndownload\ninstall$/)
+  expect(() => simulate(124, 124)).toThrow()
+  expect(() => simulate(100, 0)).toThrow()
+})
+
 it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时交给预检和产品', () => {
   const jobs = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs
-  const step = jobs['integration-sensitive'].steps.find((s: { env?: Record<string, string> }) =>
+  const steps = jobs['integration-sensitive'].steps
+  const step = steps.find((s: { env?: Record<string, string> }) =>
     s.env?.VSIDIAN_TEST_GROUP === 'sensitive')
-  expect(step.run).toContain('fonts-noto-cjk')
+  const fonts = steps.find((s: { run?: string }) => s.run?.includes('fonts-noto-cjk'))
+  expect(steps.indexOf(fonts)).toBeLessThan(steps.indexOf(step))
+  expect(fonts['continue-on-error']).toBeUndefined()
+  expect(fonts.run).toContain('--download-only')
+  expect(fonts.run).toContain('--no-download')
+  expect(fonts.run).toContain('Dir::Etc::sourceparts=-')
+  expect(step['timeout-minutes']).toBe(10)
   expect(step.run).toContain('fc-list :lang=zh')
   expect(step.run).toContain('command -v google-chrome')
   expect(step.run).toContain('export VSIDIAN_TEST_PDF_BROWSER')

@@ -373,19 +373,32 @@ jobs:
       - name: 安装 VSCode 宿主所需系统库
         run: *install-host-libs
       - *cache-vscode-host
+      - name: 准备 PDF 导出所需的中文字体
+        timeout-minutes: 6
+        run: |
+          # 61 MB 的字体下载曾占满宿主测试的 10 分钟。只限时下载，不能中断 dpkg 安装。
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          apt=(apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+          if ! apt-cache show fonts-noto-cjk >/dev/null 2>&1; then
+            sudo "${apt[@]}" update --error-on=any
+          fi
+          download() {
+            sudo timeout -k 10s 120s "${apt[@]}" --download-only install -y fonts-noto-cjk
+          }
+          download || {
+            status=$?
+            if (( status != 124 )); then exit "$status"; fi
+            echo '::warning::中文字体下载超时，使用 APT 缓存续传一次'
+            download
+          }
+          sudo "${apt[@]}" --no-download install -y fonts-noto-cjk
       - name: 独立敏感用例（真实 1.82.3 宿主）
         timeout-minutes: 10
         env:
           VSIDIAN_TEST_GROUP: sensitive
         run: |
           # 中文正文、书签定位和分页需要真实 CJK 字形，不能以缺字方框代替。
-          sources=/etc/apt/sources.list.d/ubuntu.sources
-          test -s "$sources"
-          apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
-          if ! apt-cache show fonts-noto-cjk >/dev/null 2>&1; then
-            "${apt[@]}" update --error-on=any
-          fi
-          "${apt[@]}" install -y fonts-noto-cjk
           test -n "$(fc-list :lang=zh family)"
           fc-match 'sans-serif:lang=zh-cn'
           VSIDIAN_TEST_PDF_BROWSER="$(command -v google-chrome)"
