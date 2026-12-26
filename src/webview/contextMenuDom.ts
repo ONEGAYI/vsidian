@@ -2,7 +2,7 @@
 // RenderedMenuGroup）→ 菜单浮层 DOM。稳定类名走 CONTEXT_MENU_CLASS_NAMES
 // （新命名空间 vsidian-context-menu*，样式契约 entry: context-menu）；
 // 类名表参数化——大纲菜单迁移传入 vsidian-outline-menu* 子集映射，内核
-// 装配产出既有类名（视觉不变的迁移前提）。
+// 装配保留原有样式入口。
 //
 // 语义单一事实源（供契约测试 contextMenuDom.test.ts 对拍）：
 //
@@ -408,7 +408,7 @@ function handleMenuKeydown(event: KeyboardEvent, menu: HTMLElement, names: MenuD
 /**
  * 子菜单翻转装配期判定：菜单挂载后对每个子菜单量自然宽度（临时显形），
  * 按内核 submenuSide 判定右/左，左翻加 flip 类（CSS right:100% 承载）。
- * 正文菜单低视口时只滚动放不下的菜单面。滚动面的直属子菜单改用视口
+ * 正文与大纲低视口时只滚动放不下的菜单面。滚动面的直属子菜单改用视口
  * 定位，绕开父级溢出裁剪，仍留在父项 DOM 内以保留悬停、焦点和样式入口。
  */
 export function applySubmenuFlip(
@@ -455,7 +455,7 @@ export function applySubmenuFlip(
         if (viewportHeight === undefined) {
           submenu.classList.toggle(names.submenuFlip,
             submenuSide(hostRect, width, viewportWidth) === 'left')
-          // 大纲菜单仍使用原有的底部封顶，不启用正文菜单的滚动与重定位。
+          // 未传视口高度的旧调用仅做底部封顶，不启用滚动与重定位。
           const rect = submenu.getBoundingClientRect()
           if (window.innerHeight > 0 && rect.bottom > window.innerHeight) {
             submenu.style.maxHeight = `${Math.max(120, Math.floor(window.innerHeight - rect.top - 8))}px`

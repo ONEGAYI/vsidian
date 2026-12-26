@@ -135,6 +135,9 @@ describe('isWebviewToHost', () => {
     expect(valid({ searchFocused: true, preview: '😄' })).toBe(true)
     expect(valid({ searchFocused: 'true' })).toBe(false)
     expect(valid({ preview: 1 })).toBe(false)
+    expect(valid({ blockResultVersion: 2 })).toBe(true)
+    expect(valid({ blockResultVersion: -1 })).toBe(false)
+    expect(valid({ blockResultVersion: '2' })).toBe(false)
   })
 
   it('候选探针兼容旧载荷，校验文件新鲜度和块候选版本', () => {
@@ -1084,6 +1087,7 @@ describe('isWebviewToHost', () => {
     // menuClick：command 为已知菜单命令字符串
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'delete' })).toBe(true)
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'copyLink' })).toBe(true)
+    expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'collapseRecursively' })).toBe(true)
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'unknown' })).toBe(false)
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 7 })).toBe(false)
     expect(isHostToWebview({ kind: 'outline.test.menuClick' })).toBe(false)

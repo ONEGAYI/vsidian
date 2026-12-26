@@ -251,7 +251,7 @@ try {
   await openLinks('[[B#^x]]', 6)
   await page.evaluate(items => window.respondBlockQuery(items, 7), blockItems)
   assert.deepEqual(await page.evaluate(() => window.suggestionPaint()), {
-    visible: true, activeLabel: '待引用的段落', itemCount: 2 })
+    visible: true, activeLabel: '待引用的段落', itemCount: 2, blockResultVersion: 7 })
   await panel.screenshot({ path: artifactPath(root, 'addonSuggestions/block-reverse.jpg'), quality: 76 })
   assert.equal((await blockMessages('accept')).length, 0, '查询和重排不补写')
   await page.keyboard.press('Enter')
@@ -279,6 +279,8 @@ try {
   await page.evaluate(items => window.respondBlockQuery(items), blockItems)
   await page.keyboard.press('ArrowDown')
   await page.evaluate(() => window.sendInvalidate())
+  assert.equal(Object.hasOwn(await page.evaluate(() => window.suggestionPaint()), 'blockResultVersion'), false,
+    '失效等待期保留高亮行，但不返回块版本字段')
   await page.keyboard.press('Tab')
   assert.equal((await read()).text, '[[B#^x]]', '全库通知后只能以新帧复核选择')
   await page.evaluate(items => window.respondBlockQuery(items), blockItems)

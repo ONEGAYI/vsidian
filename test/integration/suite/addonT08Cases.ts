@@ -165,18 +165,16 @@ async function resetBehaviorState(): Promise<void> {
   })
 }
 
-/** 打开真实设置页并等待 ready（消息注入须在面板在场时进行）。
- * 面板移到侧组：编辑器面板保持可见——编辑器 webview 不开
- * retainContextWhenHidden，同组切换会卸载它，热生效断言就无从在活跃
- * 面板上进行（置侧组后编辑器 tab 常显，推送与探针即时可达）。 */
+/** 先创建并激活右侧空组，再在该组打开设置页。两个 Webview 都不保活：
+ * 不能先遮住编辑器，也不能在设置页握手期间把它移到另一组。 */
 async function openSettingsPageBeside(): Promise<void> {
+  await vscode.commands.executeCommand('workbench.action.newGroupRight')
   await vscode.commands.executeCommand('onegayi.vsidian.openSettings')
-  await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+  let last: { open: boolean; ready: boolean } | undefined
   await poll('设置页 ready', async () => {
-    const info = (await vscode.commands.executeCommand('onegayi.vsidian._test.settingsPageInfo')) as
-      | { open: boolean; ready: boolean }
-    return info.open && info.ready ? info : undefined
-  })
+    last = await vscode.commands.executeCommand('onegayi.vsidian._test.settingsPageInfo')
+    return last?.open && last.ready ? last : undefined
+  }, undefined, async () => `open=${last?.open} ready=${last?.ready} groups=${vscode.window.tabGroups.all.length}`)
 }
 
 /** 关闭设置页并把焦点还给编辑器组（侧组被移走后编辑器组常显） */

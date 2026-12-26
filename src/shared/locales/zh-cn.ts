@@ -886,6 +886,7 @@ export const zhCn: Record<MessageKey, string> = {
   'outline.expandLevel5': '展开到五级标题',
   'outline.renameHeading': '重命名标题',
 
+  'outlineMenu.collapseRecursively': '递归折叠',
   'outlineMenu.expandRecursively': '递归展开',
   'outlineMenu.collapseSiblings': '折叠同级',
   'outlineMenu.expandSiblings': '展开同级',

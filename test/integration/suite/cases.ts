@@ -1079,6 +1079,7 @@ interface ViewState {
       boxShadowValues: string[]
       borderLeftWidthValues: string[]
     } | null
+    outlineMenuIconPainted?: boolean
     /** #183 统一右键菜单绘制：浮层在场时的实际可见性与降级矩阵证据；
      *  #359 T10 起补组件菜单项命令清单（命名空间运行期项——组件簇在场/
      *  回收的绘制层证据）；#437 起补表格簇命令清单（tableOps 簇渲染证据）；
@@ -8873,6 +8874,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       `菜单目标应为条目 1（实际 ${String(opened.outline!.menuTargetIndex)}）`)
     assert(opened.outline!.menuPainted === true,
       `菜单应真实绘制（命中失败：${JSON.stringify(opened.outline)}）`)
+    assert(opened.paint?.outlineMenuIconPainted === true, '递归折叠的图标应有实际遮罩且可命中')
     // 关闭后再开（开合幂等）：menuClose 后 menuOpen=false
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'outline.test.menuClose' })
     await waitViewState('outline-menu.md', (v) => v.outline?.menuOpen === false)
@@ -8901,6 +8903,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
       (v) => v.outline?.visibleIndices.length === 7)
     assert(JSON.stringify(recursed.outline!.visibleIndices) === JSON.stringify([0, 1, 2, 3, 4, 5, 6]),
       `递归展开 Beta 后 Beta 深应恢复可见（实际 ${JSON.stringify(recursed.outline!.visibleIndices)}）`)
+    // 递归折叠不同于只收起当前行。再点开主标题，Alpha 和 Beta 下的后代仍折叠。
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'outline.test.contextMenu', index: 0 })
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'outline.test.menuClick', command: 'collapseRecursively' })
+    await waitViewState('outline-menu.md', v => v.outline?.menuOpen === false && v.outline.visibleIndices.length === 3)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'outline.test.chevronClick', index: 0 })
+    const reopened = await waitViewState('outline-menu.md', v => v.outline?.visibleIndices.length === 5)
+    assert(JSON.stringify(reopened.outline!.visibleIndices) === JSON.stringify([0, 1, 3, 5, 6]),
+      `展开一层不应恢复深层标题（实际 ${JSON.stringify(reopened.outline!.visibleIndices)}）`)
     // 收起侧栏收尾
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
     await waitViewState('outline-menu.md', (v) => v.sidebar?.open === false)

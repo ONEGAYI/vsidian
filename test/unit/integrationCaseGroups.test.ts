@@ -584,11 +584,65 @@ it.each(['lost', 'rejected'])('#621 路径持续异常（%s）时不得放行或
   expect(warnings.mock.calls.flat().join(' ')).not.toContain('recovered')
 })
 
+it.runIf(process.platform === 'linux')('中文字体缓存必须校验，冷启动换源，下载或安装失败不能放行', () => {
+  const { steps } = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs['integration-sensitive']
+  const install = steps.find((s: { id?: string }) => s.id === 'cjk-install')
+  const dir = mkdtempSync(join(tmpdir(), 'cjk-'))
+  // 使用内容为 abc 的测试包和已知摘要，执行工作流原文；只模拟网络与特权安装。
+  const simulate = (cache: string, first = 0, second = 0, installStatus = 0) => execFileSync('bash', ['-ec', `
+    printf '%s' "$CACHE" > "$RUNNER_TEMP/fonts-noto-cjk.deb"
+    curl() {
+      local url="\${!#}"
+      echo "$url"
+      if [[ "$url" == https://archive.ubuntu.com/* ]]; then
+        (( FIRST == 0 )) || return "$FIRST"
+      else
+        (( SECOND == 0 )) || return "$SECOND"
+      fi
+      printf abc > "$RUNNER_TEMP/fonts-noto-cjk.deb.part"
+    }
+    sudo() { echo install; return "$INSTALL_STATUS"; }
+    ${install.run}
+  `], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {
+    ...process.env, RUNNER_TEMP: dir, CACHE: cache, FIRST: String(first), SECOND: String(second),
+    INSTALL_STATUS: String(installStatus), CJK_FILE: 'pool/test.deb',
+    CJK_SHA256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  } }).trim()
+  try {
+    const primary = 'https://archive.ubuntu.com/ubuntu/pool/test.deb'
+    const alternate = 'https://security.ubuntu.com/ubuntu/pool/test.deb'
+    expect(simulate('abc')).toBe('install')
+    expect(simulate('corrupt')).toBe(primary + '\ninstall')
+    expect(simulate('', 28)).toBe([primary, alternate, 'install'].join('\n'))
+    expect(() => simulate('', 28, 28)).toThrow()
+    expect(() => simulate('abc', 0, 0, 1)).toThrow()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时交给预检和产品', () => {
   const jobs = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs
-  const step = jobs['integration-sensitive'].steps.find((s: { env?: Record<string, string> }) =>
+  const steps = jobs['integration-sensitive'].steps
+  const step = steps.find((s: { env?: Record<string, string> }) =>
     s.env?.VSIDIAN_TEST_GROUP === 'sensitive')
-  expect(step.run).toContain('fonts-noto-cjk')
+  const meta = steps.find((s: { id?: string }) => s.id === 'cjk')
+  const restore = steps.find((s: { id?: string }) => s.id === 'cjk-cache')
+  const install = steps.find((s: { id?: string }) => s.id === 'cjk-install')
+  const save = steps.find((s: { uses?: string }) => s.uses === 'actions/cache/save@v4')
+  expect(meta?.run).toContain('Dir::Etc::sourceparts=-')
+  expect(meta.run).toContain('fonts-noto-cjk')
+  expect(restore.uses).toBe('actions/cache/restore@v4')
+  expect(restore.with).toEqual({ path: '${{ runner.temp }}/fonts-noto-cjk.deb',
+    key: 'ubuntu-24.04-fonts-noto-cjk-${{ steps.cjk.outputs.version }}-${{ steps.cjk.outputs.sha256 }}' })
+  expect(save.with).toEqual(restore.with)
+  expect(save.if).toContain("steps.cjk-cache.outputs.cache-hit != 'true'")
+  const order = [meta, restore, install, save, step].map(s => steps.indexOf(s))
+  expect(order).toEqual([...order].sort((a, b) => a - b))
+  expect(install['continue-on-error']).toBeUndefined()
+  expect(install.run).toContain('sha256sum')
+  expect(install.run).toContain('--max-time 120')
+  expect(step['timeout-minutes']).toBe(10)
   expect(step.run).toContain('fc-list :lang=zh')
   expect(step.run).toContain('command -v google-chrome')
   expect(step.run).toContain('export VSIDIAN_TEST_PDF_BROWSER')

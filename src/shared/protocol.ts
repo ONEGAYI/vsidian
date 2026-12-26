@@ -3793,6 +3793,8 @@ export interface PaintProbe {
     boxShadowValues: string[]
     borderLeftWidthValues: string[]
   } | null
+  /** 大纲菜单打开时，递归折叠图标有实际遮罩且中心点可命中。 */
+  outlineMenuIconPainted?: boolean
   /** #183 统一右键菜单绘制：浮层在场（瞬态挂载）时的实际可见性
    *  （elementFromPoint 命中——样式注入失效时 DOM 在场但命中失败）、
    *  分组线与置灰计数（安全降级矩阵的绘制层证据）；菜单关闭时缺省。
@@ -3817,7 +3819,12 @@ export interface PaintProbe {
     tableCommands?: string[]
   }
   /** #865 标准联想列表绘制命中与当前键盘高亮。 */
-  suggestions?: { visible: boolean; activeLabel: string | null; itemCount: number; searchFocused?: boolean; preview?: string; gridColumns?: number; customSlot?: string; cellPainted?: boolean }
+  suggestions?: {
+    visible: boolean; activeLabel: string | null; itemCount: number
+    searchFocused?: boolean; preview?: string; gridColumns?: number; customSlot?: string; cellPainted?: boolean
+    /** 双链替代列表与内置列表同口径：失效待重查时不报旧凭据的版本。 */
+    blockResultVersion?: number
+  }
   /** #376 T01 双链联想候选绘制：浮层在场（会话开启）时的实际可见性
    *  （elementFromPoint 命中——样式注入失效时 DOM 在场但命中失败）、
    *  候选行计数与键盘高亮行/状态行文本（会话关闭时缺省）。jsdom 无布局
@@ -4457,10 +4464,11 @@ function isOutlineProbe(v: unknown): v is OutlineProbe {
   )
 }
 
-/** #69 大纲菜单命令码（菜单结构单一清单：结构命令三/复制五/调级四/
+/** #69 大纲菜单命令码（菜单结构单一清单：结构命令四/复制五/调级四/
  *  重命名/删除；父项容器 id 不进此列）。webview 的 outlineMenu 与宿主
  *  校验器共用——命令码两边一致性的单一事实源 */
 export type OutlineMenuCommand =
+  | 'collapseRecursively'
   | 'expandRecursively'
   | 'collapseSiblings'
   | 'expandSiblings'
@@ -4479,7 +4487,8 @@ export type OutlineMenuCommand =
 /** #69 菜单命令码校验（outline.test.menuClick 只转发合法命令） */
 export function isOutlineMenuCommand(v: unknown): v is OutlineMenuCommand {
   return (
-    v === 'expandRecursively' || v === 'collapseSiblings' || v === 'expandSiblings' ||
+    v === 'collapseRecursively' || v === 'expandRecursively' ||
+    v === 'collapseSiblings' || v === 'expandSiblings' ||
     v === 'copyHeading' || v === 'copySiblings' || v === 'copyChildren' ||
     v === 'copyLink' || v === 'copySection' ||
     v === 'levelUp' || v === 'levelUpRecursive' || v === 'levelDown' || v === 'levelDownRecursive' ||
@@ -4792,6 +4801,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       Array.isArray(v.heading.boxShadowValues) && v.heading.boxShadowValues.every(isString) &&
       Array.isArray(v.heading.borderLeftWidthValues) && v.heading.borderLeftWidthValues.every(isString)
     )) &&
+    (v.outlineMenuIconPainted === undefined || typeof v.outlineMenuIconPainted === 'boolean') &&
     (v.contextMenu === undefined || (
       isObject(v.contextMenu) &&
       typeof v.contextMenu.visible === 'boolean' &&
@@ -4822,6 +4832,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.suggestions.customSlot === undefined || isString(v.suggestions.customSlot)) &&
       (v.suggestions.cellPainted === undefined || typeof v.suggestions.cellPainted === 'boolean') &&
       (v.suggestions.gridColumns === undefined || isNonNegativeInt(v.suggestions.gridColumns)) &&
+      (v.suggestions.blockResultVersion === undefined || isNonNegativeInt(v.suggestions.blockResultVersion)) &&
       isNullOrString(v.suggestions.activeLabel) && isNonNegativeInt(v.suggestions.itemCount)
     )) &&
     (v.wikilinkSuggest === undefined || (

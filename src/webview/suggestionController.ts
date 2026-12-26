@@ -47,6 +47,12 @@ export class SuggestionController {
   private current: SuggestionState | null = null
   private writing = false
   get writingSuggestion(): boolean { return this.writing }
+  /** 只读诊断：取当前双链面板的有效凭据，不从列表文字推断版本。 */
+  get blockResultVersion(): number | undefined {
+    if (this.current?.provider.registration.purpose === 'wikilink' && this.current.stage === 'block') {
+      return this.deps.wikilink?.blockResultVersion
+    }
+  }
   private readonly preview = new SuggestionPreviewLayer(() => this.sessions.view)
   readonly detach: () => void
 
