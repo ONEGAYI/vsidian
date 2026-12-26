@@ -135,22 +135,15 @@ async function resetBehaviorState(): Promise<void> {
   await vscode.commands.executeCommand('onegayi.vsidian._test.addonBehaviorSetDisabled', { keys: [KEY_DEMO], disabled: false })
 }
 
-/** 打开真实设置页面板并等待 ready（编辑器侧组保持——消息注入与组件
- * 设置页挂载都须面板在场） */
-async function openSettingsPageBeside(): Promise<void> {
+/** 本例只消费设置页，不像 T08 需要同时保持编辑器可见。打开命令返回时
+ * Webview 可能还没握手，移组会打断未保活面板的装载，直接在原组等待。 */
+async function openSettingsPage(): Promise<void> {
   await vscode.commands.executeCommand('onegayi.vsidian.openSettings')
-  await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+  let last: { open: boolean; ready: boolean } | undefined
   await poll('设置页 ready', async () => {
-    const info = (await vscode.commands.executeCommand('onegayi.vsidian._test.settingsPageInfo')) as
-      | { open: boolean; ready: boolean }
-    return info.open && info.ready ? info : undefined
-  })
-}
-
-async function closeSettingsPage(): Promise<void> {
-  await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
-  await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup')
-  await new Promise((r) => setTimeout(r, 200))
+    last = await vscode.commands.executeCommand('onegayi.vsidian._test.settingsPageInfo')
+    return last?.open && last.ready ? last : undefined
+  }, undefined, async () => `open=${last?.open} ready=${last?.ready}`)
 }
 
 export const addonBehaviorStateCases: Array<[string, () => Promise<void>]> = [
@@ -205,7 +198,7 @@ export const addonBehaviorStateCases: Array<[string, () => Promise<void>]> = [
     // 组件设置页装载前先打开 Vsidian 设置页面板（挂载容器在场）；收件箱
     // 清空先于装载动作（initial 上报必然产生于装载之后——清箱晚于装载
     // 会在快机上把已到达的 initial 清掉）
-    await openSettingsPageBeside()
+    await openSettingsPage()
     await vscode.commands.executeCommand(`${ADDON_ID}.reset`)
     await vscode.commands.executeCommand('onegayi.vsidian._test.addonOpenSettingsPage', { addonId: ADDON_ID })
 
@@ -244,7 +237,7 @@ export const addonBehaviorStateCases: Array<[string, () => Promise<void>]> = [
     // 收尾恢复：停用偏好与组件设置页关闭（防跨用例污染）
     await vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId: ADDON_ID, enabled: true })
     await vscode.commands.executeCommand('onegayi.vsidian._test.addonCloseSettingsPage')
-    await closeSettingsPage()
+    await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
     await resetBehaviorState()
     await closeAllEditors()
   }],
