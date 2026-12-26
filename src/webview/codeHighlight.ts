@@ -129,6 +129,29 @@ function shellArithmetic(stream: StringStream, state: ShellState): string | null
   return 'operator'
 }
 
+// heredoc 的结束词可拼接裸词、引号片段和转义字符。只去引号，不展开变量。
+function shellHeredoc(stream: StringStream, state: ShellState): string {
+  const stripTabs = !!stream.eat('-')
+  stream.eatWhile(/[ \t]/)
+  const start = stream.pos
+  let quote = ''
+  let delimiter = ''
+  while (!stream.eol()) {
+    if (!quote && /[\s<>();&|]/.test(stream.peek()!)) break
+    const ch = stream.next()!
+    if (ch === quote) quote = ''
+    else if (!quote && (ch === '"' || ch === "'")) quote = ch
+    else if (ch === '\\' && quote !== "'") {
+      if (stream.eol()) return 'operator'
+      if (quote && !/["$`\\]/.test(stream.peek()!)) delimiter += ch
+      delimiter += stream.next()!
+    } else delimiter += ch
+  }
+  if (quote || stream.pos === start) return 'operator'
+  state.heredocs.push({ delimiter, stripTabs })
+  return 'string.special'
+}
+
 const shellWithCommands: StreamParser<ShellState> = {
   name: 'shell',
   languageData: shell.languageData,
@@ -136,7 +159,10 @@ const shellWithCommands: StreamParser<ShellState> = {
     const inner = shell.startState!(indentUnit) as Pick<ShellState, 'tokens'>
     return { ...inner, position: 'command', heredocs: [], expectsIn: false, arithmeticDepth: 0, continued: false }
   },
-  blankLine(state) { state.continued = false },
+  blankLine(state) {
+    if (!state.continued && !state.tokens.length && state.heredocs[0]?.delimiter === '') state.heredocs.shift()
+    state.continued = false
+  },
   token(stream, state) {
     if (state.tokens.length) return shellStyle(shell.token(stream, state))
     if (stream.sol() && state.heredocs.length && !state.continued) {
@@ -182,11 +208,7 @@ const shellWithCommands: StreamParser<ShellState> = {
       return 'operator'
     }
     // 原模式会把声明行剩余的管道也吞进 heredoc。正文要从下一行开始。
-    const heredoc = stream.match(/^<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|([^\s<>();&|'"\\]+))/)
-    if (Array.isArray(heredoc)) {
-      state.heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? heredoc[4]!, stripTabs: !!heredoc[1] })
-      return 'string.special'
-    }
+    if (stream.match(/^<<(?!<)/)) return shellHeredoc(stream, state)
     if (stream.match(/^(?:&>>?|\d*(?:>>?|<(?!<))&?)/)) {
       if (state.position !== 'argument') state.position = 'operand'
       return 'operator'

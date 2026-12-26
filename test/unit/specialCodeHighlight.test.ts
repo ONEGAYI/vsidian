@@ -52,6 +52,23 @@ describe('Shell lexical boundaries', () => {
     expect(keywords.map(t => code.slice(t.from, t.to))).toEqual(['for', 'in', 'do', 'done'])
   })
 
+  it.each([
+    ['EOF', 'EOF'],
+    ["'EOF'", 'EOF'],
+    ['E"OF"', 'EOF'],
+    ['"E"\'O\'F', 'EOF'],
+    ['E\\OF', 'EOF'],
+    ['"E O"F', 'E OF'],
+    ['"E\\O"F', 'E\\OF'],
+    ["''", ''],
+  ])('reads the whole heredoc delimiter %s before resuming command highlighting', (word, end) => {
+    const code = ['cat <<' + word, 'body', end, 'echo "$HOME" # note'].join('\n')
+    expect(classesAt('shell', code, 'body')).toContain('tok-string2')
+    expect(classesAt('shell', code, 'echo')).toContain('tok-function')
+    expect(classesAt('shell', code, '$HOME')).toContain('tok-variableName2')
+    expect(classesAt('shell', code, '# note')).toContain('tok-comment')
+  })
+
   it('starts heredoc bodies on the following line and respects tab-stripped terminators', () => {
     const code = "cat <<-'END' | grep item\n\techo $var\n\tEND\ngit status"
     for (const word of ['grep', 'git']) expect(classesAt('shell', code, word)).toContain('tok-function')
