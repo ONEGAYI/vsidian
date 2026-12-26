@@ -373,26 +373,54 @@ jobs:
       - name: 安装 VSCode 宿主所需系统库
         run: *install-host-libs
       - *cache-vscode-host
-      - name: 准备 PDF 导出所需的中文字体
-        timeout-minutes: 6
+      - name: 从 Ubuntu 包索引读取中文字体版本和校验值
+        id: cjk
+        timeout-minutes: 2
         run: |
-          # 61 MB 的字体下载曾占满宿主测试的 10 分钟。只限时下载，不能中断 dpkg 安装。
           sources=/etc/apt/sources.list.d/ubuntu.sources
           test -s "$sources"
-          apt=(apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
-          if ! apt-cache show fonts-noto-cjk >/dev/null 2>&1; then
-            sudo "${apt[@]}" update --error-on=any
+          opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+          metadata() { apt-cache "${opts[@]}" show --no-all-versions fonts-noto-cjk; }
+          if ! info=$(metadata); then
+            sudo apt-get "${opts[@]}" update --error-on=any
+            info=$(metadata)
           fi
+          file=$(awk '/^Filename: / {print $2; exit}' <<< "$info")
+          version=$(awk '/^Version: / {print $2; exit}' <<< "$info")
+          sha256=$(awk '/^SHA256: / {print $2; exit}' <<< "$info")
+          [[ "$file" == pool/main/f/fonts-noto-cjk/fonts-noto-cjk_*_all.deb ]]
+          [[ -n "$version" && "$sha256" =~ ^[0-9a-f]{64}$ ]]
+          printf 'file=%s\nversion=%s\nsha256=%s\n' "$file" "$version" "$sha256" >> "$GITHUB_OUTPUT"
+      - name: 恢复中文字体包
+        id: cjk-cache
+        uses: actions/cache/restore@v4
+        with: &cjk-cache-options
+          path: ${{ runner.temp }}/fonts-noto-cjk.deb
+          key: ubuntu-24.04-fonts-noto-cjk-${{ steps.cjk.outputs.version }}-${{ steps.cjk.outputs.sha256 }}
+      - name: 校验并安装中文字体（未命中时从 Ubuntu 官方归档下载）
+        id: cjk-install
+        timeout-minutes: 6
+        env:
+          CJK_FILE: ${{ steps.cjk.outputs.file }}
+          CJK_SHA256: ${{ steps.cjk.outputs.sha256 }}
+        run: |
+          deb="$RUNNER_TEMP/fonts-noto-cjk.deb"
+          # 缓存和下载都必须匹配 Ubuntu 索引。只缓存完整包，不缓存 APT 目录和半包。
+          verified() {
+            [[ -f "$1" ]] && printf '%s  %s\n' "$CJK_SHA256" "$1" | sha256sum --check --status
+          }
           download() {
-            sudo timeout -k 10s 120s "${apt[@]}" --download-only install -y fonts-noto-cjk
+            curl -fsS --connect-timeout 10 --max-time 120 -o "$deb.part" "https://$1/ubuntu/$CJK_FILE" &&
+              verified "$deb.part" && mv "$deb.part" "$deb"
           }
-          download || {
-            status=$?
-            if (( status != 124 )); then exit "$status"; fi
-            echo '::warning::中文字体下载超时，使用 APT 缓存续传一次'
-            download
-          }
-          sudo "${apt[@]}" --no-download install -y fonts-noto-cjk
+          if ! verified "$deb"; then
+            download archive.ubuntu.com || download security.ubuntu.com
+          fi
+          sudo dpkg -i "$deb"
+      - name: 保存已验证的中文字体包
+        if: steps.cjk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with: *cjk-cache-options
       - name: 独立敏感用例（真实 1.82.3 宿主）
         timeout-minutes: 10
         env:
