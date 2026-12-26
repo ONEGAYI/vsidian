@@ -907,6 +907,7 @@ export const en = {
   'outline.renameHeading': 'Rename heading',
 
   /** 大纲右键菜单 */
+  'outlineMenu.collapseRecursively': 'Collapse recursively',
   'outlineMenu.expandRecursively': 'Expand recursively',
   'outlineMenu.collapseSiblings': 'Collapse siblings',
   'outlineMenu.expandSiblings': 'Expand siblings',

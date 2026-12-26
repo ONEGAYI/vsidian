@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 大纲右键菜单契约（#69）：菜单结构模型（结构命令/复制/调级/重命名/删除 +
-// 两级级联）、结构命令对折叠状态机的作用（递归展开/同级批量两向）、菜单
+// 两级级联）、结构命令对折叠状态机的作用（递归/同级批量两向）、菜单
 // DOM 装配（按钮化键盘可达）与定位纯函数（侧栏内 clamp + 不遮挡目标条目）。
 // 写操作（调级/重命名/删除的文本变换）语义在 outlineSection.test.ts；
 // 菜单开合与控制器装配在 outlineMenuPanel.test.ts。
@@ -28,9 +28,10 @@ const level = (lv: number) => ({ level: lv })
 const TREE = [level(1), level(2), level(3), level(2), level(4), level(1)]
 
 describe('菜单结构模型（票面命令清单）', () => {
-  it('顶级项：结构命令三 + 复制子菜单 + 调级子菜单 + 重命名 + 删除', () => {
+  it('顶级项：递归和同级各一对折叠/展开 + 复制子菜单 + 调级子菜单 + 重命名 + 删除', () => {
     const spec = outlineMenuSpec(true)
     expect(spec.map((s) => s.id)).toEqual([
+      'collapseRecursively',
       'expandRecursively',
       'collapseSiblings',
       'expandSiblings',
@@ -40,6 +41,7 @@ describe('菜单结构模型（票面命令清单）', () => {
       'delete',
     ])
     expect(spec.map((s) => s.labelKey)).toEqual([
+      'outlineMenu.collapseRecursively',
       'outlineMenu.expandRecursively',
       'outlineMenu.collapseSiblings',
       'outlineMenu.expandSiblings',
@@ -71,10 +73,11 @@ describe('菜单结构模型（票面命令清单）', () => {
     ])
   })
 
-  it('无子项条目：递归展开 enable=false（其余命令仍可用）；删除为 danger', () => {
+  it('无子项条目：递归折叠和展开均禁用（其余命令仍可用）；删除为 danger', () => {
     const ctx: MenuContextSnapshot = { zone: 'normal', hasSelection: false, blockTarget: null,
       line: { headingLevel: null, listKind: null, quoted: false, hasText: false } }
     const spec = outlineMenuSpec(false)
+    expect(spec.find((s) => s.id === 'collapseRecursively')?.enable?.(ctx)).toBe(false)
     expect(spec.find((s) => s.id === 'expandRecursively')?.enable?.(ctx)).toBe(false)
     expect(spec.find((s) => s.id === 'collapseSiblings')?.enable).toBeUndefined()
     expect(spec.find((s) => s.id === 'delete')?.enable).toBeUndefined()
@@ -84,6 +87,16 @@ describe('菜单结构模型（票面命令清单）', () => {
 })
 
 describe('结构命令 → 展开集合（消费折叠状态机）', () => {
+  it('递归折叠：收起本节和跨级后代，保留祖先、相邻分支；重复折叠不分配新集合', () => {
+    const items = [1, 2, 4, 5, 2, 3].map(level)
+    const expanded = new Set([0, 1, 2, 4])
+    const next = outlineStructuralExpand('collapseRecursively', items, expanded, 1)
+    expect([...next]).toEqual([0, 4])
+    expect([...expanded]).toEqual([0, 1, 2, 4])
+    expect(outlineStructuralExpand('collapseRecursively', items, next, 1)).toBe(next)
+    expect(outlineStructuralExpand('collapseRecursively', items, new Set([0, 2, 4]), 1)).toEqual(next)
+  })
+
   it('递归展开：子树内全部父节点并入展开集（QO 子树父节点批量增）', () => {
     const expanded = new Set([0]) // 仅 A 展开
     const next = outlineStructuralExpand('expandRecursively', TREE, expanded, 0)
@@ -130,8 +143,27 @@ describe('菜单 DOM 装配（键盘可达 + 稳定类名锚点）', () => {
     expect(menu.classList.contains(OUTLINE_MENU_CLASS_NAMES.menu)).toBe(true)
     expect(menu.getAttribute('role')).toBe('menu')
     const buttons = menu.querySelectorAll(`button.${OUTLINE_MENU_CLASS_NAMES.item}`)
-    // 顶级 7 + 子菜单 5 + 4 = 16 个可激活按钮
-    expect(buttons.length).toBe(16)
+    // 顶级 8 + 子菜单 5 + 4
+    expect(buttons.length).toBe(17)
+  })
+
+  it('正文同款图标列和分组线：结构、常用操作、删除三组，两个子菜单各一条分隔线', () => {
+    const menu = buildOutlineMenuDom(true, () => {})
+    const groups = [...menu.querySelectorAll(':scope > .vsidian-context-menu-group')]
+    expect(groups.map(group => [...group.querySelectorAll(':scope > div > button')]
+      .map(btn => btn.getAttribute('data-vsidian-command')))).toEqual([
+      ['collapseRecursively', 'expandRecursively', 'collapseSiblings', 'expandSiblings'],
+      ['copy', 'level', 'rename'], ['delete'],
+    ])
+    expect(menu.querySelectorAll(':scope > .vsidian-context-menu-separator')).toHaveLength(2)
+    for (const face of menu.querySelectorAll('.vsidian-outline-menu-submenu')) {
+      expect(face.querySelectorAll(':scope > .vsidian-context-menu-separator')).toHaveLength(1)
+    }
+    for (const button of menu.querySelectorAll('button')) {
+      expect(button.firstElementChild?.matches('.vsidian-context-menu-icon[data-icon][aria-hidden="true"]')).toBe(true)
+    }
+    expect(menu.querySelector('.vsidian-outline-menu-danger')?.getAttribute('data-vsidian-command')).toBe('delete')
+    expect(menu.querySelectorAll('.vsidian-outline-menu-cue')).toHaveLength(2)
   })
 
   it('菜单项携带命令 id（data-vsidian-command，测试钩子与断言锚点）', () => {
@@ -155,9 +187,11 @@ describe('菜单 DOM 装配（键盘可达 + 稳定类名锚点）', () => {
   it('disabled 项渲染 disabled 属性（键盘跳过、点击无回调）', () => {
     const fired: string[] = []
     const menu = buildOutlineMenuDom(false, (id) => fired.push(id))
-    const btn = menu.querySelector<HTMLButtonElement>('button[data-vsidian-command="expandRecursively"]')!
-    expect(btn.disabled).toBe(true)
-    btn.click()
+    for (const id of ['collapseRecursively', 'expandRecursively']) {
+      const btn = menu.querySelector<HTMLButtonElement>(`button[data-vsidian-command="${id}"]`)!
+      expect(btn.disabled).toBe(true)
+      btn.click()
+    }
     expect(fired).toEqual([])
   })
 

@@ -67,6 +67,7 @@ body {
     .vsidian-hover-popup-scroll, .vsidian-embed-card-scroll, .vsidian-fm-popover,
     .vsidian-fm-pop-error, .vsidian-reading-find-source, .vsidian-math-block, .katex-block, .vsidian-mermaid,
     .vsidian-wikilink-suggest-list, .vsidian-context-menu, .vsidian-context-menu-submenu,
+    .vsidian-outline-menu, .vsidian-outline-menu-submenu,
     .cm-scroller, .vsidian-view-reading, .vsidian-reading-table > table, .vsidian-reading-code-card > pre,
     .vsidian-style-ref-cats, .vsidian-style-ref-list, .vsidian-style-ref-entry pre,
     .vsidian-pdfexport-preview-scroll, .vsidian-pdfexport-side, .vsidian-pdfexport-export-list-items, .vsidian-pdfexport-batch-list) {

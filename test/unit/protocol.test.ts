@@ -1084,6 +1084,7 @@ describe('isWebviewToHost', () => {
     // menuClick：command 为已知菜单命令字符串
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'delete' })).toBe(true)
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'copyLink' })).toBe(true)
+    expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'collapseRecursively' })).toBe(true)
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 'unknown' })).toBe(false)
     expect(isHostToWebview({ kind: 'outline.test.menuClick', command: 7 })).toBe(false)
     expect(isHostToWebview({ kind: 'outline.test.menuClick' })).toBe(false)

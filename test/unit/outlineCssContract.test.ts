@@ -384,17 +384,22 @@ describe('右键菜单浮层（#69）', () => {
   })
 
   it('菜单容器 absolute 浮层：背景跟随 VSCode 菜单变量、边框圆角、z-index 抬升', () => {
-    const menu = rule('.vsidian-sidebar .vsidian-outline-menu')
+    const menu = rule('.vsidian-sidebar .vsidian-outline-menu', /position:\s*absolute/)
     expect(menu).toMatch(/position:\s*absolute/)
-    expect(menu).toMatch(/background:\s*var\(--vscode-menu-background/)
-    expect(menu).toMatch(/border:\s*1px solid var\(--vscode-menu-border/)
     expect(menu).toMatch(/z-index:\s*30/)
-    expect(menu).toMatch(/min-width:\s*160px/)
+    expect(menu).toMatch(/min-width:\s*min\(220px, calc\(100% - 8px\)\)/)
+    const face = rule('.vsidian-outline-menu', /background:\s*var\(--vscode-menu-background/)
+    expect(face).toContain('.vsidian-context-menu,')
+    expect(face).toMatch(/border:\s*1px solid var\(--vscode-menu-border/)
+    expect(face).toMatch(/border-radius:\s*5px/)
   })
 
-  it('菜单项按钮：全宽块状、透明底、指针形态', () => {
+  it('菜单项按钮：与正文共用全宽图标行、字号、透明底和指针形态', () => {
     const item = rule('.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item')
-    expect(item).toMatch(/display:\s*block/)
+    expect(item).toContain('.vsidian-context-menu .vsidian-context-menu-item,')
+    expect(item).toMatch(/display:\s*flex/)
+    expect(item).toMatch(/font-size:\s*var\(--vscode-font-size, 13px\)/)
+    expect(item).toMatch(/gap:\s*6px/)
     expect(item).toMatch(/width:\s*100%/)
     expect(item).toMatch(/background:\s*transparent/)
     expect(item).toMatch(/border:\s*none/)
@@ -421,9 +426,10 @@ describe('右键菜单浮层（#69）', () => {
     expect(danger).toMatch(/color:\s*var\(--vscode-errorForeground/)
   })
 
-  it('子菜单指示箭头（cue）：右移留隙并弱化（有子菜单父项的可读暗示）', () => {
+  it('子菜单指示箭头（cue）：文字占满剩余空间，箭头靠右且弱化', () => {
     const cue = rule('.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-cue')
-    expect(cue).toMatch(/margin-left:\s*1\.5em/)
+    expect(cue).toMatch(/flex:\s*0 0 auto/)
+    expect(rule('.vsidian-outline-menu-item .vsidian-context-menu-label')).toMatch(/flex:\s*1 1 auto/)
     expect(cue).toMatch(/opacity:\s*0\.7/)
   })
 
@@ -432,10 +438,10 @@ describe('右键菜单浮层（#69）', () => {
     expect(hidden).toMatch(/display:\s*none/)
     expect(hidden).toMatch(/position:\s*absolute/)
     expect(hidden).toMatch(/left:\s*100%/)
-    const hover = rule('.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host:hover .vsidian-outline-menu-submenu')
-    expect(hover).toMatch(/display:\s*block/)
-    const focus = rule('.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host:focus-within .vsidian-outline-menu-submenu')
-    expect(focus).toMatch(/display:\s*block/)
+    const shown = rule('.vsidian-outline-menu-host.vsidian-menu-open > .vsidian-outline-menu-submenu')
+    expect(shown).toContain('.vsidian-outline-menu-host:hover > .vsidian-outline-menu-submenu')
+    expect(shown).toContain('.vsidian-outline-menu-host:focus-within > .vsidian-outline-menu-submenu')
+    expect(shown).toMatch(/display:\s*block/)
   })
 
   it('父项宿主 relative（子菜单 left:100% 的定位锚）', () => {

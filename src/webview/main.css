@@ -2742,112 +2742,6 @@ body.vscode-high-contrast #app {
   display: none;
 }
 
-/* ---- #69 右键菜单：自绘浮层（挂侧栏内 absolute）、级联子菜单、重命名 ----
-   菜单项一律 button（键盘 Tab/Enter/空格可达）；子菜单显隐唯一开关是
-   父项宿主的 :hover/:focus-within 规则（无 JS 展开状态——键盘聚焦父项
-   时子菜单同样展开，可达性由 CSS 承载）。颜色跟随 VSCode 菜单变量
-   （menu-background/selectionBackground 等），无变量主题回退半透明值 */
-.vsidian-sidebar .vsidian-outline-menu {
-  position: absolute;
-  z-index: 30;
-  min-width: 160px;
-  max-width: calc(100% - 8px);
-  box-sizing: border-box;
-  padding: 4px;
-  background: var(--vscode-menu-background, rgba(37, 37, 38, 0.98));
-  border: 1px solid var(--vscode-menu-border, rgba(128, 128, 128, 0.4));
-  border-radius: 5px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-  color: var(--vscode-menu-foreground, var(--vscode-editor-foreground));
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host {
-  position: relative; /* 级联子菜单 left:100% 的定位锚 */
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 4px 10px;
-  font-size: var(--vsidian-outline-font-size, 12px);
-  line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: left;
-  cursor: pointer;
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  color: inherit;
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item:not(:disabled):hover {
-  background: var(--vscode-menu-selectionBackground, rgba(9, 71, 113, 0.55));
-  color: var(--vscode-menu-selectionForeground, inherit);
-  outline: none;
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item:not(:disabled):focus-visible {
-  background: var(--vscode-menu-selectionBackground, rgba(9, 71, 113, 0.55));
-  color: var(--vscode-menu-selectionForeground, inherit);
-  outline: none;
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-/* 破坏性命令（删除）红字：danger 类是唯一差异来源 */
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-danger {
-  color: var(--vscode-errorForeground, #f48771);
-}
-
-/* 子菜单指示箭头（▸）：随父项文字右侧（margin-left:auto 不适用 block
-   布局，用前置空隙） */
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-cue {
-  margin-left: 1.5em;
-  opacity: 0.7;
-}
-
-/* 级联子菜单：默认隐藏，父项宿主 hover/focus-within 展开（显隐唯一开关）。
-   left:100% 挂父项右侧；超出侧栏右缘时由菜单容器 max-width 约束行宽 */
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-submenu {
-  display: none;
-  position: absolute;
-  left: 100%;
-  top: -5px; /* 对齐父项宿主的菜单容器 padding（4px）+1px 边框 */
-  min-width: 150px;
-  box-sizing: border-box;
-  padding: 4px;
-  background: var(--vscode-menu-background, rgba(37, 37, 38, 0.98));
-  border: 1px solid var(--vscode-menu-border, rgba(128, 128, 128, 0.4));
-  border-radius: 5px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host:hover .vsidian-outline-menu-submenu {
-  display: block;
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host:focus-within .vsidian-outline-menu-submenu {
-  display: block;
-}
-
-/* ---- #183 大纲菜单内核迁移增补：父项点击展开兜底（open 类，显隐主通道
-   仍是 :hover/:focus-within）与子菜单装配期左翻（大纲面板右置时不再溢出
-   屏幕——翻转判定为内核 submenuSide 纯函数，装配期一次加类） */
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host.vsidian-menu-open .vsidian-outline-menu-submenu {
-  display: block;
-}
-
-.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-submenu.vsidian-menu-flip {
-  left: auto;
-  right: 100%;
-}
-
 /* 右键目标与操作范围：同层先于菜单绘制，独立于正文的滚动和选区。 */
 .vsidian-menu-preview {
   position: fixed;
@@ -2878,14 +2772,8 @@ body.vscode-high-contrast #app {
   .vsidian-menu-preview { animation: none; }
 }
 
-/* ---- #183 统一右键菜单（Live 正文全域接管；blockMenu #162 退役并入）：
-   自绘浮层挂 body（fixed 定位）。三簇分组线、级联子菜单（:hover/
-   :focus-within 显隐 + 点击兜底 open 类 + 右缘放不下装配期翻左 flip 类）、
-   图标位（data-icon 驱动 mask；资产未接入时变量未定义——透明渐变回退
-   即留空，资产后补规则即生效）、文字徽标（H1–H6）、勾选态、置灰、
-   danger、提示列（label flex:1 右推——右对齐小字低不透明度，未绑定
-   不占位）。菜单项一律 button（键盘 Tab/Enter/空格可达）；颜色跟随
-   VSCode 菜单变量，与大纲菜单同族视觉语言 */
+/* 正文和大纲共用菜单面、按钮行及子菜单。仅主面定位和可用空间不同：
+   正文挂 body，大纲保留侧栏内的公开 DOM 锚点并给目标行让位。 */
 .vsidian-context-menu {
   position: fixed;
   z-index: 40;
@@ -2893,6 +2781,19 @@ body.vscode-high-contrast #app {
   max-width: calc(100vw - 8px);
   /* #656（T05）与子菜单同款视口封顶；仅内容超高时由装配侧开启内滚。 */
   max-height: calc(100vh - 16px);
+}
+
+.vsidian-sidebar .vsidian-outline-menu {
+  position: absolute;
+  z-index: 30;
+  min-width: min(220px, calc(100% - 8px));
+  max-width: calc(100% - 8px);
+  max-height: calc(100% - 8px);
+  overflow-x: hidden;
+}
+
+.vsidian-context-menu,
+.vsidian-outline-menu {
   box-sizing: border-box;
   padding: 4px;
   background: var(--vscode-menu-background, rgba(37, 37, 38, 0.98));
@@ -2911,16 +2812,19 @@ body.vscode-high-contrast #app {
   outline: none;
 }
 
-.vsidian-context-menu .vsidian-context-menu-host {
+.vsidian-context-menu .vsidian-context-menu-host,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-host {
   position: relative; /* 级联子菜单 left:100% 的定位锚 */
 }
 
-.vsidian-context-menu .vsidian-context-menu-separator {
+.vsidian-context-menu .vsidian-context-menu-separator,
+.vsidian-outline-menu .vsidian-context-menu-separator {
   margin: 4px 0;
   border-top: 1px solid var(--vscode-menu-separatorBackground, rgba(128, 128, 128, 0.25));
 }
 
-.vsidian-context-menu .vsidian-context-menu-item {
+.vsidian-context-menu .vsidian-context-menu-item,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2938,39 +2842,40 @@ body.vscode-high-contrast #app {
   color: inherit;
 }
 
-.vsidian-context-menu .vsidian-context-menu-item .vsidian-context-menu-label {
+.vsidian-context-menu .vsidian-context-menu-item .vsidian-context-menu-label,
+.vsidian-outline-menu .vsidian-outline-menu-item .vsidian-context-menu-label {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.vsidian-context-menu .vsidian-context-menu-item:not(:disabled):hover {
+.vsidian-context-menu .vsidian-context-menu-item:not(:disabled):hover,
+.vsidian-context-menu .vsidian-context-menu-item:not(:disabled):focus-visible,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item:not(:disabled):focus-visible,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item:not(:disabled):hover {
   background: var(--vscode-menu-selectionBackground, rgba(9, 71, 113, 0.55));
   color: var(--vscode-menu-selectionForeground, inherit);
   outline: none;
 }
 
-.vsidian-context-menu .vsidian-context-menu-item:not(:disabled):focus-visible {
-  background: var(--vscode-menu-selectionBackground, rgba(9, 71, 113, 0.55));
-  color: var(--vscode-menu-selectionForeground, inherit);
-  outline: none;
-}
-
-.vsidian-context-menu .vsidian-context-menu-item:disabled {
+.vsidian-context-menu .vsidian-context-menu-item:disabled,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-item:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
 /* 破坏性命令红字：danger 类是唯一差异来源（与大纲菜单同族） */
-.vsidian-context-menu .vsidian-context-menu-danger {
+.vsidian-context-menu .vsidian-context-menu-danger,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-danger {
   color: var(--vscode-errorForeground, #f48771);
 }
 
 /* 图标位：mask 驱动（随 currentColor 前景与明暗主题）。资产未接入时
    --vsidian-context-icon 未定义——透明渐变回退使 mask 全透（留空占位，
    不画实心块）；#184 资产票按 [data-icon='key'] 逐 key 定义变量即生效 */
-.vsidian-context-menu .vsidian-context-menu-icon {
+.vsidian-context-menu .vsidian-context-menu-icon,
+.vsidian-outline-menu .vsidian-context-menu-icon {
   flex: 0 0 auto;
   width: 16px;
   height: 16px;
@@ -3048,18 +2953,50 @@ body.vscode-high-contrast #app {
   height: 100%;
 }
 
-/* 阅读菜单专用的单色遮罩：16px 槽位随菜单前景着色，折叠向内、展开向外。 */
+/* 阅读与大纲的单色遮罩：16px 槽位随菜单前景着色，折叠向内、展开向外。 */
 .vsidian-context-menu [data-icon='find'] {
   --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='6.75' cy='6.75' r='4.75'/%3E%3Cpath d='M10.25 10.25 14 14'/%3E%3C/svg%3E");
 }
+.vsidian-outline-menu [data-icon='editHere'],
 .vsidian-context-menu [data-icon='editHere'] {
   --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linejoin='round'%3E%3Cpath d='M2 14l.9-3.9 8-8a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2l-8 8zM9.5 3.5l3 3'/%3E%3C/svg%3E");
 }
+.vsidian-outline-menu [data-icon='foldHeading'],
 .vsidian-context-menu [data-icon='foldHeading'] {
   --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2.5l4 4 4-4M4 13.5l4-4 4 4'/%3E%3C/svg%3E");
 }
+.vsidian-outline-menu [data-icon='unfoldHeading'],
 .vsidian-context-menu [data-icon='unfoldHeading'] {
   --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.5l4-4 4 4M4 9.5l4 4 4-4'/%3E%3C/svg%3E");
+}
+
+/* 同级命令带列表线；调级用单箭头，连同子标题调级用双箭头。 */
+.vsidian-outline-menu [data-icon='collapseSiblings'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l3 3 3-3M2 12l3-3 3 3M10.5 5H14M10.5 8H14M10.5 11H14'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='expandSiblings'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6l3-3 3 3M2 10l3 3 3-3M10.5 5H14M10.5 8H14M10.5 11H14'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='heading'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 2.5v11M12 2.5v11M4 8h8M2.5 2.5h3M10.5 2.5h3M2.5 13.5h3M10.5 13.5h3'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='headingTree'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 2.5h7M4 5v8h3M4 7.5h3M9.5 7.5H14M9.5 13H14'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='deleteSection'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4h12M6 4V2h4v2M3.5 4l.8 10h7.4l.8-10M6.5 6.5l.2 5M9.5 6.5l-.2 5'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='promote'],
+.vsidian-outline-menu [data-icon='demote'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 14V2.5M3.5 7 8 2.5 12.5 7'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='promoteTree'],
+.vsidian-outline-menu [data-icon='demoteTree'] {
+  --vsidian-context-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7 8 2.5 12.5 7M3.5 13 8 8.5 12.5 13'/%3E%3C/svg%3E");
+}
+.vsidian-outline-menu [data-icon='demote'],
+.vsidian-outline-menu [data-icon='demoteTree'] {
+  transform: scaleY(-1);
 }
 
 /* #441 图标接线：菜单挂 body
@@ -3067,13 +3004,16 @@ body.vscode-high-contrast #app {
    画布资产族，mask 跟随前景色。备用 key（media）
    资产在场但菜单不引用——规格「扩展约定」显式记账，两表同步
    由 test/unit/contextMenu.test.ts 钉住。 */
+.vsidian-outline-menu [data-icon='link'],
 .vsidian-context-menu [data-icon='link'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-link.svg'); }
 .vsidian-context-menu [data-icon='externalLink'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-externalLink.svg'); }
 .vsidian-context-menu [data-icon='textFormat'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-textFormat.svg'); }
 .vsidian-context-menu [data-icon='paragraphStyle'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-paragraphStyle.svg'); }
 .vsidian-context-menu [data-icon='insertPlus'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-insertPlus.svg'); }
+.vsidian-outline-menu [data-icon='normalText'],
 .vsidian-context-menu [data-icon='normalText'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-normalText.svg'); }
 .vsidian-context-menu [data-icon='cut'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-cut.svg'); }
+.vsidian-outline-menu [data-icon='copy'],
 .vsidian-context-menu [data-icon='copy'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-copy.svg'); }
 .vsidian-context-menu [data-icon='paste'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-paste.svg'); }
 .vsidian-context-menu [data-icon='pastePlain'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-pastePlain.svg'); }
@@ -3086,6 +3026,7 @@ body.vscode-high-contrast #app {
 .vsidian-context-menu [data-icon='inlineCode'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-inlineCode.svg'); }
 .vsidian-context-menu [data-icon='inlineMath'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-inlineMath.svg'); }
 .vsidian-context-menu [data-icon='clearInline'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-clearInline.svg'); }
+.vsidian-outline-menu [data-icon='bulletList'],
 .vsidian-context-menu [data-icon='bulletList'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-bulletList.svg'); }
 .vsidian-context-menu [data-icon='orderedList'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-orderedList.svg'); }
 .vsidian-context-menu [data-icon='taskList'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-taskList.svg'); }
@@ -3113,6 +3054,7 @@ body.vscode-high-contrast #app {
 .vsidian-context-menu [data-icon='footnote'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-footnote.svg'); }
 .vsidian-context-menu [data-icon='callout'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-callout.svg'); }
 
+body:is(.vscode-dark, .vscode-high-contrast) .vsidian-outline-menu [data-icon='link'],
 body.vscode-dark .vsidian-context-menu [data-icon='link'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='link'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-link.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='externalLink'],
@@ -3123,10 +3065,12 @@ body.vscode-dark .vsidian-context-menu [data-icon='paragraphStyle'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='paragraphStyle'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-paragraphStyle.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='insertPlus'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='insertPlus'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-insertPlus.svg'); }
+body:is(.vscode-dark, .vscode-high-contrast) .vsidian-outline-menu [data-icon='normalText'],
 body.vscode-dark .vsidian-context-menu [data-icon='normalText'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='normalText'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-normalText.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='cut'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='cut'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-cut.svg'); }
+body:is(.vscode-dark, .vscode-high-contrast) .vsidian-outline-menu [data-icon='copy'],
 body.vscode-dark .vsidian-context-menu [data-icon='copy'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='copy'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-copy.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='paste'],
@@ -3151,6 +3095,7 @@ body.vscode-dark .vsidian-context-menu [data-icon='inlineMath'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='inlineMath'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-inlineMath.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='clearInline'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='clearInline'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-clearInline.svg'); }
+body:is(.vscode-dark, .vscode-high-contrast) .vsidian-outline-menu [data-icon='bulletList'],
 body.vscode-dark .vsidian-context-menu [data-icon='bulletList'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='bulletList'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-bulletList.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='orderedList'],
@@ -3221,7 +3166,8 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 }
 
 /* 子菜单指示箭头（▸） */
-.vsidian-context-menu .vsidian-context-menu-cue {
+.vsidian-context-menu .vsidian-context-menu-cue,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-cue {
   flex: 0 0 auto;
   opacity: 0.7;
 }
@@ -3230,13 +3176,15 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
    open 类为父项点击兜底通道；flip 类在装配期右缘放不下时翻到左侧；
    max-width 与主菜单同款钳制——极窄视口下两侧都放不下时至少不被裁切
    （review-loops 修复：此前仅 min-width，<约 400px 视口必溢出） */
-.vsidian-context-menu .vsidian-context-menu-submenu {
+.vsidian-context-menu .vsidian-context-menu-submenu,
+.vsidian-sidebar .vsidian-outline-menu .vsidian-outline-menu-submenu {
   display: none;
   position: absolute;
   left: 100%;
   top: -5px; /* 对齐父项宿主的菜单容器 padding（4px）+1px 边框 */
   min-width: 170px;
   max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 16px);
   box-sizing: border-box;
   padding: 4px;
   background: var(--vscode-menu-background, rgba(37, 37, 38, 0.98));
@@ -3247,18 +3195,17 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 
 .vsidian-context-menu .vsidian-context-menu-host:hover > .vsidian-context-menu-submenu,
 .vsidian-context-menu .vsidian-context-menu-host:focus-within > .vsidian-context-menu-submenu,
-.vsidian-context-menu .vsidian-context-menu-host.vsidian-menu-open > .vsidian-context-menu-submenu {
+.vsidian-context-menu .vsidian-context-menu-host.vsidian-menu-open > .vsidian-context-menu-submenu,
+.vsidian-outline-menu .vsidian-outline-menu-host:hover > .vsidian-outline-menu-submenu,
+.vsidian-outline-menu .vsidian-outline-menu-host:focus-within > .vsidian-outline-menu-submenu,
+.vsidian-outline-menu .vsidian-outline-menu-host.vsidian-menu-open > .vsidian-outline-menu-submenu {
   display: block;
 }
 
-.vsidian-context-menu .vsidian-context-menu-submenu.vsidian-menu-flip {
+.vsidian-context-menu .vsidian-context-menu-submenu.vsidian-menu-flip,
+.vsidian-outline-menu .vsidian-outline-menu-submenu.vsidian-menu-flip {
   left: auto;
   right: 100%;
-}
-
-/* #656（T05）低高度封顶；布局层只给超高的菜单面开启纵向滚动，避免裁掉级联子菜单。 */
-.vsidian-context-menu .vsidian-context-menu-submenu {
-  max-height: calc(100vh - 16px);
 }
 
 /* 重命名行内编辑态：条目内容区被 input 替换（原文可含行内标记）。

@@ -8390,8 +8390,6 @@ export class WebviewSyncController {
     this.closeContextMenu() // 与正文统一菜单互斥（一次只有一个右键菜单）
     this.cancelOutlineRename()
     const hasChildren = this.outlineFacts.hasChildren[index] === true
-    // #183 内核装配：描述符模型 + 类名映射（既有 vsidian-outline-menu* 类，
-    // 行为与视觉不变）；挂载后装配期翻转子菜单（大纲右置不再溢出屏幕）
     const menu = buildOutlineMenuDom(hasChildren, (command) => {
       this.runOutlineMenuCommand(command)
     })
@@ -8399,23 +8397,25 @@ export class WebviewSyncController {
     this.outlineMenuIndex = index
     this.outlineMenuDoc = this.view.state.doc
     sidebar.appendChild(menu)
-    // 定位（jsdom 无布局时退化为左上角；真宿主见 outlineMenuPosition 契约）
+    // 主菜单留在侧栏内；与正文的滚动菜单一样，子面按视口定位以越过侧栏裁剪。
+    menu.style.overflowY = 'auto'
+    // absolute 的原点在边框内侧；直接减外框 left 会让右缘越界一个边框宽。
     const bounds = sidebar.getBoundingClientRect()
+    const left = bounds.left + sidebar.clientLeft
+    const top = bounds.top + sidebar.clientTop
     const targetRect = item.getBoundingClientRect()
-    const size = { w: menu.offsetWidth || 200, h: menu.offsetHeight || 260 }
+    const size = menu.getBoundingClientRect()
     const pos = outlineMenuPosition(
       { x: clientX, y: clientY },
-      size,
-      { left: bounds.left, top: bounds.top, width: bounds.width || 280, height: bounds.height || 560 },
+      { w: size.width || 220, h: size.height || 260 },
+      { left, top, width: sidebar.clientWidth || SIDEBAR_WIDTH_DEFAULT, height: sidebar.clientHeight || 560 },
       { top: targetRect.top, bottom: targetRect.bottom },
     )
-    menu.style.left = `${Math.max(0, pos.left - bounds.left)}px`
-    menu.style.top = `${Math.max(0, pos.top - bounds.top)}px`
-    // #183 子菜单装配期翻转：右缘放不下翻左（宿主坐标系是视口系——
-    // getBoundingClientRect 与窗口宽同系）
+    menu.style.left = `${Math.max(0, pos.left - left)}px`
+    menu.style.top = `${Math.max(0, pos.top - top)}px`
     applySubmenuFlip(menu, window.innerWidth || 1200, {
       submenu: OUTLINE_MENU_CLASS_NAMES.submenu,
-    })
+    }, window.innerHeight || 800)
     // 键盘导航起点：聚焦菜单容器（方向键导航经内核装配自动继承）；夺焦前
     // 记录先前焦点宿主（closeOutlineMenu 还焦——见 menuPrevFocus 注释）
     this.captureMenuFocus()
@@ -8479,7 +8479,8 @@ export class WebviewSyncController {
     }
     this.closeOutlineMenu()
     const doc = view.state.doc
-    if (command === 'expandRecursively' || command === 'collapseSiblings' || command === 'expandSiblings') {
+    if (command === 'collapseRecursively' || command === 'expandRecursively' ||
+        command === 'collapseSiblings' || command === 'expandSiblings') {
       const next = outlineStructuralExpand(command, this.outlineItems, this.outlineExpanded, index)
       if (next !== this.outlineExpanded) {
         this.outlineExpanded = next
@@ -12994,6 +12995,9 @@ export class WebviewSyncController {
     // 线与置灰计数（安全降级矩阵的绘制层证据）；菜单关闭时缺省。分组线
     // 计数限定顶级（:scope 直接子级）——子菜单内另有分组线，不计入三簇口径
     const contextMenuEl = this.contextMenuEl
+    const outlineIcon = this.outlineMenuEl?.querySelector<HTMLElement>(
+      `[data-vsidian-command="collapseRecursively"] .${CONTEXT_MENU_CLASS_NAMES.icon}`)
+    const outlineIconStyle = outlineIcon && getComputedStyle(outlineIcon)
     // #438 图形专属簇观测：graphicOps 组命令集（注册表驱动，不手写第二
     // 份）——菜单内在场者与置灰者（集成绘制层断言钉簇呈现与置灰态；簇
     // 不在场 = null）
@@ -13408,6 +13412,10 @@ export class WebviewSyncController {
       code,
       fm,
       heading: headingPaint,
+      ...(this.outlineMenuEl ? {
+        outlineMenuIconPainted: !!outlineIconStyle && hitPaintedElement(outlineIcon) &&
+          (outlineIconStyle.maskImage || outlineIconStyle.webkitMaskImage || '').startsWith('url('),
+      } : {}),
       ...(contextMenu ? { contextMenu } : {}),
       ...(wikilinkSuggest ? { wikilinkSuggest } : {}),
       ...(suggestions ? { suggestions } : {}),

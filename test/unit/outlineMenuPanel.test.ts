@@ -189,6 +189,18 @@ describe('菜单开合（contextmenu 弹出 / Esc / 外点 / 命令后关闭）'
 })
 
 describe('结构命令（消费折叠状态机）', () => {
+  it('递归折叠后仅点开根，子级仍收起；不修改正文', () => {
+    const h = makeBridge()
+    const { c, parent } = mountMenu(h)
+    contextMenuOn(parent, 0)
+    c.handleHostMessage({ kind: 'outline.test.menuClick', command: 'collapseRecursively' })
+    expect(menuDom(parent).menu()).toBeNull()
+    expect(viewState(c, h).outline?.visibleIndices).toEqual([0, 5])
+    c.handleHostMessage({ kind: 'outline.test.chevronClick', index: 0 })
+    expect(viewState(c, h).outline?.visibleIndices).toEqual([0, 1, 3, 5])
+    expect(h.sent.filter(m => m.kind === 'edit.request')).toHaveLength(0)
+  })
+
   it('递归展开：折叠态下整棵子树父节点并入展开集', () => {
     const h = makeBridge()
     const { c, parent } = mountMenu(h)
