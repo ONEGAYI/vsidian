@@ -32,7 +32,7 @@ export const CODE_LANGUAGES: readonly CodeLanguageEntry[] = [
   { id: 'html', displayName: 'HTML', aliases: ['htm'], extensions: ['html', 'htm'] },
   { id: 'css', displayName: 'CSS', aliases: [], extensions: ['css'] },
   { id: 'python', displayName: 'Python', aliases: ['py'], extensions: ['python', 'py'] },
-  { id: 'shell', displayName: 'Shell', aliases: ['sh', 'bash', 'zsh'], extensions: ['shell', 'sh', 'bash', 'zsh'] },
+  { id: 'shell', displayName: 'Shell', aliases: ['sh', 'bash', 'zsh', 'shellscript'], extensions: ['shell', 'sh', 'bash', 'zsh'] },
   { id: 'powershell', displayName: 'PowerShell', aliases: ['ps1', 'pwsh'], extensions: ['powershell', 'ps1', 'pwsh'] },
   { id: 'c', displayName: 'C', aliases: [], extensions: ['c'] },
   { id: 'cpp', displayName: 'C++', aliases: ['cc', 'c++'], extensions: ['cpp', 'cc', 'c++'] },

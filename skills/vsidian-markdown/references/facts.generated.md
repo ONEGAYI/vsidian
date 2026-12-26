@@ -47,7 +47,7 @@
 | `html` | HTML | `htm` |
 | `css` | CSS | — |
 | `python` | Python | `py` |
-| `shell` | Shell | `sh`、`bash`、`zsh` |
+| `shell` | Shell | `sh`、`bash`、`zsh`、`shellscript` |
 | `powershell` | PowerShell | `ps1`、`pwsh` |
 | `c` | C | — |
 | `cpp` | C++ | `cc`、`c++` |
