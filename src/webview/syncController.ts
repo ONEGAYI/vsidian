@@ -13050,6 +13050,7 @@ export class WebviewSyncController {
     const gridItems = suggestionList?.querySelectorAll<HTMLElement>('.vsidian-suggestion-grid [role=option]')
     const suggestions = suggestionList ? {
       visible: hitPaintedElement(suggestionList),
+      blockResultVersion: this.addonSuggestions.forTarget(suggestionList)?.blockResultVersion,
       ...(cell && hitPaintedElement(cell.shadowRoot?.firstElementChild as HTMLElement, cell.parentElement!)
         ? { cellPainted: true } : {}),
       ...(custom && hitPaintedElement(custom) ? { customSlot: custom.dataset.suggestionSlot } : {}),

@@ -329,6 +329,10 @@ export class WikilinkService {
     return this.pendingBlockAccept !== null
   }
 
+  get blockResultVersion(): number | undefined {
+    return this.anchors.blockResultVersion
+  }
+
   /** 组合中只判断目标是否仍存在，不查询、不提交中间输入。 */
   hasTarget(): boolean {
     const state = this.view?.state
@@ -536,7 +540,7 @@ export class WikilinkService {
     this.compact = { panel, refresh }
     resultStateByPopup.set(el, () => ({
       fileResultFresh: this.files.fresh,
-      blockResultVersion: this.anchors.blockResultVersion,
+      blockResultVersion: this.blockResultVersion,
     }))
     panel.signal.addEventListener('abort', () => {
       this.compact = undefined

@@ -135,6 +135,9 @@ describe('isWebviewToHost', () => {
     expect(valid({ searchFocused: true, preview: '😄' })).toBe(true)
     expect(valid({ searchFocused: 'true' })).toBe(false)
     expect(valid({ preview: 1 })).toBe(false)
+    expect(valid({ blockResultVersion: 2 })).toBe(true)
+    expect(valid({ blockResultVersion: -1 })).toBe(false)
+    expect(valid({ blockResultVersion: '2' })).toBe(false)
   })
 
   it('候选探针兼容旧载荷，校验文件新鲜度和块候选版本', () => {

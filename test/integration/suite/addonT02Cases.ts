@@ -229,13 +229,14 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     const post = (message: object) =>
       vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
     const key = (key: string) => post({ kind: 'table.test.key', key })
-    const waitList = (text: string, label?: string) => pollDiag('替代列表：' + text + ' / ' + label, async () => {
+    const waitList = (text: string, label?: string, blockVersion?: number) => pollDiag('替代列表：' + text + ' / ' + label, async () => {
       const view = await vscode.commands.executeCommand<{ paint?: {
-        suggestions?: { visible: boolean; itemCount: number; activeLabel: string | null }
+        suggestions?: { visible: boolean; itemCount: number; activeLabel: string | null; blockResultVersion?: number }
         wikilinkSuggest?: unknown
       } }>('onegayi.vsidian._test.requestViewState', uri.toString(), 0)
       const list = view?.paint?.suggestions
       return doc.getText() === text && list?.visible && list.itemCount > 0 && !view?.paint?.wikilinkSuggest &&
+        (blockVersion === undefined || list.blockResultVersion === blockVersion) &&
         (label ? list.activeLabel?.includes(label) : !list.activeLabel) ? true : undefined
     })
     try {
@@ -279,6 +280,13 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
       await key('enter')
       await waitList(block, 'edited-badgeParagraph')
       assert(target.getText() === 'edited-' + original, '旧确认只能刷新，不能补写')
+      // 块查询直读缓冲区，已显示 edited- 时索引仍可能没发布。与内置列表 T05 一样，
+      // 等两份文档的本次版本都发布，再核对页面已处理失效，避免第二次失效撤销确认。
+      for (const current of [doc, target]) {
+        await poll(`索引覆盖层已发布：${current.uri.fsPath} v${current.version}`, async () =>
+          vscode.commands.executeCommand('onegayi.vsidian._test.getRenameOverlay', current.uri.fsPath, current.version))
+      }
+      await waitList(block, 'edited-badgeParagraph', target.version)
       await key('enter')
       await poll('重新确认后目标和来源使用同一 ID', () => {
         const id = /^\[\[badgelinktarget\.md#\^([a-z0-9]{6})\|alias\]\]$/.exec(doc.getText())?.[1]

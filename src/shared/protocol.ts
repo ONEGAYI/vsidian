@@ -3819,7 +3819,12 @@ export interface PaintProbe {
     tableCommands?: string[]
   }
   /** #865 标准联想列表绘制命中与当前键盘高亮。 */
-  suggestions?: { visible: boolean; activeLabel: string | null; itemCount: number; searchFocused?: boolean; preview?: string; gridColumns?: number; customSlot?: string; cellPainted?: boolean }
+  suggestions?: {
+    visible: boolean; activeLabel: string | null; itemCount: number
+    searchFocused?: boolean; preview?: string; gridColumns?: number; customSlot?: string; cellPainted?: boolean
+    /** 双链替代列表与内置列表同口径：失效待重查时不报旧凭据的版本。 */
+    blockResultVersion?: number
+  }
   /** #376 T01 双链联想候选绘制：浮层在场（会话开启）时的实际可见性
    *  （elementFromPoint 命中——样式注入失效时 DOM 在场但命中失败）、
    *  候选行计数与键盘高亮行/状态行文本（会话关闭时缺省）。jsdom 无布局
@@ -4827,6 +4832,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.suggestions.customSlot === undefined || isString(v.suggestions.customSlot)) &&
       (v.suggestions.cellPainted === undefined || typeof v.suggestions.cellPainted === 'boolean') &&
       (v.suggestions.gridColumns === undefined || isNonNegativeInt(v.suggestions.gridColumns)) &&
+      (v.suggestions.blockResultVersion === undefined || isNonNegativeInt(v.suggestions.blockResultVersion)) &&
       isNullOrString(v.suggestions.activeLabel) && isNonNegativeInt(v.suggestions.itemCount)
     )) &&
     (v.wikilinkSuggest === undefined || (

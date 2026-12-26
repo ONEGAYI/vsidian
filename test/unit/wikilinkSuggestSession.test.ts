@@ -1761,6 +1761,41 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
+  it('替代列表的块文字已更新但再次失效时，等待新凭据后一次确认（#882）', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
+    const paint = () => {
+      controller.handleHostMessage({ kind: 'view.state.request' })
+      return sent.filter(m => m.kind === 'view.state').at(-1)?.paint?.suggestions
+    }
+    try {
+      const registry = controller.addonSuggestions
+      const builtin = registry.provider('@builtin#wikilink')!
+      expect(registry.register({ ...builtin, addonId: 'example.search' }, builtin.registration).ok).toBe(true)
+      registry.applyPreferences({ order: [], disabled: [],
+        sources: [{ purpose: 'wikilink', key: 'example.search#wikilink' }] })
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 8)
+      press(view, 'Enter')
+      respondAccept(controller, sent, { ok: false, reason: 'target-changed' })
+      const updated = { ...BLOCK_NO_ID, snippet: '修改后' }
+      respondBlock(controller, sent, [updated], 9)
+      expect(paint()).toMatchObject({ activeLabel: '修改后', blockResultVersion: 9 })
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      expect(paint()?.activeLabel).toBe('修改后')
+      expect(paint()?.blockResultVersion).toBeUndefined()
+      vi.advanceTimersByTime(300)
+      respondBlock(controller, sent, [updated], 9)
+      expect(paint()?.blockResultVersion).toBe(9)
+      expect(accepts(sent)).toHaveLength(1)
+      press(view, 'Enter')
+      expect(accepts(sent)).toHaveLength(2)
+      expect(lastAccept(sent)?.generation).toBe(lastBlockQuery(sent)?.generation)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('双链替代面板开始组词，取消在途块确认并拒收迟到结果', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
