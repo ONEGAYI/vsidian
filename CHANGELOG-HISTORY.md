@@ -4,6 +4,82 @@
 
 本文件由 `scripts/archiveChangelog.mjs` 从 `CHANGELOG.md` 原文迁移生成，已发布版本段落随对应 git tag 定案，**不得回填或删改**（契约检查器 `npm run check:stylecontract` 联合校验 `CHANGELOG.md` 与本文件并比对 tag 快照，改动即报 `changelog-section-mutated`）。
 
+## 1.10.1 - 2026-11-26
+
+Vsidian 1.10.1 修复阅读模式下长代码块和容器内 Markdown 表格的显示问题。
+
+### 修复
+
+**阅读模式排版**（[#716](https://github.com/ONEGAYI/vsidian/pull/716)、[#717](https://github.com/ONEGAYI/vsidian/pull/717)）
+
+- 长代码块连续显示，中途不再插入空白、横边或重复的语言标题。
+- 列表、引用等容器内的 Markdown 表格恢复格线、表头底色和分隔线。嵌入笔记中的宽表仍可横向滚动。
+
+## 1.10.0 - 2026-11-26
+
+Vsidian 1.10.0 搭配 Excalidraw 附加组件，可在笔记里直接预览 Obsidian 图档。附加组件公开 API 升至 1.7.0，见 [API 变更记录](https://github.com/ONEGAYI/vsidian/blob/v1.10.0/CHANGELOG-API.md)。
+
+### 新增
+
+**在笔记里预览 Excalidraw 图档**（[#714](https://github.com/ONEGAYI/vsidian/pull/714)）
+
+- 安装 [Vsidian Excalidraw](https://github.com/ONEGAYI/vsidian-excalidraw) 后，独占一行的 `![[图档]]` 在实时预览和阅读模式显示只读画板。点击预览可打开原画板，无需导出图片。
+- 普通笔记嵌入和定位到标题、块或行号的引用仍按原方式显示。
+
+### 修复
+
+- 补上「设置 → 文件与链接 → PDF 导出」组标题的图标（[#711](https://github.com/ONEGAYI/vsidian/pull/711)）。
+- 阅读模式下，本地链接的悬停浮窗标题直接显示中文路径，不再显示 `%E5%…` 一类的编码（[#712](https://github.com/ONEGAYI/vsidian/pull/712)）。
+
+## 1.9.1 - 2026-11-25
+
+Vsidian 1.9.1 改进了阅读模式中的表格选择和横向滚动，并修复了实时预览中选区高亮覆盖代码块行号的问题。
+
+### 改进
+
+**阅读模式中的表格与横向滚动**（[#709](https://github.com/ONEGAYI/vsidian/pull/709)）
+
+- 跨格拖选后，可以把选中的矩形区域复制为 Markdown。单元格内仍可单独选择文字。
+- 「设置 → 编辑器 → 显示」中新增「阅读表格布局」。默认按正文宽度分列并折行，也可以切换为「保持单行」。
+- 保持单行的超宽表格和关闭折行的超宽代码块，可使用阅读区域底部的横向滚动条，无需先滚到块尾。
+
+### 修复
+
+- 实时预览中跨行选中代码时，卡内行号保持原色，复制内容不变（[#710](https://github.com/ONEGAYI/vsidian/pull/710)）。
+
+## 1.9.0 - 2026-11-23
+
+Vsidian 1.9.0 支持分场景快捷键和文末滚动，搭配 Agent Bridge 0.3.0 可还原反重力的行间公式。附加组件公开 API 升至 1.6.0，见 [API 变更记录](https://github.com/ONEGAYI/vsidian/blob/v1.9.0/CHANGELOG-API.md)。
+
+### 新增
+
+**分场景使用快捷键（实时预览、PDF 悬停预览，#708）**
+
+- 编辑正文时，`Ctrl+↑` / `Ctrl+↓` 逐行滚动视口，不移动光标；`Ctrl+Shift+Enter` / `Ctrl+Enter` 在当前行上方或下方插入空行，并沿用当前行的缩进。
+- `Alt+↑` / `Alt+↓` 上下移动当前行，现在也可在「快捷键」设置里改绑、清空或恢复默认。
+- 同一按键可分别绑定到编辑器和 PDF 悬停预览。预览打开时优先使用预览的绑定，关闭后恢复编辑器操作。
+
+**粘贴还原反重力的块公式（实时预览，#707）**
+
+- 搭配 Vsidian Agent Bridge 0.3.0，从反重力等来源保留格式粘贴时，可把 KaTeX 行间公式还原成可编辑的 `$$` 块。
+- 公式位于列表或引用里时保留所在层级和内部换行；无法保留目标文档结构时按纯文本粘贴。
+
+### 改进
+
+- 实时预览可滚过文末，让最后一行显示在视口首行；下方留白不写入文档（#703）。
+
+### 修复
+
+- 从网页粘贴富文本时，段落和列表之间不再因 HTML 源码缩进多出空行，段内的手动换行仍保留（#699）。
+- 用中文输入法在行中定稿全角标点后，光标停在新文字之后，不再跳回标点前（#704）。
+- 实时预览的行内公式可随外层粗体、斜体或高亮显示。块公式和 TeX 中显式指定的颜色不受影响（#705）。
+- 设置页按 VS Code 惯例显示命名键，例如 `Ctrl+Shift+Enter` 和 `Ctrl+Up`（#708）。
+
+**列表成组缩进和编号（实时预览，#700）**
+
+- 选中同级列表项后用 Tab / Shift+Tab 一起调整层级，各项的续行和子项随动，不会打散原有结构。
+- 有序子项提到外层后会接续外层编号；空列表项和仅含不换行空格的内容按原结构保留。
+
 ## 1.8.1 - 2026-11-22
 
 Vsidian 1.8.1 修复富文本粘贴的列表与公式边界，并让行内公式在实时预览和阅读模式中的显示更一致。附加组件公开 API 仍为 1.5.0。
@@ -1129,4 +1205,7 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.4.0: https://github.com/ONEGAYI/vsidian/compare/v1.3.1...v1.4.0
 1.8.0: https://github.com/ONEGAYI/vsidian/compare/v1.7.0...v1.8.0
 1.8.1: https://github.com/ONEGAYI/vsidian/compare/v1.8.0...v1.8.1
+1.9.0: https://github.com/ONEGAYI/vsidian/compare/v1.8.1...v1.9.0
+1.9.1: https://github.com/ONEGAYI/vsidian/compare/v1.9.0...v1.9.1
+1.10.1: https://github.com/ONEGAYI/vsidian/compare/v1.10.0...v1.10.1
 -->
