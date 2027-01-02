@@ -5313,7 +5313,10 @@ img[data-vsidian-access="required"] {
 :where([data-vsidian-type-scale-quote="fallback"] #app :is(.vsidian-quote-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) blockquote)) {
   font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-quote));
 }
-:where([data-vsidian-type-scale-list="fallback"] #app :is(.vsidian-list-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) li:not(.vsidian-footnotes li))) {
+/* 仅在内层引用有显式倍率时让出外层列表字号；引用为自动时仍继承列表。 */
+:where([data-vsidian-type-scale-list="fallback"] #app :is(
+  .vsidian-list-line:not([data-vsidian-type-scale-quote] .vsidian-inner-quote),
+  .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) li:not(.vsidian-footnotes li))) {
   font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-list));
 }
 :where([data-vsidian-type-scale-table="fallback"] #app :is(.vsidian-table-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) table)) {
@@ -5361,7 +5364,9 @@ img[data-vsidian-access="required"] {
   [data-vsidian-type-scale-quote="override"] #app :where(.vsidian-quote-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) blockquote) {
     font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-quote)) !important;
   }
-  [data-vsidian-type-scale-list="override"] #app :where(.vsidian-list-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) li:not(.vsidian-footnotes li)) {
+  [data-vsidian-type-scale-list="override"] #app :where(
+    .vsidian-list-line:not([data-vsidian-type-scale-quote] .vsidian-inner-quote),
+    .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) li:not(.vsidian-footnotes li)) {
     font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-list)) !important;
   }
   [data-vsidian-type-scale-table="override"] #app :is(.vsidian-table-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) table) {

@@ -331,7 +331,9 @@ try {
   await nested.addScriptTag({ path: path.join(outdir, 'editorThemes.js') })
   await nested.evaluate(() => window.initThemeDoc([
     'Intro', '', '> ## Quote heading', '>', '> ~~~js', '> quoteCode', '> ~~~', '',
-    '- ## List heading', '', '  ~~~js', '  listCode', '  ~~~',
+    '- ## List heading', '', '  ~~~js', '  listCode', '  ~~~', '',
+    '- List parent', '  > Quote inside list', '  > - Deep list', '  >   > Deep quote', '',
+    '> - List inside quote',
   ].join('\n')))
   const nestedSizes = {}
   for (const priority of ['override', 'fallback']) for (const card of [true, false]) {
@@ -350,6 +352,31 @@ try {
         const heading = mode === 'live' ? '.vsidian-header-2' : '.vsidian-reading-block h2'
         return [px(selector, 'quoteCode'), px(selector, 'listCode'), px(heading, 'Quote heading'), px(heading, 'List heading')]
       }, { selector, mode })
+    }
+  }
+  const containerCases = [
+    [{ 'appearance.scale.list': 0.7, 'appearance.scale.quote': 1.5 }, [30, 14, 30, 14]],
+    [{ 'appearance.scale.list': 0.7 }, [14, 14, 14, 14]],
+    [{ 'appearance.scale.quote': 1.5 }, [30, 30, 30, 30]],
+  ]
+  for (const priority of ['override', 'fallback']) for (const [scales, expected] of containerCases) {
+    await nested.evaluate(v => window.pushSettings(v, true), {
+      'appearance.font.size': 20, 'appearance.font.priority': priority, ...scales,
+    })
+    for (const mode of ['live', 'reading']) {
+      await nested.evaluate(m => window.setThemeMode(m), mode)
+      const root = nested.locator(mode === 'live' ? '.vsidian-view-live .cm-content' : '.vsidian-view-reading')
+      await root.getByText('List inside quote', { exact: false }).first().waitFor()
+      const actual = await root.evaluate(el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        const nodes = []
+        while (walker.nextNode()) nodes.push(walker.currentNode)
+        return ['Quote inside list', 'Deep list', 'Deep quote', 'List inside quote'].map(text => {
+          const hit = nodes.find(node => node.textContent.includes(text))
+          return hit && parseFloat(getComputedStyle(hit.parentElement).fontSize)
+        })
+      })
+      assert.deepEqual(actual, expected, `${mode} / ${priority}：嵌套列表和引用采用最内层已设置的倍率`)
     }
   }
   await nested.close()
