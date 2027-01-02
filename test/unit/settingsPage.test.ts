@@ -46,6 +46,65 @@ const FIXTURE_STYLE_DATA: StyleReferenceDataPayload = {
 
 installLocale('zh-cn', zhCn)
 
+it('PDF 详情沿用标准分组，一级页和搜索不重复列出', () => {
+  const section = new ExportSettingsSection()
+  const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS, [], [section])
+  view.selectSection(section.id)
+  const link = parent.querySelector('[data-settings-detail="pdfExport.advanced"]')
+  expect(link?.closest('.vsidian-settings-group')?.querySelector('[data-setting-key="pdfExport.paper"]')).toBeTruthy()
+  expect(parent.querySelector('[data-setting-key="pdfExport.headerTitle"]')).toBeNull()
+  const search = parent.querySelector<HTMLInputElement>('input[type=search]')!
+  search.value = zhCn['setting.pdfExportHeaderTitle.title']
+  search.dispatchEvent(new Event('input'))
+  const hits = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
+    .filter(button => button.querySelector('strong')?.textContent === search.value)
+  expect(hits).toHaveLength(1)
+  hits[0]!.click()
+  expect(parent.querySelector('.vsidian-settings-detail [data-setting-key="pdfExport.headerTitle"]')).toBeTruthy()
+  view.dispose()
+})
+
+it('详情页按所属分页登记：独立于字体页，可恢复、定位、回退并释放监听', () => {
+  const postMessage = vi.fn()
+  const dispose = vi.fn()
+  const section: SettingsPageSection = {
+    id: 'fixture', title: 'Fixture', icon: 'editor', description: '', entries: [],
+    mount(parent) { parent.append(document.createElement('article')) },
+    details: [{
+      id: 'nested', titleKey: 'settings.generalSection', target: 'article',
+      keys: ['editor.lineNumbers'], summary: () => 'Custom',
+      mount({ container, renderRows }) {
+        renderRows(container, ['editor.lineNumbers'])
+        return { dispose }
+      },
+    }],
+  }
+  const root = document.createElement('div')
+  document.body.append(root)
+  const view = new SettingsPageView({ postMessage }, PRODUCTION_SETTING_DEFINITIONS, [section])
+  view.mount(root)
+  view.selectSection('fixture')
+  const link = () => root.querySelector<HTMLButtonElement>('[data-settings-detail="nested"]')
+  const field = () => root.querySelector('[data-setting-key="editor.lineNumbers"]')
+  expect(link()?.textContent).toContain('Custom')
+  link()!.click()
+  expect(field()).not.toBeNull()
+  const { state } = postMessage.mock.calls.at(-1)![0]
+  expect(state.detail).toBe('nested')
+  view.selectSection('editor')
+  expect(dispose).toHaveBeenCalledOnce()
+  view.selectSection('fixture', undefined, 0, state)
+  expect(field()).not.toBeNull()
+  root.querySelector<HTMLButtonElement>('.vsidian-settings-breadcrumb button')!.click()
+  expect(document.activeElement).toBe(link())
+  view.selectSection('fixture', 'editor.lineNumbers')
+  expect(document.activeElement).toBe(field())
+  view.selectSection('fixture', undefined, 0, { detail: 'missing' })
+  expect(link()).not.toBeNull()
+  view.dispose()
+  root.remove()
+})
+
 describe('#795 权限管理页', () => {
   it('按权限类型分组，明示执行宿主、目标、使用方与来源；只能上送记录号和显式范围，切换以宿主推送为准', () => {
     const postMessage = vi.fn()
@@ -306,6 +365,21 @@ describe('导出设置分页', () => {
     new ExportSettingsSection(),
   ])
 
+  it.each([['export', 'pdfExport.advanced'], ['index', 'hover.advanced']])(
+    '%s 无页签状态，面包屑返回后重开不能恢复成上次详情', (section, detail) => {
+      const { parent, sent, view } = makeExportView()
+      view.selectSection(section, detail)
+      expect(sent.at(-1)).toMatchObject({ kind: 'settings.uiState', section, state: { detail } })
+      parent.querySelector<HTMLButtonElement>('.vsidian-settings-breadcrumb button')!.click()
+      // 同页不带 state 表示只更新滚动；按宿主规则合并，再重放最近一次有效状态。
+      const saved = sent.filter((m): m is { kind: string; state: unknown } =>
+        !!m && typeof m === 'object' && 'kind' in m && m.kind === 'settings.uiState' && 'state' in m).at(-1)!
+      view.selectSection(section, undefined, 0, saved.state)
+      expect(parent.querySelector(`[data-settings-detail="${detail}"]`)).not.toBeNull()
+      expect(parent.querySelector('.vsidian-settings-detail')).toBeNull()
+      view.dispose()
+    })
+
   it('独立侧栏页依次呈现通用 Markdown 和 PDF 卡片，没有空内容容器', () => {
     const { parent, view } = makeExportView()
     clickNav(parent, zhCn['settings.exportSection'])
@@ -316,8 +390,27 @@ describe('导出设置分页', () => {
     expect(parent.querySelectorAll('.vsidian-settings-section-content, .vsidian-settings-section-bare')).toHaveLength(0)
     expect(sectionByTitle(parent, zhCn['settings.groupMarkdownExport']).querySelectorAll('[data-setting-key^="markdownExport."]'))
       .toHaveLength(6)
-    expect(sectionByTitle(parent, zhCn['settings.groupPdfExport']).querySelector('[data-setting-key="pdfExport.browserPath"]'))
-      .not.toBeNull()
+    const pdf = sectionByTitle(parent, zhCn['settings.groupPdfExport'])
+    const keys = (scope: HTMLElement) => [...scope.querySelectorAll<HTMLElement>('[data-setting-key^="pdfExport."]')]
+      .map(el => el.dataset.settingKey!)
+    const common = keys(pdf)
+    expect(common).toEqual(['pdfExport.paper', 'pdfExport.orientation'])
+    const link = pdf.querySelector<HTMLButtonElement>('[data-settings-detail="pdfExport.advanced"]')!
+    expect(link.textContent).toContain('100%')
+    view.handleHostMessage({ kind: 'settings.snapshot', values: {
+      'pdfExport.scale': 1.15, 'pdfExport.marginMm': 0, 'pdfExport.browserPath': 'custom.exe',
+      'pdfExport.headerTitle': false, 'pdfExport.customWidthMm': 230,
+    } })
+    expect(link.textContent).toContain('115%')
+    expect(link.textContent).toContain('0 mm')
+    link.click()
+    expect(parent.querySelectorAll('.vsidian-settings-detail .vsidian-settings-group')).toHaveLength(3)
+    expect([...common, ...keys(parent)].sort()).toEqual(PRODUCTION_SETTING_DEFINITIONS.map(d => d.key)
+      .filter(key => key.startsWith('pdfExport.')).sort())
+    expect(parent.querySelector<HTMLInputElement>('[data-setting-key="pdfExport.browserPath"]')?.value).toBe('custom.exe')
+    expect(parent.querySelector<HTMLInputElement>('[data-setting-key="pdfExport.headerTitle"]')?.checked).toBe(false)
+    expect(parent.querySelector<HTMLInputElement>('[data-setting-key="pdfExport.customWidthMm"]')?.value).toBe('230')
+    expect(parent.querySelector('[data-setting-key^="markdownExport."]')).toBeNull()
     view.dispose()
   })
 
@@ -375,7 +468,10 @@ describe('导出设置分页', () => {
       expect(results).toHaveLength(1)
       expect(results[0]!.querySelector('.vsidian-settings-result-category')?.textContent).toBe(zhCn['settings.exportSection'])
       results[0]!.click()
-      expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['settings.exportSection'])
+      if (key === 'pdfExport.browserPath') {
+        expect(parent.querySelector('.vsidian-settings-breadcrumb button')?.textContent).toBe(zhCn['settings.exportSection'])
+        expect(parent.querySelector('.vsidian-settings-breadcrumb h2')?.textContent).toBe(zhCn['settings.pdfDetail'])
+      } else expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['settings.exportSection'])
       expect(parent.querySelector(`.vsidian-settings-item-located [data-setting-key="${key}"]`)).not.toBeNull()
     }
     view.dispose()
@@ -1065,7 +1161,7 @@ describe('常规、编辑器、实验性功能与文件链接分组', () => {
     expect(editorItemTitles).not.toContain(zhCn['setting.searchRevealHint.title'])
   })
 
-  it('引用视图组（#298/#299）组内顺序：总开关 → 直接悬停显示 → 大纲悬停 → 跳转目标提示 → 外链 → 嵌入两项（#332 起在文件与链接页；#577 增大纲悬停）', () => {
+  it('预览与嵌入：父组只保留四个常用开关，详情按外链、嵌入分组', () => {
     const { parent } = makeViewWithFilesPage(PRODUCTION_SETTING_DEFINITIONS)
     clickNav(parent, zhCn['settings.filesLinksSection'])
     expect(groupItemTitles(parent, zhCn['settings.groupRefview'])).toEqual([
@@ -1076,11 +1172,17 @@ describe('常规、编辑器、实验性功能与文件链接分组', () => {
       zhCn['setting.hoverOutlinePreview.title'],
       // #299 跳转目标提示：独立于总开关不灰化（词条见 settings.test 注册契约）
       zhCn['setting.hoverTargetTip.title'],
-      // #342（P3-10）外链预览总开关 + 形态（跳转目标提示之后、嵌入两项之前）
+    ])
+    const link = sectionByTitle(parent, zhCn['settings.groupRefview'])
+      .querySelector<HTMLButtonElement>('[data-settings-detail="hover.advanced"]')!
+    expect(link.textContent).toContain('480 px')
+    link.click()
+    expect(groupItemTitles(parent, zhCn['settings.externalPreviews'])).toEqual([
       zhCn['setting.hoverExternalEnabled.title'],
       zhCn['setting.hoverExternalShape.title'],
       zhCn['setting.hoverExternalCover.title'],
-      // #222/#244 迁组：embed 两项取值/范围/生效行为零迁移（仅呈现位置变化）
+    ])
+    expect(groupItemTitles(parent, zhCn['settings.embeddedNotes'])).toEqual([
       zhCn['setting.embedMaxDepth.title'],
       zhCn['setting.embedMaxHeight.title'],
     ])
@@ -1971,11 +2073,9 @@ describe('文件与链接分页（#332 设置重组：图片/引用视图迁入 
     expect(liveDirect.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)!.classList
       .contains('vsidian-settings-item-disabled')).toBe(true)
     expect(liveDirect.checked).toBe(true) // 依赖灰化不清除值：解灰后按原值生效
-    // 独立项不随总开关灰化：targetTip 独立（#299 既定决策）、embed 常驻呈现
+    // 跳转目标提示不随总开关灰化（#299）。
     const targetTip = parent.querySelector<HTMLInputElement>('input[data-setting-key="hover.targetTip"]')!
     expect(targetTip.disabled).toBe(false)
-    const embedDepth = parent.querySelector<HTMLInputElement>('input[data-setting-key="embed.maxDepth"]')!
-    expect(embedDepth.disabled).toBe(false)
     // 用户打开总开关：changed 广播就地解灰（同一控件实例，无重渲染）
     view.handleHostMessage({ kind: 'settings.changed', values: {
       'hover.enabled': true, 'hover.liveDirect': true, 'hover.targetTip': true, 'embed.maxDepth': 3,
@@ -1984,6 +2084,23 @@ describe('文件与链接分页（#332 设置重组：图片/引用视图迁入 
     expect(liveDirect.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)!.classList
       .contains('vsidian-settings-item-disabled')).toBe(false)
     expect(liveDirect.checked).toBe(true)
+    view.handleHostMessage({ kind: 'settings.changed', values: {
+      'hover.enabled': false, 'hover.externalEnabled': false, 'hover.externalCover': true,
+      'hover.externalShape': 'page', 'embed.maxDepth': 4,
+    } })
+    view.selectSection('index', 'embed.maxDepth')
+    const embedDepth = parent.querySelector<HTMLInputElement>('input[data-setting-key="embed.maxDepth"]')!
+    expect(embedDepth.disabled).toBe(false)
+    expect(embedDepth.value).toBe('4')
+    expect(embedDepth.closest('.vsidian-settings-item-located')).not.toBeNull()
+    const cover = parent.querySelector<HTMLInputElement>('[data-setting-key="hover.externalCover"]')!
+    const shape = parent.querySelector<HTMLSelectElement>('[data-setting-key="hover.externalShape"]')!
+    expect([cover.disabled, cover.checked, shape.disabled, shape.value]).toEqual([true, true, true, 'page'])
+    view.handleHostMessage({ kind: 'settings.changed', values: {
+      'hover.enabled': false, 'hover.externalEnabled': true, 'hover.externalCover': true,
+      'hover.externalShape': 'page', 'embed.maxDepth': 4,
+    } })
+    expect([cover.disabled, cover.checked, shape.disabled, shape.value]).toEqual([false, true, false, 'page'])
   })
 
   it('outlinePreview 灰化联动（#577）：随悬停总开关禁用/解灰，值不清除；呈现于引用视图组', () => {
@@ -2490,6 +2607,7 @@ describe('外链路径分工与 Tab 两步跳出说明的双语设置页回归�
 
       // 中文视图：文件与链接页（外链三项）+ 编辑器页（Tab 越界）
       clickNav(parent, zhCn['settings.filesLinksSection'])
+      parent.querySelector<HTMLButtonElement>('[data-settings-detail="hover.advanced"]')!.click()
       const zhEnabled = itemDescByKey(parent, 'hover.externalEnabled')
       const zhShape = itemDescByKey(parent, 'hover.externalShape')
       const zhCover = itemDescByKey(parent, 'hover.externalCover')
@@ -2512,6 +2630,7 @@ describe('外链路径分工与 Tab 两步跳出说明的双语设置页回归�
       // 切换英文视图并检查相同设置项实际展示
       installLocale('en', en)
       clickNav(parent, en['settings.filesLinksSection'])
+      parent.querySelector<HTMLButtonElement>('[data-settings-detail="hover.advanced"]')!.click()
       const enEnabled = itemDescByKey(parent, 'hover.externalEnabled')
       const enShape = itemDescByKey(parent, 'hover.externalShape')
       const enCover = itemDescByKey(parent, 'hover.externalCover')

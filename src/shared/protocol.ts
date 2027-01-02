@@ -3276,7 +3276,7 @@ export interface PaintProbe {
   linkIcons?: LinkIconsPaintProbe
   /** 当前编辑器主题、真实计算色与字体。 */
   editorTheme?: { id: string; backgroundColor: string; color: string; heading1Color: string;
-    headingFont?: string; inlineCodeFont?: string }
+    headingFont?: string; inlineCodeFont?: string; heading1Size?: string; inlineCodeSize?: string }
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
   minimap?: MinimapPaintProbe
   /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
@@ -4550,6 +4550,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isString(v.editorTheme.id) && isString(v.editorTheme.backgroundColor) &&
       isString(v.editorTheme.color) && isString(v.editorTheme.heading1Color) &&
       (v.editorTheme.headingFont === undefined || isString(v.editorTheme.headingFont)) &&
+      (v.editorTheme.heading1Size === undefined || isString(v.editorTheme.heading1Size)) &&
+      (v.editorTheme.inlineCodeSize === undefined || isString(v.editorTheme.inlineCodeSize)) &&
       (v.editorTheme.inlineCodeFont === undefined || isString(v.editorTheme.inlineCodeFont)))) &&
     (v.minimap === undefined || (isObject(v.minimap) &&
       typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&

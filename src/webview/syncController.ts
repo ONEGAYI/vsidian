@@ -13317,6 +13317,8 @@ export class WebviewSyncController {
         backgroundColor: bodyStyle.backgroundColor,
         color: bodyStyle.color,
         headingFont: heading ? getComputedStyle(heading).fontFamily : undefined,
+        heading1Size: h1El ? getComputedStyle(h1El).fontSize : undefined,
+        inlineCodeSize: inlineCode ? getComputedStyle(inlineCode).fontSize : undefined,
         inlineCodeFont: inlineCode ? getComputedStyle(inlineCode).fontFamily : undefined,
         heading1Color: h1El
           ? getComputedStyle(h1El).color

@@ -336,6 +336,7 @@ vsidian/
         ├── findSession.ts                # 查找匹配纯函数（#14）
         ├── fontArrival.ts                # 字体晚到监听（#130）
         ├── fontFamilyPicker.ts           # 正文、标题与代码字体选择适配器
+        ├── fontScaleDetail.ts            # 字号倍率分组与实时排版样张
         ├── formatOperations.ts           # 格式文本变换规划
         ├── frontmatterDecorations.ts     # frontmatter 卡片装饰
         ├── frontmatterEditing.ts         # frontmatter 格导航键位组
@@ -457,6 +458,7 @@ vsidian/
         ├── richPastePlan.ts              # 富文本粘贴两阶段计划
         ├── searchableInput.ts            # 设置页可搜索文本下拉框
         ├── sectionRebuildGuard.ts        # 分页重渲染滚动焦点守卫
+        ├── settingsDetail.ts             # 设置详情页、面包屑与精确数值控件
         ├── settingsMain.ts               # 设置页 webview 入口
         ├── settingsPage.css              # 设置页样式
         ├── settingsPageView.ts           # 设置页 webview 视图

@@ -874,6 +874,95 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   border: 1px solid var(--vscode-panel-border, #cbd0d8); border-radius: 999px;
   color: var(--vscode-descriptionForeground, #666); font-size: 11px; line-height: 16px; }
 
+/* 设置详情页：入口保留摘要，面包屑只替换主区标题，不增设侧栏项。 */
+.vsidian-settings-detail-link, .vsidian-settings-breadcrumb button, .vsidian-scale-reset,
+.vsidian-precise-range button {
+  border: 0; border-radius: 6px; background: transparent; color: inherit;
+}
+.vsidian-settings-detail-link {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px 0;
+  font-size: 14px; font-weight: 500; text-align: start;
+}
+.vsidian-settings-detail-link span {
+  margin-inline-start: auto; font-size: 13px; font-weight: 400; color: var(--vscode-descriptionForeground);
+}
+.vsidian-settings-detail-link::after, .vsidian-settings-breadcrumb button::after {
+  content: ''; display: inline-block; width: 6px; height: 6px; flex: none;
+  border: solid var(--vscode-descriptionForeground); border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg); margin-right: 4px;
+}
+.vsidian-settings-breadcrumb { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.vsidian-settings-breadcrumb h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.vsidian-settings-breadcrumb button {
+  display: flex; align-items: center; gap: 10px; min-height: 26px; padding: 0;
+  color: var(--vscode-descriptionForeground); font-size: 14px;
+}
+.vsidian-settings-breadcrumb button:hover, .vsidian-settings-detail-link:hover {
+  color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+}
+.vsidian-settings-detail .vsidian-settings-item-label { flex-wrap: wrap; gap: 8px 16px; cursor: default; }
+.vsidian-settings-detail .vsidian-settings-item { padding-block: 12px; }
+.vsidian-settings-detail:has(> .vsidian-scale-preview[open]) .vsidian-settings-item { scroll-margin-top: 196px; }
+.vsidian-settings-form-detail .vsidian-settings-item-label { cursor: pointer; }
+.vsidian-settings-form-detail .vsidian-settings-item-copy { flex: 1 1 240px; overflow-wrap: anywhere; }
+.vsidian-settings-form-detail .vsidian-settings-item-label > :last-child { margin-inline-start: auto; }
+.vsidian-settings-form-detail .vsidian-settings-select { max-width: calc(100% - 6px); }
+.vsidian-settings-form-detail .vsidian-settings-text { width: 260px; max-width: calc(100% - 6px); }
+.vsidian-settings-form-detail .vsidian-settings-range-wrap { max-width: 100%; }
+.vsidian-settings-form-detail .vsidian-settings-range { min-width: 0; }
+@media (max-width: 820px) {
+  /* 分组窄到放不下状态摘要时，箭头跨两行，文字在同一列左对齐。 */
+  .vsidian-settings-group > .vsidian-settings-detail-link {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px;
+  }
+  .vsidian-settings-group > .vsidian-settings-detail-link span { margin: 0; grid-row: 2; }
+  .vsidian-settings-group > .vsidian-settings-detail-link::after { grid-area: 1 / 2 / 3 / 3; }
+}
+.vsidian-settings-detail > .vsidian-settings-item { padding: 12px 20px 20px; border: 0; }
+.vsidian-precise-range {
+  gap: 6px; width: min(100%, 300px); margin-inline-start: auto; font-variant-numeric: tabular-nums;
+}
+.vsidian-precise-range input[type=range] { min-width: 0; flex: 1; width: auto; }
+.vsidian-precise-range input[type=number] {
+  width: 72px; height: 26px; padding-inline: 6px; text-align: right; border-radius: 2px;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+}
+.vsidian-precise-range input::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }
+.vsidian-precise-range span { width: 16px; color: var(--vscode-descriptionForeground); }
+.vsidian-precise-range button { width: 26px; height: 26px; font-size: 16px; padding: 0; }
+.vsidian-precise-range button:disabled { opacity: .35; cursor: default; }
+.vsidian-scale-reset { margin-inline-start: auto; font-size: 12px; font-weight: 400; height: 26px; color: var(--vscode-descriptionForeground); }
+.vsidian-precise-range button:enabled:hover, .vsidian-scale-reset:hover {
+  background: var(--vscode-list-hoverBackground, var(--vsidian-settings-container-bg)); color: inherit;
+}
+.vsidian-scale-preview {
+  background: var(--vscode-editor-background); position: sticky; top: -28px; z-index: 2;
+  padding: 12px 0; border-bottom: 1px solid var(--vsidian-settings-container-border);
+}
+.vsidian-scale-preview summary { cursor: pointer; line-height: 26px; font-weight: 500; }
+.vsidian-scale-readout { float: right; color: var(--vscode-descriptionForeground); font-weight: 400; font-variant-numeric: tabular-nums; }
+.vsidian-scale-preview .vsidian-type-sample {
+  /* 固定样张窗口，字号变化时滑块和数字框不能跟着移动。 */
+  height: clamp(100px, 16vh, 132px); overflow-y: auto; align-content: safe center; margin: 6px 0 0;
+  background: var(--vsidian-settings-container-bg); border-radius: 0 6px 6px 0;
+}
+.vsidian-scale-preview strong { margin-right: .6em; }
+.vsidian-scale-example { margin-top: 4px; }
+.vsidian-scale-example[data-scale-sample="quote"] { border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-focusBorder)); padding-left: 12px; }
+.vsidian-scale-example:is([data-scale-sample="inlineCode"], [data-scale-sample="codeBlock"]) {
+  background: var(--vscode-textCodeBlock-background, var(--vsidian-settings-container-bg)); padding: 2px 6px; border-radius: 4px;
+}
+.vsidian-scale-example[data-scale-sample="inlineCode"] { width: fit-content; }
+.vsidian-scale-example[data-scale-sample="footnote"] { color: var(--vscode-descriptionForeground); }
+@media (max-width: 600px) {
+  .vsidian-scale-preview { top: -16px; }
+  .vsidian-scale-preview .vsidian-type-sample { height: 100px; }
+}
+@media (max-height: 520px) {
+  .vsidian-scale-preview { position: static; }
+}
+
 /* 字体与排版：同一张外观卡片内的三组标准行，优先级随组头呈现。 */
 .vsidian-type-actions {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

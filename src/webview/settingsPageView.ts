@@ -10,6 +10,7 @@ import { bindLocale } from './localeDom'
 import { REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import { CalloutSourceSettings } from './calloutSourceSettings'
 import { FontFamilyPicker } from './fontFamilyPicker'
+import { detailHeader, detailLink, preciseRange, type SettingsDetail } from './settingsDetail'
 import { isHostToWebview } from '../shared/protocol'
 import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
 import {
@@ -84,7 +85,8 @@ export interface SettingsPageSection {
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void
   /** 标准行装配完成或收到权威回显后，更新依赖控件当前值的样张。 */
-  syncControls?(): void
+  syncControls?(values?: SettingsPayload): void
+  readonly details?: readonly SettingsDetail[]
   /**
    * #354 T05 侧栏大组贡献（可选）：本分页向侧栏「选项」大组之外贡献
    *  大组。视图渲染侧栏时拉取；贡献数据变化后由分页经构造注入的
@@ -106,6 +108,7 @@ export interface SettingsPageSection {
     target?: string
     /** 枚举控件与组头同行，不额外占一行。 */
     headerSelectKey?: string
+    precise?: boolean
   }[]
   /**
    * bare 装配（2026-10-12 验收反馈，附加组件页先例）：分页内容不套
@@ -451,6 +454,9 @@ export function createReorderHandle(
 }
 
 export class SettingsPageView {
+  private detail?: { page: SettingsDetail; parentScroll?: number }
+  private syncDetail?: (values: SettingsPayload) => void
+  private readonly syncNumbers = new WeakMap<HTMLInputElement, () => void>()
   private values: SettingsPayload | undefined
   private listEl: HTMLElement | undefined
   /** 主区滚动容器（#155 独立滚动骨架：侧栏与主区各自 overflow） */
@@ -601,6 +607,8 @@ export class SettingsPageView {
    */
   dispose(): void {
     this.clearPendingScroll()
+    for (const dispose of this.sectionDisposers) dispose(true)
+    this.sectionDisposers = []
     this.offLocale?.()
     this.offLocale = undefined
   }
@@ -635,8 +643,16 @@ export class SettingsPageView {
       if (this.search) this.search.value = ''
       this.clearPendingScroll()
     }
+    this.detail = undefined
     if (state !== undefined && entry === undefined) {
-      this.sections.find((s) => s.id === id)?.restoreState?.(state)
+      const section = this.sections.find(s => s.id === id)
+      const saved = state && typeof state === 'object' ? state as Record<string, unknown> : undefined
+      const page = this.availableDetails(section).find(d => d.id === saved?.detail)
+      if (page && saved) {
+        const top = saved.parentScroll
+        this.detail = { page, parentScroll: typeof top === 'number' && Number.isFinite(top) && top >= 0 ? top : undefined }
+        section?.restoreState?.(saved.parentState)
+      } else section?.restoreState?.(state)
     }
     // #596：恢复值先置为代报源再渲染——render 尾部 uiState 上报发生在
     // 滚动应用之前，此刻实测是刚复位的 0（记忆污染点）；平台自有分页靠
@@ -712,6 +728,7 @@ export class SettingsPageView {
           box.checked = this.value(def) === true
         }
         this.setControlDisabled(box, box.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`), !isSettingEnabled(this.defs, this.values ?? {}, def))
+        this.syncNumbers.get(box)?.()
       }
       for (const select of this.listEl?.querySelectorAll<HTMLSelectElement>('select[data-setting-key]') ?? []) {
         const def = this.defs.find((d) => d.key === select.dataset.settingKey)
@@ -720,7 +737,8 @@ export class SettingsPageView {
           this.setControlDisabled(select, select.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`), !isSettingEnabled(this.defs, this.values ?? {}, def))
         }
       }
-      this.sections.find(section => section.id === this.active)?.syncControls?.()
+      this.sections.find(section => section.id === this.active)?.syncControls?.(message.values)
+      this.syncDetail?.(message.values)
     }
   }
   getValues(): SettingsPayload | undefined { return this.values }
@@ -826,13 +844,19 @@ export class SettingsPageView {
     // （开关回显、换包）保持滚动位置。复位先于内容重建，focusEntry 的
     // scrollIntoView 在其之后执行，定位不受影响
     const query = this.search?.value.trim().toLocaleLowerCase() ?? ''
-    const renderKey = `${this.active ?? ''}|${query}`
+    if (focusEntry !== undefined) {
+      const details = this.availableDetails(this.sections.find(s => s.id === this.active))
+      const page = details.find(d => d.id === focusEntry || d.keys.includes(focusEntry))
+      this.detail = page ? { page } : undefined
+    }
+    const renderKey = `${this.active ?? ''}|${this.detail?.page.id ?? ''}|${query}`
     const contextChanged = renderKey !== this.lastRenderKey
     this.lastRenderKey = renderKey
     if (contextChanged) this.clearPendingScroll()
     if (contextChanged && this.mainEl) this.setMainScrollProgrammatically(0)
     for (const dispose of this.sectionDisposers) dispose(contextChanged)
     this.sectionDisposers = []
+    this.syncDetail = undefined
     // #96 默认分组 = 首个分类（有常规定义时即「常规」）；active 指向已
     // 消失的分类时回落首个（定义表运行时可变：测试 fixture 注册/注销）
     const active = this.categories().find((c) => c.id === this.active) ?? this.categories()[0]
@@ -888,6 +912,7 @@ export class SettingsPageView {
       button.append(icon(category.icon), document.createTextNode(category.title))
       button.addEventListener('click', () => {
         this.active = category.id
+        this.detail = undefined
         if (this.search) this.search.value = ''
         this.render()
         this.nav?.querySelector<HTMLButtonElement>('[aria-current=page]')?.focus()
@@ -1078,13 +1103,29 @@ export class SettingsPageView {
   private reportUiState(withState = false): void {
     const id = this.active ?? this.categories()[0]?.id
     if (!id) return
-    const state = withState ? this.sections.find((s) => s.id === id)?.captureState?.() : undefined
+    const section = withState ? this.sections.find(s => s.id === id) : undefined
+    // 宿主将同页省略 state 的消息视为仅滚动。无独立输入态的父页也要显式清除详情。
+    const parentState = section?.captureState?.() ?? (section?.details?.length ? null : undefined)
+    const state = withState && this.detail
+      ? { detail: this.detail.page.id, parentScroll: this.detail.parentScroll, parentState }
+      : parentState
     this.bridge.postMessage({
       kind: 'settings.uiState',
       section: id,
       scrollTop: Math.round(this.pendingScroll ?? this.restoreScrollTarget ?? this.mainEl?.scrollTop ?? 0),
       ...(state !== undefined ? { state } : {}),
     })
+  }
+
+  /** 部分定义表中跳过没有可用设置的详情；纯自绘页可不声明设置键。 */
+  private availableDetails(section?: SettingsPageSection): readonly SettingsDetail[] {
+    return section?.details?.filter(page => !page.keys.length || this.defs.some(def => page.keys.includes(def.key))) ?? []
+  }
+
+  /** 从原分组迁入详情的行，一级页与搜索都只保留一次。 */
+  private groupDefs(section: SettingsPageSection, prefixes: readonly string[]): SettingDefinition[] {
+    return this.defs.filter(d => prefixes.some(prefix => d.key.startsWith(prefix)) &&
+      !section.details?.some(page => page.keys.includes(d.key)))
   }
 
   /** 列表主体装配（render 的内容半）：搜索结果、附加分页委托与内建分组
@@ -1133,8 +1174,11 @@ export class SettingsPageView {
           id: s.id,
           title: s.title,
           entries: [
-            ...(s.defsGroups ?? []).flatMap((g) =>
-              toEntries(this.defs.filter((d) => g.prefixes.some((p) => d.key.startsWith(p))))),
+            ...(s.defsGroups ?? []).flatMap(g => toEntries(this.groupDefs(s, g.prefixes))),
+            ...this.availableDetails(s).flatMap(d => [
+              { id: d.id, title: t(d.titleKey) },
+              ...toEntries(this.defs.filter(def => d.keys.includes(def.key))),
+            ]),
             ...s.entries,
           ],
         })),
@@ -1167,6 +1211,10 @@ export class SettingsPageView {
     }
     const section = this.sections.find((s) => s.id === active.id)
     if (section) {
+      if (this.detail) {
+        this.renderDetail(list, section, this.detail.page, focusEntry)
+        return
+      }
       list.append(element('h2', 'vsidian-settings-heading', section.title),
         element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, section.description))
       // bare 分页直挂内容；其余分页用大卡片。先 mount 才能取得页签内挂载点。
@@ -1176,12 +1224,15 @@ export class SettingsPageView {
       if (dispose) this.sectionDisposers.push(dispose)
       // #332 分页内嵌标准设置行组：视图统一装配（h3 组容器 + 标准行，依赖
       // 灰化与快照回推共用既有链路）；空组跳过（fixture 只含部分前缀时不占位）
+      const groups = new Map<MessageKey, HTMLElement>()
+      const details = this.availableDetails(section)
       for (const group of section.defsGroups ?? []) {
-        const defs = this.defs.filter((d) => group.prefixes.some((p) => d.key.startsWith(p)))
-        if (!defs.length) continue
+        const defs = this.groupDefs(section, group.prefixes)
+        if (!defs.length && !details.some(d => typeof d.target !== 'string' && d.target.group === group.titleKey)) continue
         const container = group.target
           ? content.querySelector<HTMLElement>(group.target)!
           : element('div', 'vsidian-settings-group')
+        groups.set(group.titleKey, container)
         const title = element('h3', 'vsidian-settings-group-title')
         if (group.icon) title.append(groupIcon(group.icon))
         title.append(document.createTextNode(t(group.titleKey)))
@@ -1199,9 +1250,22 @@ export class SettingsPageView {
             title.scrollIntoView?.({ block: 'nearest' })
           }
         }
-        this.renderDefItems(container, defs.filter(def => def !== header), focusEntry)
+        this.renderDefItems(container, defs.filter(def => def !== header), focusEntry, group.precise)
       }
-      section.syncControls?.()
+      if (details.length) {
+        const links = details.map(page => {
+          const { link, sync } = detailLink(page, () => {
+            this.detail = { page, parentScroll: this.mainEl?.scrollTop }
+            this.render()
+          })
+          const target = typeof page.target === 'string' ? content.querySelector(page.target) : groups.get(page.target.group)
+          target?.append(link)
+          return sync
+        })
+        this.syncDetail = values => links.forEach(sync => sync(values))
+        this.syncDetail(this.values ?? {})
+      }
+      section.syncControls?.(this.values)
       if (section.bare && !dispose && !content.hasChildNodes()) content.remove()
       return
     }
@@ -1301,13 +1365,42 @@ export class SettingsPageView {
     if (!rendered) list.append(element('p', SETTINGS_PAGE_CLASS_NAMES.empty, t('settings.empty')))
   }
 
+  /** 面包屑回到父页后，优先恢复进入时的滚动位置；搜索直达时只需露出入口。 */
+  private renderDetail(list: HTMLElement, section: SettingsPageSection, page: SettingsDetail, focusEntry?: string): void {
+    const { nav, heading } = detailHeader(section.title, page, root => {
+      const scroll = this.detail?.parentScroll
+      this.detail = undefined
+      this.render(root ? page.parent?.rootEntry : page.parent?.entry)
+      if (root) return
+      const link = [...list.querySelectorAll<HTMLButtonElement>('[data-settings-detail]')]
+        .find(el => el.dataset.settingsDetail === page.id)
+      if (scroll !== undefined) this.setMainScrollProgrammatically(scroll)
+      link?.focus({ preventScroll: true })
+      link?.scrollIntoView?.({ block: 'nearest' })
+    })
+    const container = element('div', 'vsidian-settings-detail')
+    list.append(nav, container)
+    const rows = (keys: readonly string[]) => keys.flatMap(key => this.defs.find(d => d.key === key) ?? [])
+    const handle = page.mount({
+      container,
+      renderRows: (target, keys, precise) => this.renderDefItems(target, rows(keys), focusEntry, precise),
+      renderGroups: groups => this.renderCardGroups(container, groups.map(({ titleKey, icon, keys }) =>
+        ({ titleKey, icon, defs: rows(keys) })), focusEntry),
+      save: values => this.saveSettings(values),
+    })
+    if (handle.dispose) this.sectionDisposers.push(() => handle.dispose?.())
+    this.syncDetail = values => handle.sync?.(values)
+    this.syncDetail(this.values ?? {})
+    if (!this.search?.matches(':focus') && !container.contains(document.activeElement)) heading.focus({ preventScroll: true })
+  }
+
   /** 标准设置行：依赖不满足时禁用控件并灰化条目，保留存量值。 */
-  private renderDefItems(list: HTMLElement, defs: readonly SettingDefinition[], focusEntry?: string): void {
+  private renderDefItems(list: HTMLElement, defs: readonly SettingDefinition[], focusEntry?: string, precise = false): void {
     for (const def of defs) {
       const item = element('div', SETTINGS_PAGE_CLASS_NAMES.item)
       // 组合输入的按钮和文本框各自命名，不放进同一 label。
       const format = def.type === 'string' && !('enum' in def) ? def.format : undefined
-      const label = element(format ? 'div' : 'label', 'vsidian-settings-item-label')
+      const label = element(format || precise && def.type === 'number' ? 'div' : 'label', 'vsidian-settings-item-label')
       const text = element('span', 'vsidian-settings-item-copy')
       text.append(element('span', SETTINGS_PAGE_CLASS_NAMES.itemTitle, t(def.titleKey)))
       // #93 控件分流：boolean → 复选开关；string 枚举 → 下拉（enum 顺序即
@@ -1336,7 +1429,7 @@ export class SettingsPageView {
       }
       control.dataset.settingKey = def.key
       control.setAttribute('aria-label', t(def.titleKey))
-      if (control instanceof HTMLInputElement && (def.type === 'number' && def.minLabelKey || format)) {
+      if (control instanceof HTMLInputElement && (def.type === 'number' && (def.minLabelKey || precise) || format)) {
         const input = control
         label.addEventListener('input', event => {
           if (event.target === input || format === 'color') this.previewDrafts.add(input)
@@ -1350,7 +1443,12 @@ export class SettingsPageView {
         label.append(text, this.buildColorInput(def.titleKey, def.key, control))
       } else if (rangeReadout) {
         const wrap = element('span', SETTINGS_PAGE_CLASS_NAMES.rangeWrap)
-        wrap.append(control, rangeReadout)
+        if (precise && def.type === 'number' && control instanceof HTMLInputElement) {
+          const number = preciseRange(def, control)
+          this.syncNumbers.set(control, number.sync)
+          wrap.classList.add('vsidian-precise-range')
+          wrap.append(control, ...number.controls)
+        } else wrap.append(control, rangeReadout)
         label.append(text, wrap)
       } else {
         label.append(text, control)

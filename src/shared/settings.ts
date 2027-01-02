@@ -264,6 +264,18 @@ const fontFamily = (key: string, titleKey: MessageKey, descriptionKey: MessageKe
   key, type: 'string', default: '', maxLength: 256, format: 'fontFamily', titleKey, descriptionKey,
 })
 
+/** 0.50–3.00 倍，首档 0.49 只表示自动，与 1 倍（固定为基础字号）分开。 */
+export const FONT_SCALE_GROUPS = [
+  { titleKey: 'scale.headings', roles: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] },
+  { titleKey: 'scale.code', roles: ['inlineCode', 'codeBlock'] },
+  { titleKey: 'scale.other', roles: ['quote', 'table', 'list', 'footnote'] },
+] as const
+export type FontScaleRole = typeof FONT_SCALE_GROUPS[number]['roles'][number]
+export const FONT_SCALE_SETTINGS = FONT_SCALE_GROUPS.flatMap(group => [...group.roles]).map(role => ({
+  role, key: `appearance.scale.${role}`, titleKey: `scale.${role}`,
+  type: 'number', min: 0.49, max: 3, step: 0.01, default: 0.49, minLabelKey: 'typography.auto', unit: '×',
+} as const))
+
 /** 每条滑杆的首档是「自动」，空文本也不参与层叠。 */
 export const TYPOGRAPHY_SETTINGS: readonly SettingDefinition[] = [
   priority('appearance.font.priority', 'typography.fontPriority'),
@@ -272,6 +284,7 @@ export const TYPOGRAPHY_SETTINGS: readonly SettingDefinition[] = [
   fontFamily('appearance.font.codeFamily', 'typography.codeFamily', 'typography.codeHint'),
   { key: 'appearance.font.size', type: 'number', min: 9, max: 32, step: 1, default: 9,
     titleKey: 'typography.size', minLabelKey: 'typography.auto', unit: 'px' },
+  ...FONT_SCALE_SETTINGS,
   priority('appearance.spacing.priority', 'typography.spacingPriority'),
   { key: 'appearance.spacing.lineHeight', type: 'number', min: 1, max: 2.5, step: 0.05, default: 1,
     titleKey: 'typography.lineHeight', minLabelKey: 'typography.auto', unit: '×' },
@@ -1596,6 +1609,9 @@ function normalizeSettingValue(def: SettingDefinition, value: unknown): Settings
   }
   if (def.type === 'number') {
     if (def.key === MINIMAP_WIDTH_KEY) return isMinimapWidth(value) ? value : undefined
+    if (def.key.startsWith('appearance.scale.') && typeof value === 'number' && value !== Math.round(value * 100) / 100) {
+      return undefined
+    }
     if (Object.hasOwn(TAB_RETENTION_SLIDERS, def.key)) {
       return normalizeTabRetentionNumber(def.key as TabRetentionSliderKey, value)
     }

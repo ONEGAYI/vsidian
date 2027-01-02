@@ -64,7 +64,15 @@ const DOC = [
   '| --- | --- |',
   '| 值 A | 值 B |',
   '',
-  '结尾段落。',
+  '> 引用含 `nested`。',
+  '',
+  '- 列表',
+  '  - 嵌套列表',
+  '',
+  '结尾段落。[^1]',
+  '',
+  '[^1]: 脚注正文',
+  '  第二行',
 ].join('\n')
 
 const browser = await chromium.launch({
@@ -261,6 +269,41 @@ try {
         link: style(live ? '.vsidian-link' : '.vsidian-view-reading a').color,
       }
     }, mode)
+  }
+  const scaleSettings = {
+    'appearance.font.size': 20, 'appearance.scale.h1': 1, 'appearance.scale.h3': 1.67,
+    'appearance.scale.inlineCode': 0.8, 'appearance.scale.codeBlock': 0.93,
+    'appearance.scale.quote': 1.2, 'appearance.scale.table': 0.9,
+    'appearance.scale.list': 1.15, 'appearance.scale.footnote': 0.7,
+  }
+  for (const mode of ['live', 'reading']) {
+    await setStyles(scaleSettings)
+    await typographyPaint(mode)
+    const selectors = mode === 'live'
+      ? ['.vsidian-header-1', '.vsidian-header-3', '.vsidian-inline-code', '.vsidian-code-line',
+        '.vsidian-quote-line:has(.vsidian-inline-code)', '.vsidian-quote-line .vsidian-inline-code',
+        '.vsidian-table-line', '.vsidian-list-line', '.vsidian-footnote-definition']
+      : ['.vsidian-reading-heading-1 h1', '.vsidian-reading-heading-3 h3', '.vsidian-reading-block p code',
+        '.vsidian-reading-code-block pre code', 'blockquote:has(code)', 'blockquote code',
+        '.vsidian-reading-block table td', '.vsidian-reading-block ul li', '.vsidian-footnotes li']
+    const pixels = async () => page.evaluate(list => list.map(selector => {
+      const elements = [...document.querySelectorAll(selector)].filter(el => el.getClientRects().length)
+      return [...new Set(elements.map(el => Number.parseFloat(getComputedStyle(el).fontSize)))]
+    }), selectors)
+    assert.deepEqual(await pixels(), [[20], [33.4], [16], [18.6], [24], [16], [18], [23], [14]], mode)
+    await setStyles({ ...scaleSettings, 'appearance.font.size': 16 })
+    assert.deepEqual(await pixels(), [[16], [26.72], [12.8], [14.88], [19.2], [12.8], [14.4], [18.4], [11.2]], mode)
+    await setStyles({ 'appearance.font.size': 20 })
+    assert.deepEqual((await pixels())[0], [31], '自动恢复原始标题级差')
+    assert.deepEqual((await pixels()).at(-1), [18], '自动脚注正文两态统一为 0.9 倍')
+    const low = { ...scaleSettings, 'appearance.font.priority': 'fallback' }
+    await setStyles(low)
+    assert.deepEqual(await pixels(), [[20], [33.4], [16], [18.6], [24], [16], [18], [23], [14]], '无主题覆盖时低优先级也要生效')
+    await setStyles({ ...low, 'appearance.editorTheme': 'ricepaper' })
+    assert.deepEqual((await pixels())[0], [32.4], '主题优先时取宣纸主题的 18px × 1.8')
+    await setStyles({ ...scaleSettings, 'appearance.editorTheme': 'ricepaper' })
+    assert.deepEqual((await pixels())[0], [20], '自定义优先：显式 1 倍覆盖主题标题')
+    await setStyles({ 'appearance.editorTheme': 'default' })
   }
   const chosen = {
     family: 'Georgia, serif', size: '20px', height: '36px', tracking: '1.2px',

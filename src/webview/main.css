@@ -315,6 +315,7 @@ body.vscode-light #app {
 
 /* 「自定义优先」只提升已填写的属性。重要层先于普通片段的 !important；
    在消费处同时处理局部覆盖和阅读专用别名，保留标题的相对字号与代码字体。 */
+@layer vsidian-size-override, vsidian-typography;
 @layer vsidian-typography {
   [data-vsidian-type-family="override"] #app { --vsidian-content-font-family: var(--_vsidian-type-family) !important; }
   [data-vsidian-type-size="override"] #app { --vsidian-content-font-size: var(--_vsidian-type-size) !important; }
@@ -336,7 +337,7 @@ body.vscode-light #app {
     font-family: var(--_vsidian-type-code) !important;
   }
   [data-vsidian-type-size="override"] #app :is(.cm-scroller, .cm-content,
-    .cm-line:not(.vsidian-heading-line, .vsidian-code-line, .vsidian-code-card-line), .vsidian-view-reading, .vsidian-reading-block > p) {
+    .cm-line:not(.vsidian-heading-line, .vsidian-code-line, .vsidian-code-card-line, .vsidian-footnote-definition), .vsidian-view-reading, .vsidian-reading-block > p) {
     font-size: var(--_vsidian-type-size) !important;
   }
   [data-vsidian-type-height="override"] #app :is(.cm-scroller, .cm-content,
@@ -4533,9 +4534,6 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 3px;
 }
-#app .vsidian-view-reading .vsidian-reading-block ol.vsidian-footnotes {
-  font-size: .9em;
-}
 #app .vsidian-view-reading .vsidian-reading-block ol.vsidian-footnotes[start="1"]:has(> [data-vsidian-footnote-item="1"]) {
   border-top: 1px solid var(--vscode-panel-border, currentColor);
   margin-top: 1.5em;
@@ -5266,6 +5264,96 @@ img[data-vsidian-access="required"] {
 #app .vsidian-view-reading .vsidian-reading-heading-5 { font-size: 1em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-5); }
 #app .vsidian-live-html-content .vsidian-reading-heading-6:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-6 { font-size: 1em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-6); }
+
+/* 倍率均从视图的正文基准计算，不逐层叠乘。脚注定义与续行在两种模式
+   共用一个倍率；独立的上标引用仍相对于所在行。 */
+#app .cm-scroller { --_vsidian-scale-base: var(--vsidian-content-font-size); }
+#app .vsidian-view-reading { --_vsidian-scale-base: var(--vsidian-reading-font-size); }
+[data-vsidian-type-size="override"] #app .vsidian-view-reading { --_vsidian-scale-base: var(--_vsidian-type-size); }
+
+:where([data-vsidian-type-scale-h1="fallback"]) #app .cm-editor .cm-scroller .vsidian-heading-line-1,
+:where([data-vsidian-type-scale-h1="fallback"]) #app .vsidian-view-reading .vsidian-reading-heading-1 {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h1));
+}
+:where([data-vsidian-type-scale-h2="fallback"]) #app .cm-editor .cm-scroller .vsidian-heading-line-2,
+:where([data-vsidian-type-scale-h2="fallback"]) #app .vsidian-view-reading .vsidian-reading-heading-2 {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h2));
+}
+:where([data-vsidian-type-scale-h3="fallback"]) #app .cm-editor .cm-scroller .vsidian-heading-line-3,
+:where([data-vsidian-type-scale-h3="fallback"]) #app .vsidian-view-reading .vsidian-reading-heading-3 {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h3));
+}
+:where([data-vsidian-type-scale-h4="fallback"]) #app .cm-editor .cm-scroller .vsidian-heading-line-4,
+:where([data-vsidian-type-scale-h4="fallback"]) #app .vsidian-view-reading .vsidian-reading-heading-4 {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h4));
+}
+:where([data-vsidian-type-scale-h5="fallback"]) #app .cm-editor .cm-scroller .vsidian-heading-line-5,
+:where([data-vsidian-type-scale-h5="fallback"]) #app .vsidian-view-reading .vsidian-reading-heading-5 {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h5));
+}
+:where([data-vsidian-type-scale-h6="fallback"]) #app .cm-editor .cm-scroller .vsidian-heading-line-6,
+:where([data-vsidian-type-scale-h6="fallback"]) #app .vsidian-view-reading .vsidian-reading-heading-6 {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h6));
+}
+
+:where([data-vsidian-type-scale-quote="fallback"] #app :is(.vsidian-quote-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) blockquote)) {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-quote));
+}
+:where([data-vsidian-type-scale-list="fallback"] #app :is(.vsidian-list-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) li:not(.vsidian-footnotes li))) {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-list));
+}
+:where([data-vsidian-type-scale-table="fallback"] #app :is(.vsidian-table-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) table)) {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-table));
+}
+:where([data-vsidian-type-scale-codeblock="fallback"] #app :is(.vsidian-code-line:not(:has(> .vsidian-graphic-frame)), .vsidian-reading-code-block pre)) {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-codeblock));
+}
+:where([data-vsidian-type-scale-inlinecode="fallback"] #app :is(.vsidian-inline-code, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) code:not(pre code))) {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-inlinecode));
+}
+:where(#app :is(.vsidian-footnote-definition, .vsidian-view-reading ol.vsidian-footnotes)) {
+  font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-footnote, 0.9));
+}
+
+/* 显式倍率优先于基础字号的行级覆盖；未设置倍率的类型不参与抢占。 */
+@layer vsidian-size-override {
+  [data-vsidian-type-scale-h1="override"] #app :is(.vsidian-heading-line-1, .vsidian-header-1, .vsidian-reading-heading-1, .vsidian-reading-heading-1 > h1) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h1)) !important;
+  }
+  [data-vsidian-type-scale-h2="override"] #app :is(.vsidian-heading-line-2, .vsidian-header-2, .vsidian-reading-heading-2, .vsidian-reading-heading-2 > h2) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h2)) !important;
+  }
+  [data-vsidian-type-scale-h3="override"] #app :is(.vsidian-heading-line-3, .vsidian-header-3, .vsidian-reading-heading-3, .vsidian-reading-heading-3 > h3) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h3)) !important;
+  }
+  [data-vsidian-type-scale-h4="override"] #app :is(.vsidian-heading-line-4, .vsidian-header-4, .vsidian-reading-heading-4, .vsidian-reading-heading-4 > h4) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h4)) !important;
+  }
+  [data-vsidian-type-scale-h5="override"] #app :is(.vsidian-heading-line-5, .vsidian-header-5, .vsidian-reading-heading-5, .vsidian-reading-heading-5 > h5) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h5)) !important;
+  }
+  [data-vsidian-type-scale-h6="override"] #app :is(.vsidian-heading-line-6, .vsidian-header-6, .vsidian-reading-heading-6, .vsidian-reading-heading-6 > h6) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-h6)) !important;
+  }
+  [data-vsidian-type-scale-quote="override"] #app :is(.vsidian-quote-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) blockquote) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-quote)) !important;
+  }
+  [data-vsidian-type-scale-list="override"] #app :is(.vsidian-list-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) li:not(.vsidian-footnotes li)) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-list)) !important;
+  }
+  [data-vsidian-type-scale-table="override"] #app :is(.vsidian-table-line, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) table) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-table)) !important;
+  }
+  [data-vsidian-type-scale-codeblock="override"] #app :is(.vsidian-code-line:not(:has(> .vsidian-graphic-frame)), .vsidian-reading-code-block pre) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-codeblock)) !important;
+  }
+  [data-vsidian-type-scale-inlinecode="override"] #app :is(.vsidian-inline-code, .vsidian-view-reading .vsidian-reading-block:not(.vsidian-reading-html) code:not(pre code)) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-inlinecode)) !important;
+  }
+  [data-vsidian-type-scale-footnote="override"] #app :is(.vsidian-footnote-definition, .vsidian-view-reading ol.vsidian-footnotes) {
+    font-size: calc(var(--_vsidian-scale-base) * var(--_vsidian-type-scale-footnote)) !important;
+  }
+}
 
 /* 排版主题：正文的字号/字体/行高仍经 #app 的公开基线；仅正文区追加
    字重与字距，含独立挂载的悬停编辑器，不改变侧栏与浮窗控件。等宽代码不跟随正文疏排。 */
