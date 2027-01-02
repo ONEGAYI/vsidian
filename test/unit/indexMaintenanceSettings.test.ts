@@ -76,6 +76,12 @@ describe('分页注册与回显', () => {
     const nav = [...root.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
     nav.find((b) => b.textContent === zhCn['settings.filesLinksSection'])!.click()
     expect(root.querySelectorAll('.vsidian-settings-group')).toHaveLength(0)
+    const search = root.querySelector<HTMLInputElement>('input[type=search]')!
+    search.value = zhCn['settings.previewDetail']
+    search.dispatchEvent(new Event('input'))
+    expect(root.querySelector('.vsidian-settings-result')).toBeNull()
+    view.selectSection('index', 'hover.advanced')
+    expect(root.querySelector('.vsidian-settings-detail')).toBeNull()
     // 索引维护降为页内二级组：h3 组标题在分页内容容器内
     expect(root.querySelector('.vsidian-settings-section-content .vsidian-settings-group-title')?.textContent)
       .toBe(zhCn['indexMaintenance.title'])

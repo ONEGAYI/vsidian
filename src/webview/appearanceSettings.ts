@@ -3,7 +3,7 @@
 import { t } from '../shared/i18n'
 import { mountSettingsTabs } from './settingsTabs'
 import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
-import { typographyStyles } from './editorThemeDom'
+import { applySampleTypography, fontScaleDetail } from './fontScaleDetail'
 import type { SettingsPageSection } from './settingsPageView'
 import type { EditorThemeSelectionSection } from './editorThemeSettings'
 import { CssSnippetSettingsSection } from './cssSnippetSettings'
@@ -27,6 +27,7 @@ const typographyGroups = [
 export function routeAppearanceTab(focusEntry?: string): AppearanceTab {
   if (!focusEntry) return 'editorTheme'
   if (focusEntry === APPEARANCE_EDITOR_THEME_KEY) return 'editorTheme'
+  if (focusEntry === 'typography' || focusEntry.startsWith('appearance.scale.')) return 'typography'
   if (typographyGroups.some(g => focusEntry.startsWith(`appearance.${g.id}.`))) return 'typography'
   if (focusEntry.startsWith('appearance.')) return 'presets'
   if (focusEntry === 'directory' || focusEntry.startsWith('snippet:')) return 'cssSnippets'
@@ -40,11 +41,13 @@ export class AppearanceSection implements SettingsPageSection {
   readonly icon = 'palette' as const
   get title(): string { return t('appearance.title') }
   get description(): string { return t('appearance.description') }
+  readonly details = [fontScaleDetail]
   readonly defsGroups = typographyGroups.map(({ id, titleKey, icon }) => ({
     titleKey, icon, prefixes: [`appearance.${id}.`], target: `.vsidian-type-${id}`,
     headerSelectKey: `appearance.${id}.priority`,
+    precise: id === 'font',
   }))
-  syncControls?: () => void
+  syncControls?: (settings?: SettingsPayload) => void
 
   constructor(
     private readonly editorThemes: EditorThemeSelectionSection,
@@ -126,22 +129,19 @@ export class AppearanceSection implements SettingsPageSection {
       panel.append(section)
     }
     // input 阶段仅预览；change 后由标准设置行保存，失败回显同样刷新样张。
-    this.syncControls = () => {
-      const values: SettingsPayload = {}
+    let saved: SettingsPayload = {}
+    this.syncControls = (settings) => {
+      if (settings) saved = settings
+      const values: SettingsPayload = { ...saved }
       for (const input of panel.querySelectorAll<HTMLInputElement>('input[data-setting-key]')) {
         values[input.dataset.settingKey!] = input.type === 'range' ? Number(input.value) : input.dataset.previewFont ?? input.value
       }
-      const style = typographyStyles(values)
-      sample.style.fontFamily = style.family
-      heading.style.fontFamily = style.heading
-      code.style.fontFamily = style.code
-      sample.style.fontSize = style.size
-      sample.style.lineHeight = style.height
-      sample.style.letterSpacing = style.tracking
-      title.style.color = style.primary
-      topic.style.color = style.secondary
+      const paintRole = applySampleTypography(sample, values)
+      paintRole(title, 'h1')
+      paintRole(topic, 'h3')
+      paintRole(code, 'inlineCode')
     }
-    panel.addEventListener('input', this.syncControls)
+    panel.addEventListener('input', () => this.syncControls?.())
     return panel
   }
 

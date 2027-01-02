@@ -11,6 +11,11 @@
 // 「恢复默认」上送默认清单——两者都经宿主清洗（非法项在 notice 回显）。
 import { t } from '../shared/i18n'
 import { isHostToWebview } from '../shared/protocol'
+import {
+  EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, EMBED_MAX_HEIGHT_DEFAULT, EMBED_MAX_HEIGHT_KEY,
+  HOVER_EXTERNAL_COVER_KEY, HOVER_EXTERNAL_ENABLED_KEY, HOVER_EXTERNAL_SHAPE_KEY,
+} from '../shared/settings'
+import { groupedDetail } from './settingsDetail'
 import { groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 import { captureSectionRebuildAnchor, restoreSectionRebuildAnchor, REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 
@@ -37,6 +42,21 @@ export class IndexMaintenanceSection implements SettingsPageSection {
     { titleKey: 'settings.groupImage', icon: 'image' as const, prefixes: ['image.'] },
     { titleKey: 'settings.groupRefview', icon: 'pointerLink' as const, prefixes: ['hover.', 'embed.'] },
   ] as const
+  readonly details = [groupedDetail({
+    id: 'hover.advanced', titleKey: 'settings.previewDetail', target: { group: 'settings.groupRefview' },
+    summary(values) {
+      return t(values[HOVER_EXTERNAL_ENABLED_KEY] ? 'settings.previewDetailOn' : 'settings.previewDetailOff', {
+        depth: Number(values[EMBED_MAX_DEPTH_KEY] ?? EMBED_MAX_DEPTH_DEFAULT),
+        height: Number(values[EMBED_MAX_HEIGHT_KEY] ?? EMBED_MAX_HEIGHT_DEFAULT),
+      })
+    },
+    groups: [
+      { titleKey: 'settings.externalPreviews', icon: 'link', keys: [
+        HOVER_EXTERNAL_ENABLED_KEY, HOVER_EXTERNAL_SHAPE_KEY, HOVER_EXTERNAL_COVER_KEY,
+      ] },
+      { titleKey: 'settings.embeddedNotes', icon: 'layers', keys: [EMBED_MAX_DEPTH_KEY, EMBED_MAX_HEIGHT_KEY] },
+    ],
+  })]
   // #332 改名：分页标题/描述走文件与链接词条；「索引维护」降为页内二级
   // 组标题（render 内 h3，indexMaintenance.title 词条沿用）
   get title(): string { return t('settings.filesLinksSection') }

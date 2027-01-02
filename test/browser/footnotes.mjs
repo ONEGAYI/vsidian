@@ -200,6 +200,34 @@ try {
   }
   assert.ok(counts[1] <= counts[0] * 2 && counts[1] < 200, '固定视口脚注数：' + counts)
   console.log('脚注规模 200 / 2000，文末实际挂载：', counts)
+  // 定义与续行的排版不依赖是否生成了引用编号；编辑引用只改变回跳按钮。
+  await mode('live')
+  await replaceDoc('正文[^a]\n\n[^a]: 已引用\n  已引用续行\n\n[^unused]: 暂未引用\n  未引用续行\n\n普通段落')
+  const notePaint = () => page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.cm-content .cm-line')].filter(el => el.textContent.trim())
+    return {
+      sizes: rows.map(row => parseFloat(getComputedStyle(row).fontSize)),
+      backs: document.querySelectorAll('.cm-content .vsidian-footnote-back').length,
+    }
+  })
+  for (const priority of ['override', 'fallback']) for (const scale of [0.6, undefined]) {
+    await page.evaluate(values => window.post({ kind: 'settings.changed', values }), {
+      'appearance.font.size': 20, 'appearance.font.priority': priority,
+      ...(scale ? { 'appearance.scale.footnote': scale } : {}),
+    })
+    const size = scale ? 12 : 18
+    const sizes = [20, size, size, size, size, 20]
+    assert.deepEqual(await notePaint(), { sizes, backs: 1 }, `${priority} / ${size}px：所有有效脚注定义及续行`)
+    for (const add of [true, false]) {
+      await page.evaluate(add => {
+        const view = window.controller.getView()
+        const ref = '[^unused]'
+        const end = view.state.doc.line(1).to
+        view.dispatch({ changes: add ? { from: end, insert: ref } : { from: end - ref.length, to: end } })
+      }, add)
+      assert.deepEqual(await notePaint(), { sizes, backs: add ? 2 : 1 })
+    }
+  }
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

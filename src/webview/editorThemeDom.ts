@@ -4,7 +4,7 @@ import {
   EDITOR_THEME_ATTR, EDITOR_THEME_DEFAULT, builtinEditorThemes, normalizeEditorTheme,
   type EditorThemeEntry, type EditorThemeId, type EditorThemeStyle,
 } from '../shared/editorThemes'
-import { sanitizeStoredSettings, TYPOGRAPHY_SETTINGS, type SettingsPayload } from '../shared/settings'
+import { FONT_SCALE_SETTINGS, sanitizeStoredSettings, TYPOGRAPHY_SETTINGS, type SettingsPayload } from '../shared/settings'
 
 const overrides = new WeakMap<HTMLElement, string[]>()
 
@@ -70,6 +70,7 @@ export function typographyStyles(values: SettingsPayload) {
     styles[def.key] = String(value) + (def.type === 'number' && def.unit === 'px' ? 'px' : '')
   }
   return {
+    scales: Object.fromEntries(FONT_SCALE_SETTINGS.map(({ role, key }) => [role, styles[key] ?? ''])),
     family: styles['appearance.font.family'] ?? '',
     heading: styles['appearance.font.headingFamily'] ?? '',
     code: styles['appearance.font.codeFamily'] ?? '',
@@ -85,8 +86,7 @@ export function typographyStyles(values: SettingsPayload) {
 export function applyTypography(values: SettingsPayload, root = document.documentElement): boolean {
   const styles = typographyStyles(values)
   let changed = false
-  const apply = (name: keyof typeof styles, group: string) => {
-    const value = styles[name]
+  const apply = (name: string, group: string, value: string) => {
     const variable = '--_vsidian-type-' + name
     const attr = 'data-vsidian-type-' + name
     const priority = values['appearance.' + group + '.priority'] === 'fallback' ? 'fallback' : 'override'
@@ -101,13 +101,9 @@ export function applyTypography(values: SettingsPayload, root = document.documen
     }
     changed = true
   }
-  apply('family', 'font')
-  apply('heading', 'font')
-  apply('code', 'font')
-  apply('size', 'font')
-  apply('height', 'spacing')
-  apply('tracking', 'spacing')
-  apply('primary', 'colors')
-  apply('secondary', 'colors')
+  for (const name of ['family', 'heading', 'code', 'size'] as const) apply(name, 'font', styles[name])
+  for (const [role, value] of Object.entries(styles.scales)) apply('scale-' + role.toLowerCase(), 'font', value)
+  for (const name of ['height', 'tracking'] as const) apply(name, 'spacing', styles[name])
+  for (const name of ['primary', 'secondary'] as const) apply(name, 'colors', styles[name])
   return changed
 }

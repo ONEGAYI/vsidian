@@ -22679,12 +22679,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
         `折光 H1 色应匹配当前极性（期望 ${expectedH1}，实际 ${applied.paint?.editorTheme?.heading1Color}）`)
 
       await waitSettings({ 'appearance.colors.primary': '#126789', 'appearance.colors.priority': 'override',
+        'appearance.font.size': 16, 'appearance.scale.h1': 1.75, 'appearance.scale.inlineCode': 0.88,
         'appearance.font.headingFamily': 'serif', 'appearance.font.codeFamily': 'Consolas, monospace' })
       await waitViewState(file, v => v.paint?.editorTheme?.heading1Color === 'rgb(18, 103, 137)' &&
+        v.paint.editorTheme.heading1Size === '28px' && v.paint.editorTheme.inlineCodeSize === '14.08px' &&
         v.paint.editorTheme.headingFont === 'serif' && v.paint.editorTheme.inlineCodeFont === 'Consolas, monospace')
       await waitSettings({ 'appearance.colors.priority': 'fallback' })
       await waitViewState(file, v => v.paint?.editorTheme?.heading1Color === expectedH1)
       await waitSettings({ 'appearance.colors.primary': '', 'appearance.colors.priority': 'override',
+        'appearance.font.size': 9, 'appearance.scale.h1': 0.49, 'appearance.scale.inlineCode': 0.49,
         'appearance.font.headingFamily': '', 'appearance.font.codeFamily': '' })
 
       // 同一文档从紧凑的工图切到宽松的书信，不靠重开面板刷新字号与行高。
@@ -22710,6 +22713,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         '切回 default 后正文应恢复宿主字体、字号与行高')
     } finally {
       await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default',
+        'appearance.font.size': 9, 'appearance.scale.h1': 0.49, 'appearance.scale.inlineCode': 0.49,
         'appearance.font.headingFamily': '', 'appearance.font.codeFamily': '',
         'appearance.colors.primary': '', 'appearance.colors.priority': 'override' })
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')

@@ -83,6 +83,20 @@ describe('快照读取', () => {
     expect(open().getSnapshot()).toMatchObject(settings)
   })
 
+  it('字号倍率：自动与 1 倍分开保存，越界和非百分位输入不覆盖已保存的值', async () => {
+    const storage = makeStorage()
+    const open = () => new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const svc = open()
+    const scales = { 'appearance.scale.h1': 1, 'appearance.scale.codeBlock': 0.83, 'appearance.scale.table': 1.19 }
+    expect((await svc.apply(scales)).ok).toBe(true)
+    for (const value of [0.3, 3.01, 1.234, '1', NaN]) {
+      expect((await svc.apply({ 'appearance.scale.table': value })).ok).toBe(false)
+    }
+    expect(open().getSnapshot()).toMatchObject(scales)
+    expect((await svc.apply({ 'appearance.scale.h1': 0.49 })).ok).toBe(true)
+    expect(open().getSnapshot()).toMatchObject({ ...scales, 'appearance.scale.h1': 0.49 })
+  })
+
   it('生产注册表：返回完整的默认设置快照', () => {
     const svc = new SettingsService(makeStorage(), PRODUCTION_SETTING_DEFINITIONS)
     expect(svc.getSnapshot()).toEqual({
@@ -102,6 +116,18 @@ describe('快照读取', () => {
       'appearance.font.headingFamily': '',
       'appearance.font.codeFamily': '',
       'appearance.font.size': 9,
+      'appearance.scale.h1': 0.49,
+      'appearance.scale.h2': 0.49,
+      'appearance.scale.h3': 0.49,
+      'appearance.scale.h4': 0.49,
+      'appearance.scale.h5': 0.49,
+      'appearance.scale.h6': 0.49,
+      'appearance.scale.inlineCode': 0.49,
+      'appearance.scale.codeBlock': 0.49,
+      'appearance.scale.quote': 0.49,
+      'appearance.scale.table': 0.49,
+      'appearance.scale.list': 0.49,
+      'appearance.scale.footnote': 0.49,
       'appearance.spacing.priority': 'override',
       'appearance.spacing.lineHeight': 1,
       'appearance.spacing.letterSpacing': -0.1,

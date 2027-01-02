@@ -132,6 +132,8 @@ export const LIVE_CLASS_NAMES = {
   htmlComment: 'vsidian-html-comment',
   /** 引用行（`.HyperMD-quote` / `.cm-quote`） */
   quoteLine: 'vsidian-quote-line',
+  /** 同行同时属于列表与引用，且最内层为引用（仅供内部倍率选择）。 */
+  innerQuote: 'vsidian-inner-quote',
   /** 语法标记显形弱化 span（A87 验收 2026-11-01）：显形态的 > 与
    *  [!xx] 以转义符式透明度呈现——只包纯语法区间（QuoteMark/callout
    *  声明含吞并的尾空格），标题文字与正文不进区间；透明度规则由
@@ -1251,7 +1253,7 @@ function emitForRange(
   // 取最内层引用层是否 callout（普通引用层撤销外层静默，T01 边界 3）
   const calloutTypeByLine = new Map<number, string>()
   const quietLines = new Set<number>()
-  const addLineCls = (lineNo: number, cls: string): void => {
+  const addLineCls = (lineNo: number, cls: string): Set<string> => {
     const idx = lineNo - fromLine
     let set = lineCls[idx]
     if (!set) {
@@ -1259,6 +1261,7 @@ function emitForRange(
       lineCls[idx] = set
     }
     set.add(cls)
+    return set
   }
   const touches = (from: number, to: number): boolean => selectionTouchesRange(selection, from, to)
   const touchesInlineSource = (from: number, to: number): boolean =>
@@ -1347,7 +1350,11 @@ function emitForRange(
         eachNodeLine(doc, node, fromLine, toLine, (n) => addLineCls(n, LIVE_CLASS_NAMES.codeLine))
         return
       case 'Blockquote': {
-        eachNodeLine(doc, node, fromLine, toLine, (n) => addLineCls(n, LIVE_CLASS_NAMES.quoteLine))
+        // 按树的先序遍历记录内层身份。保留两种公开行类，供标记、缩进和片段使用。
+        eachNodeLine(doc, node, fromLine, toLine, (n) => {
+          const classes = addLineCls(n, LIVE_CLASS_NAMES.quoteLine)
+          if (classes.has(LIVE_CLASS_NAMES.listLine)) classes.add(LIVE_CLASS_NAMES.innerQuote)
+        })
         // T05（#673）容器视觉迁移：非列表内 callout 由 BlockWrapper 承载
         // （.callout/data-callout 挂 wrapper 元素，行级让位——底色/左距/
         // 左缘近似上移容器）；列表内 callout（v1 不接 wrapper）维持行级
@@ -1554,11 +1561,11 @@ function emitForRange(
         const ordered = nearestList?.name === 'OrderedList'
         // 深度类覆盖项内全部行；bullet/ordered 只给标记所在行。
         // 续行保留列表身份，不补圆点或源码中不存在的缩进。
-        const cls = `${LIVE_CLASS_NAMES.listLine} ${LIVE_CLASS_NAMES.listLine}-d${Math.min(8, depth)}`
+        const depthClass = `${LIVE_CLASS_NAMES.listLine}-d${Math.min(8, depth)}`
         eachNodeLine(doc, node, fromLine, toLine, (n) => {
-          for (const part of cls.split(' ')) {
-            addLineCls(n, part)
-          }
+          const classes = addLineCls(n, LIVE_CLASS_NAMES.listLine)
+          classes.add(depthClass)
+          classes.delete(LIVE_CLASS_NAMES.innerQuote)
         })
         const mark = node.getChild('ListMark')
         if (mark) {

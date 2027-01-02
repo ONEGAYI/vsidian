@@ -16,12 +16,25 @@ import { unfoldCalloutAround } from './calloutFold'
 
 function scan(state: EditorState, previous?: FootnoteIndex, changes?: ChangeSet) {
   const { tree, fm } = state.field(liveDecorationsField)
-  return indexFootnotes(state.doc, tree, fm, state.field(mathBlocksField), previous, changes)
+  const index = indexFootnotes(state.doc, tree, fm, state.field(mathBlocksField), previous, changes)
+  // 倍率改变行高，必须在 CM 计算视口前提供直接行装饰；切换标记源码不影响它。
+  const lines: Range<Decoration>[] = []
+  // 所有有效定义都参与排版，只有实际引用的 notes 才参与编号与回跳。
+  for (const definition of index.definitions) {
+    const first = state.doc.lineAt(definition.from).number
+    const last = state.doc.lineAt(definition.to).number
+    for (let n = first; n <= last; n++) {
+      lines.push(definitionLine.range(state.doc.line(n).from))
+    }
+  }
+  return { ...index, lines: Decoration.set(lines, true) }
 }
 
-const footnotes = StateField.define<FootnoteIndex>({
+const definitionLine = Decoration.line({ class: 'vsidian-footnote-definition' })
+const footnotes = StateField.define<ReturnType<typeof scan>>({
   create: state => scan(state),
   update: (value, tr) => tr.docChanged ? scan(tr.state, value, tr.changes) : value,
+  provide: field => EditorView.decorations.from(field, index => index.lines),
 })
 
 export const footnoteWarning = Facet.define<(text: string) => void>()
