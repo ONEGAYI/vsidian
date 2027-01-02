@@ -1196,6 +1196,18 @@ try {
     assert.equal(await field('font.codeFamily').inputValue(), '')
     assert.equal(await field('font.size').getAttribute('aria-valuetext'), zhCn['typography.auto'])
     assert.equal(await field('spacing.priority').inputValue(), 'override')
+    // 同一主题、字体优先级和自定义值：父页、详情页与编辑器都按主题的 18px × 1.8 排版。
+    const previewTheme = overrides => page.evaluate(patch => {
+      window.dispatchEvent(new MessageEvent('message', { source: window, data: { kind: 'settings.changed', external: true,
+        values: { ...window.savedSettings, ...patch } } }))
+    }, overrides)
+    await previewTheme({ 'appearance.editorTheme': 'ricepaper', 'appearance.font.size': 20,
+      'appearance.font.priority': 'fallback', 'appearance.scale.h1': 1.5 })
+    const parentHeading = await sample.locator('strong').evaluate(el => getComputedStyle(el).fontSize)
+    await scalesLink.click()
+    assert.deepEqual([parentHeading, await sampleSize()], ['32.4px', '32.4px'])
+    await backToType.click()
+    await previewTheme({})
     await primaryTabs.nth(1).press('ArrowRight')
     assert.deepEqual(await primaryPaint(), [inactivePrimary, inactivePrimary, activePrimary])
     assert.deepEqual(await visibleSecondary.allTextContents(), [

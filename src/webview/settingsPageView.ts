@@ -456,7 +456,7 @@ export function createReorderHandle(
 export class SettingsPageView {
   private detail?: { page: SettingsDetail; parentScroll?: number }
   private syncDetail?: (values: SettingsPayload) => void
-  private readonly syncNumbers = new WeakMap<HTMLInputElement, () => void>()
+  private readonly syncNumbers = new WeakMap<HTMLInputElement, ReturnType<typeof preciseRange>['receive']>()
   private values: SettingsPayload | undefined
   private listEl: HTMLElement | undefined
   /** 主区滚动容器（#155 独立滚动骨架：侧栏与主区各自 overflow） */
@@ -707,7 +707,7 @@ export class SettingsPageView {
       }
       // 同步值不重建分页，也不夺走搜索框和开关的键盘焦点。
       for (const box of this.listEl?.querySelectorAll<HTMLInputElement>('input[data-setting-key]') ?? []) {
-        if (this.previewDrafts.has(box)) continue
+        const editing = this.previewDrafts.has(box)
         const def = this.defs.find((d) => d.key === box.dataset.settingKey)!
         if (def.type === 'number') {
           // #175 滑块：值、值文本与 aria-valuetext 就地同步（铺满档显示词）。
@@ -715,8 +715,14 @@ export class SettingsPageView {
           // 906 会吸附到 900），文本须与 thumb 实际位置一致
           const raw = this.value(def)
           const numeric = typeof raw === 'number' ? raw : def.default
+          if (editing) {
+            this.syncNumbers.get(box)?.(numeric, true)
+            continue
+          }
           box.value = String(numeric)
           this.syncRangeDisplay(def, box, Number(box.value))
+        } else if (editing) {
+          continue
         } else if (box.type === 'text') {
           // #161 控件分型回显：checkbox 用 checked；自由文本 text input 用
           // value（同一 data-setting-key 选择器命中两类控件）
@@ -728,7 +734,7 @@ export class SettingsPageView {
           box.checked = this.value(def) === true
         }
         this.setControlDisabled(box, box.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`), !isSettingEnabled(this.defs, this.values ?? {}, def))
-        this.syncNumbers.get(box)?.()
+        this.syncNumbers.get(box)?.(box.valueAsNumber, false)
       }
       for (const select of this.listEl?.querySelectorAll<HTMLSelectElement>('select[data-setting-key]') ?? []) {
         const def = this.defs.find((d) => d.key === select.dataset.settingKey)
@@ -1445,7 +1451,7 @@ export class SettingsPageView {
         const wrap = element('span', SETTINGS_PAGE_CLASS_NAMES.rangeWrap)
         if (precise && def.type === 'number' && control instanceof HTMLInputElement) {
           const number = preciseRange(def, control)
-          this.syncNumbers.set(control, number.sync)
+          this.syncNumbers.set(control, number.receive)
           wrap.classList.add('vsidian-precise-range')
           wrap.append(control, ...number.controls)
         } else wrap.append(control, rangeReadout)

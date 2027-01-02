@@ -1721,6 +1721,37 @@ describe('会话内恢复：uiState 上报与 focusSection.scroll 应用（面�
     return sent.filter((m) => (m as { kind?: string }).kind === 'settings.uiState') as never
   }
 
+  it.each(['Escape', 'invalid'])('前一次保存失败不会冲掉新草稿，%s 放弃后回到宿主确认值', action => {
+    const { view, parent, sent } = makeTrackedFullView()
+    document.body.append(parent)
+    const key = 'appearance.scale.h1'
+    const rollback = { kind: 'settings.snapshot', values: { [key]: 1.5 } }
+    view.handleHostMessage(rollback)
+    view.selectSection('appearance', key)
+    const box = parent.querySelector<HTMLInputElement>(`[data-number-for="${key}"]`)!
+    const range = parent.querySelector<HTMLInputElement>(`[data-setting-key="${key}"]`)!
+    const edit = (value: string) => {
+      box.focus()
+      box.value = value
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    edit('2')
+    box.blur()
+    edit('1.8')
+    view.handleHostMessage(rollback)
+    expect(box.value).toBe('1.8')
+    expect(range.value).toBe('1.8')
+    if (action === 'Escape') box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    else { edit('4'); box.blur() }
+    expect(box.value).toBe('1.50')
+    expect(range.value).toBe('1.5')
+    expect(sent.filter(m => (m as { kind: string }).kind === 'settings.set')).toEqual([
+      { kind: 'settings.set', values: { [key]: 2 } },
+    ])
+    view.dispose()
+    parent.remove()
+  })
+
   it('切换分页上报 uiState：section 为目标分页，scrollTop 为复位后的 0；分页有输入态时携带 state 载荷', () => {
     const { sent, parent } = makeTrackedFullView()
     clickNav(parent, zhCn['appearance.title'])

@@ -22,14 +22,29 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?:
   return el
 }
 
-/** 主题的 --vt-* 由设置页装配。样张不运行用户 CSS；自动标题保留主题级差。 */
-export function sampleSize(role: FontScaleRole, style: ReturnType<typeof typographyStyles>, fallback: boolean): string {
-  const size = style.scales[role]
-  const custom = size ? size + 'em' : ''
-  if (role === 'footnote') return custom || '0.9em'
-  if (!(role in headingDefaults)) return custom
-  const normal = headingDefaults[role as keyof typeof headingDefaults] + 'em'
-  return custom && !fallback ? custom : `var(--vt-${role}-size, ${custom || normal})`
+/** 两页用同一套主题优先级与正文基准。设置页装配 --vt-*，不运行用户 CSS。 */
+export function applySampleTypography(sample: HTMLElement, values: SettingsPayload) {
+  const style = typographyStyles(values)
+  const preferTheme = values['appearance.font.priority'] === 'fallback'
+  const fontValue = (token: string, custom: string, normal: string) =>
+    custom && !preferTheme ? custom : `var(--vt-${token}, ${custom || normal})`
+  sample.style.fontFamily = fontValue('font', style.family, 'var(--vscode-editor-font-family, monospace)')
+  sample.style.fontSize = fontValue('size', style.size, 'var(--vscode-editor-font-size, 14px)')
+  sample.style.lineHeight = style.height
+  sample.style.letterSpacing = style.tracking
+  return (el: HTMLElement, role: FontScaleRole) => {
+    const custom = style.scales[role] ? style.scales[role] + 'em' : ''
+    if (role in headingDefaults) {
+      const normal = headingDefaults[role as keyof typeof headingDefaults] + 'em'
+      el.style.fontSize = fontValue(role + '-size', custom, normal)
+      el.style.fontFamily = fontValue('display', style.heading, 'inherit')
+      el.style.color = role === 'h1' || role === 'h2' ? style.primary : style.secondary
+    } else {
+      el.style.fontSize = custom || (role === 'footnote' ? '0.9em' : '')
+      el.style.fontFamily = role === 'inlineCode' || role === 'codeBlock'
+        ? fontValue('mono', style.code, 'var(--vscode-editor-font-family, monospace)') : ''
+    }
+  }
 }
 
 function createPreview() {
@@ -47,20 +62,13 @@ function createPreview() {
   panel.append(summary, sample)
 
   function paint(values: SettingsPayload, active: string) {
-    const style = typographyStyles(values)
-    const fallback = values['appearance.font.priority'] === 'fallback'
+    const paintRole = applySampleTypography(sample, values)
     const field = FONT_SCALE_SETTINGS.find(def => def.key === active)
     const role = field?.role ?? 'h1'
     const level = role in headingDefaults ? role : 'h1'
-    sample.style.fontFamily = style.family || 'var(--vt-font, var(--vscode-editor-font-family, monospace))'
-    sample.style.fontSize = style.size && !fallback ? style.size : `var(--vt-size, ${style.size || 'var(--vscode-editor-font-size, 14px)'})`
-    sample.style.lineHeight = style.height || '1.4'
-    sample.style.letterSpacing = style.tracking
     for (const [el, key] of [[title, 'h1'], [topic, level === 'h1' ? 'h2' : level]] as const) {
       el.dataset.scaleSample = key
-      el.style.fontFamily = style.heading || 'var(--vt-display, inherit)'
-      el.style.fontSize = sampleSize(key, style, fallback)
-      el.style.color = key === 'h1' || key === 'h2' ? style.primary : style.secondary
+      paintRole(el, key)
     }
     const other = role in examples
     title.hidden = other
@@ -69,9 +77,7 @@ function createPreview() {
     if (other) {
       example.textContent = examples[role as keyof typeof examples]()
       example.dataset.scaleSample = role
-      example.style.fontSize = sampleSize(role, style, fallback)
-      example.style.fontFamily = role === 'inlineCode' || role === 'codeBlock'
-        ? style.code || 'var(--vt-mono, var(--vscode-editor-font-family, monospace))' : ''
+      paintRole(example, role)
     }
     const current = !field ? body : other ? example : role === 'h1' ? title : topic
     const px = parseFloat(getComputedStyle(current).fontSize)

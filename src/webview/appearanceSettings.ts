@@ -3,8 +3,7 @@
 import { t } from '../shared/i18n'
 import { mountSettingsTabs } from './settingsTabs'
 import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
-import { typographyStyles } from './editorThemeDom'
-import { fontScaleDetail, sampleSize } from './fontScaleDetail'
+import { applySampleTypography, fontScaleDetail } from './fontScaleDetail'
 import type { SettingsPageSection } from './settingsPageView'
 import type { EditorThemeSelectionSection } from './editorThemeSettings'
 import { CssSnippetSettingsSection } from './cssSnippetSettings'
@@ -137,19 +136,10 @@ export class AppearanceSection implements SettingsPageSection {
       for (const input of panel.querySelectorAll<HTMLInputElement>('input[data-setting-key]')) {
         values[input.dataset.settingKey!] = input.type === 'range' ? Number(input.value) : input.dataset.previewFont ?? input.value
       }
-      const style = typographyStyles(values)
-      sample.style.fontFamily = style.family
-      heading.style.fontFamily = style.heading
-      code.style.fontFamily = style.code
-      sample.style.fontSize = style.size
-      const fallback = values['appearance.font.priority'] === 'fallback'
-      title.style.fontSize = sampleSize('h1', style, fallback)
-      topic.style.fontSize = sampleSize('h3', style, fallback)
-      code.style.fontSize = sampleSize('inlineCode', style, fallback)
-      sample.style.lineHeight = style.height
-      sample.style.letterSpacing = style.tracking
-      title.style.color = style.primary
-      topic.style.color = style.secondary
+      const paintRole = applySampleTypography(sample, values)
+      paintRole(title, 'h1')
+      paintRole(topic, 'h3')
+      paintRole(code, 'inlineCode')
     }
     panel.addEventListener('input', () => this.syncControls?.())
     return panel

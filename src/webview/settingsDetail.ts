@@ -90,7 +90,7 @@ export function preciseRange(def: NumberSettingDefinition, range: HTMLInputEleme
   reset.dataset.resetKey = def.key
   reset.setAttribute('aria-label', t('settings.resetField', { field: t(def.titleKey) }))
   reset.textContent = '↺'
-  let original = range.value
+  let baseline = range.value
   const sync = () => {
     const value = range.valueAsNumber
     const automatic = def.minLabelKey && value === def.min
@@ -100,28 +100,28 @@ export function preciseRange(def: NumberSettingDefinition, range: HTMLInputEleme
     box.disabled = range.disabled
   }
   const emit = (type: string) => range.dispatchEvent(new Event(type, { bubbles: true }))
-  box.addEventListener('focus', () => { original = range.value })
+  const valid = () => box.validity.valid && (!!box.value || !!def.minLabelKey)
+  const restore = () => {
+    range.value = baseline
+    sync()
+    emit('input')
+  }
+  box.addEventListener('focus', () => { baseline = range.value })
   box.addEventListener('input', () => {
-    if (!box.validity.valid || (!box.value && !def.minLabelKey)) {
-      range.value = original
-      emit('input')
-      return
-    }
-    range.value = box.value || String(def.min)
+    range.value = valid() ? box.value || String(def.min) : baseline
     emit('input')
   })
   box.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault()
-      range.value = original
-      sync()
-      emit('input')
+      restore()
       box.blur()
     } else if (event.key === 'Enter') box.blur()
   })
   box.addEventListener('blur', () => {
+    if (!valid()) return restore()
     sync()
-    if (range.value !== original) emit('change')
+    if (range.value !== baseline) emit('change')
   })
   reset.addEventListener('click', () => {
     range.value = String(def.default)
@@ -132,5 +132,12 @@ export function preciseRange(def: NumberSettingDefinition, range: HTMLInputEleme
   // 数值输入中的小数点与尾零不可在逐键预览时被格式化掉。
   range.addEventListener('input', () => { if (document.activeElement !== box) sync() })
   sync()
-  return { controls: [box, unit, reset], sync() { original = range.value; sync() } }
+  return {
+    controls: [box, unit, reset],
+    // 前一次保存的回执可能在新草稿期间抵达。只更新取消基准，不覆盖正在输入的值。
+    receive(value: number, editing: boolean) {
+      baseline = String(value)
+      if (!editing) sync()
+    },
+  }
 }

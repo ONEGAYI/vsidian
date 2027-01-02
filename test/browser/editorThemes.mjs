@@ -305,6 +305,56 @@ try {
     assert.deepEqual((await pixels())[0], [20], '自定义优先：显式 1 倍覆盖主题标题')
     await setStyles({ 'appearance.editorTheme': 'default' })
   }
+  // 相对单位只能在正文根上解析一次，既不能重放在嵌套元素上，也不能改坏自动脚注。
+  for (const mode of ['live', 'reading']) {
+    for (const relative of ['125%', '1.25em']) {
+      const snippet = await page.addStyleTag({ content: mode === 'live'
+        ? `#app { --vsidian-content-font-size: ${relative} }` : `:root { --font-text-size: ${relative} }` })
+      await setStyles({})
+      const { size } = await typographyPaint(mode)
+      const rootSize = parseFloat(size)
+      const actual = css => page.locator(css).first().evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+      const footnote = mode === 'live' ? '.vsidian-footnote-definition' : '.vsidian-footnotes li'
+      assert.equal(await actual(footnote), rootSize * 0.9, mode + ' 自动脚注 ' + relative)
+      await setStyles({ 'appearance.scale.quote': 1.2, 'appearance.scale.inlineCode': 0.8 })
+      assert.equal(await actual(mode === 'live' ? '.vsidian-quote-line .vsidian-inline-code' : 'blockquote code'),
+        rootSize * 0.8, mode + ' 引用内代码 ' + relative)
+      await snippet.evaluate(el => el.remove())
+    }
+  }
+  // 同一 Live 行会同时带外层容器和内层语法类；阅读嵌套围栏关卡片后不再有卡片外壳。
+  const nested = await browser.newPage({ viewport: { width: 960, height: 1000 } })
+  nested.on('pageerror', error => errors.push(error.message))
+  await nested.setContent('<body class="vscode-light"><div id="app"></div></body>')
+  await nested.addStyleTag({ content: HOST_LIGHT_VARS })
+  await nested.addStyleTag({ path: path.join(outdir, 'editorThemes.css') })
+  await nested.addScriptTag({ path: path.join(outdir, 'editorThemes.js') })
+  await nested.evaluate(() => window.initThemeDoc([
+    'Intro', '', '> ## Quote heading', '>', '> ~~~js', '> quoteCode', '> ~~~', '',
+    '- ## List heading', '', '  ~~~js', '  listCode', '  ~~~',
+  ].join('\n')))
+  const nestedSizes = {}
+  for (const priority of ['override', 'fallback']) for (const card of [true, false]) {
+    const values = { ...scaleSettings, 'appearance.font.priority': priority, 'appearance.scale.h2': 1.6,
+      'appearance.scale.codeBlock': 0.8, 'codeblock.card': card }
+    await nested.evaluate(v => window.pushSettings(v, true), values)
+    for (const mode of ['live', 'reading']) {
+      await nested.evaluate(m => window.setThemeMode(m), mode)
+      const selector = mode === 'live' ? '.vsidian-code-line' : '.vsidian-reading-block pre code'
+      await nested.locator(selector).filter({ hasText: 'listCode' }).first().waitFor()
+      nestedSizes[`${priority}/${mode}/${card}`] = await nested.evaluate(({ selector, mode }) => {
+        const px = (css, text) => {
+          const el = [...document.querySelectorAll(css)].find(node => node.getClientRects().length && node.textContent.includes(text))
+          return el && parseFloat(getComputedStyle(el).fontSize)
+        }
+        const heading = mode === 'live' ? '.vsidian-header-2' : '.vsidian-reading-block h2'
+        return [px(selector, 'quoteCode'), px(selector, 'listCode'), px(heading, 'Quote heading'), px(heading, 'List heading')]
+      }, { selector, mode })
+    }
+  }
+  await nested.close()
+  assert.deepEqual(nestedSizes, Object.fromEntries(Object.keys(nestedSizes).map(key => [key, [16, 16, 32, 32]])),
+    '嵌套围栏与标题的字号按正文基准计算，不受外层倍率或代码卡片开关影响')
   const chosen = {
     family: 'Georgia, serif', size: '20px', height: '36px', tracking: '1.2px',
     h1: 'rgb(18, 103, 137)', h3: 'rgb(133, 67, 146)', link: 'rgb(18, 103, 137)',
